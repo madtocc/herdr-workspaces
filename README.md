@@ -821,8 +821,9 @@ ours at the end, after Privacy:
   or your password, works once and ends after 5 minutes; lists your phones, to
   rename or remove; says when Tailscale or Remote Login is off; and can keep this
   Mac awake while it's plugged in and its lid is open. A phone can read your
-  workspaces, their sessions, specs and decisions, also with Herdr's window
-  closed. **Workspaces on the phone** has a switch for each: of one that's off a
+  workspaces, their sessions, specs and decisions, open a session live, type into
+  it, answer an agent, send it a message and fit it to its screen, also with
+  Herdr's window closed. **Workspaces on the phone** has a switch for each: of one that's off a
   phone gets nothing, not even its name.
 
   ![Settings, Phone: a code to scan, what keeps the Mac awake, and which workspaces a phone gets](previews/phone.png)
@@ -1351,7 +1352,9 @@ below happens before) keeps `~/.herdr/phone/` (`0700`): the switch, `phones.json
 names and public keys, the removed ones too), `options.json` (Keep this Mac awake, and which workspaces are off for phones), `switched.json` (that a switch was written, what was off, and the folders each of those had), `state.json`, `worker.log`, a
 note of keys it had to leave in the file below (`keys-kept.json`, until the page has said it), a copy
 of the program that answers phones (`app/`, `line`, `serve`), its sockets (`run/`), where that copy
-is updated from (`source`), the Node it last ran with (`node`), and two locks (`lock`, `one`). Turning it
+is updated from (`source`), the Node it last ran with (`node`), the sizes it has to give back to sessions (`fitted.json`),
+Herdr's colors (`colors.json`), the version of Herdr's core it last tried out (`engine.json`), and two
+locks (`lock`, `one`). Turning it
 on writes `~/Library/LaunchAgents/dev.herdr.ws-phone.plist` and loads it with `launchctl`, so that
 program (Node) runs from then on **also with Herdr closed**, and at each login; it turns on Keep
 running too. **Ports**: Herdr opens none. A phone comes in through macOS's Remote Login (SSH, port
@@ -1365,8 +1368,17 @@ back. While on, every 10 seconds it runs `tailscale status`, `netstat`, `dseditg
 Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
 while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
 cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`), Herdr's own files
-about sessions, automations and what waits, and Herdr's core over its socket, which it never starts;
-adding a phone runs `osascript` for the Touch ID window and reads this Mac's public SSH key (or
+about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
+A session you open on a phone is shown there live, what you type or paste into it goes in as if typed
+here, and Fit changes its size until the phone leaves. Nothing you type is written down, and of Fit only
+the sizes. Before a key goes in it runs `ps` on that terminal, to see which program
+is in front, and while an agent's session is open on a phone, and for 8 seconds after a phone asked about one, it
+reads that session's screen, to see what's asked; none of that is kept either. After a crash it runs `stty`, to read the size a session really has. After
+an update of Herdr's core the first one you open also starts `/bin/cat` in it for a moment, to see whether typing
+still changes no size. A Fit that began because nobody was at the Mac runs `ioreg` every 2 seconds (whether
+the screen is locked, and since when nobody touched the Mac). When a phone's connection froze, it ends
+what that connection left running here: its own script and that SSH session, by their numbers.
+Adding a phone runs `osascript` for the Touch ID window and reads this Mac's public SSH key (or
 asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. Nothing is sent
 anywhere but to your phones, and nothing at all of a workspace you switched off. Turning it off unloads the job and removes the plist; `herdr-ws-phone
 --uninstall`, which `install.sh --uninstall` runs, also takes all its lines out of

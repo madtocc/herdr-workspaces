@@ -114,6 +114,7 @@ function boxes(s) {
   if (trouble?.keys) out.push({ id: "keys", title: "This Mac's list for Remote Login can't be changed", body: "Until it can, no phone can be added. It's the file ~/.ssh/authorized_keys." });
   if (s.alive && s.state?.emptied) out.push({ id: "emptied", title: "No phone can get in", body: "~/.ssh/authorized_keys, the file that lets them in, is empty or gone. Put it back and they get in again. Adding a phone instead takes the ones listed here off the list." });
   if (s.ui.kept?.length) out.push({ id: "kept", title: "A key may still be in ~/.ssh/authorized_keys", body: `It changed while Herdr was writing it, so a key you took out or changed just then may still be in it: ${s.ui.kept.join(", ")}. Remove that line if you meant to.` });
+  if (s.alive && s.state?.typing?.ok === false && s.state.typing.why === "engine") out.push({ id: "typing", title: "Phones can't type right now", body: "An update of Herdr changed its live sessions. You can still look at them, and answer specs and decisions. An update of Workspaces brings typing back.", button: { label: "Open Updates", act: "open-updates" } });
   if (trouble?.update) out.push({ id: "update", title: "Herdr's part for phones wasn't updated", body: `Your phones get in as before. ${updateWhy(trouble.update, s.home)}` });
   for (const p of s.ui.taken ?? []) out.push({ id: `taken-${p.id}`, title: `${p.name}'s line was taken out`, body: "It's gone from this Mac's list for Remote Login, so this phone can't get in any more. You can add it again." });
   return out;

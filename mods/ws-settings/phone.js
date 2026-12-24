@@ -300,6 +300,7 @@ function press(view, kit, act, cx) {
     "keep-running": () => kit.askRunner(view.wsx, "on", true, cx),
     "open-tailscale": () => openIt(["-a", "Tailscale"]), "get-tailscale": () => openIt([GET_TAILSCALE_URL]), "open-admin": () => openIt([ADMIN_URL]),
     "open-sharing": () => openIt(["x-apple.systempreferences:com.apple.Sharing-Settings.extension"]),
+    "open-updates": () => { view.section = "updates"; view.picking = null; cx.notify(); },
     "open-features": () => { view.section = "features"; view.picking = null; cx.notify(); },
     "open-users": () => { view.wsx.ph.code = null; openIt(["x-apple.systempreferences:com.apple.Users-Groups-Settings.extension"]); cx.notify(); },
   };

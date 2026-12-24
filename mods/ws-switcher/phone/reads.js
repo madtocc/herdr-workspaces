@@ -27,7 +27,9 @@ export class Reads {
     this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs: () => this.needs.runner().runs, log });
     this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { this.gate.nudge("specs", ws); this.look(); } });
     Object.assign(this, { log, linger, lines: 0, on: false, was: {}, touched: new Map() });
-    this.gate.sessionAt = (id, made) => this.sessions.at(id, made);
+    this.gate.sessionAt = (id, made, was) => this.sessions.at(id, made, was);
+    this.gate.settle = () => this.ready();
+    this.gate.running = () => this.engine.state === "running";
     this.gate.paper = (id) => this.papers.elsewhere(id);
     this.gate.onOff(() => { this.papers.look(); this.moved(); });
     // A call's own `id` is its number on the line, so a spec or decision is asked for as `item`.

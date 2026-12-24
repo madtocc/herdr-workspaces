@@ -16,7 +16,8 @@ const STEPS = 20;
 // workspaces; one that's off counts as named even when its file is gone. runs: the runner's. open: whether a window is
 // open. born: Map space id -> when it was first seen here (it's kept up to date). ownerOf(folder): the workspace of a
 // folder. barred(folder): the id of an off workspace without a file whose folder that was, or null: a session that stands
-// there is that one's, whatever an assignment or a label says. Answers { of(id), space(space id): workspace id or null, held: a space still waits }.
+// there is that one's, whatever an assignment or a label says. Answers { of(id), space(space id): workspace id or null, held: a space still waits,
+// by(id): what its place goes by, as a word, lost(id): that is gone, so nobody can say its place any more }.
 export function places({ terminals, spaces, maps = [], byFolder = true, defs, isOff, runs = [], open = false, born = new Map(), now = Date.now(), ownerOf, barred = () => null }) {
   const ids = new Set(defs.map((d) => d.id)), scratch = defs.find((d) => d.scratch)?.id ?? null;
   const named = (id) => ids.has(id) || (typeof id === "string" && id !== "" && isOff(id));
@@ -56,5 +57,14 @@ export function places({ terminals, spaces, maps = [], byFolder = true, defs, is
     placed.set(id, ws);
     return ws;
   }
-  return { of: (id) => of(id), space: spaceIn, get held() { return held; } };
+  // A new space whose workspace isn't written yet, and one that's in none, are still there: not lost.
+  const by = (id, steps = 0) => { const t = terminals.get(id), l = t?.labels; return !t || steps > STEPS ? "" : JSON.stringify([l["ws.drawer"], l["herdr.space"], l["ws.run"], t.parent, l["ws.drawer"] || l["herdr.space"] || !t.parent ? "" : by(t.parent, steps + 1)]); };
+  function lost(id, steps = 0) {
+    const t = terminals.get(id), l = t?.labels;
+    if (!t || steps > STEPS) return true;
+    if (l["ws.drawer"]) return false;
+    if (l["herdr.space"]) return Boolean(spaces) && !bySpace.has(l["herdr.space"]);
+    return t.parent ? lost(t.parent, steps + 1) : true; // else it was a run, and that's over
+  }
+  return { of: (id) => of(id), space: spaceIn, by: (id) => by(id), lost: (id) => lost(id), get held() { return held; } };
 }

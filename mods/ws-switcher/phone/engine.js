@@ -12,6 +12,7 @@ const ASKS = ["hello", "events.subscribe", "terminal.list", "doc.get"]; // nothi
 const AGAIN = 2000;      // how often a socket is tried
 const SILENT = 40000;    // it sends a heartbeat every 15 seconds
 const FRESH = 30000;     // where a program stands isn't always told as a change, so the list is read again this often
+const FADES = 5000;      // how long a removed one is still known
 const LONG = 64 * 1024 * 1024;
 
 // Where the engine listens, as hc finds it (runner/herdr.js coreSocketPath()). In a home that isn't the account's own only
@@ -29,10 +30,21 @@ export function socketOf(place, env = process.env) {
 
 const str = (v) => (typeof v === "string" ? v : "");
 const num = (v) => (Number.isFinite(v) ? v : null);
+// The agents a terminal may hold, by the name their program has. One says what it does only once it's up: until then, while
+// it asks whether to trust a folder, its program is all that tells. The last two start one.
+const AGENTS = new Set(["claude", "claude-code", "codex", "agy", "antigravity", "pi", "pig", "grok", "opencode", "cursor-agent", "agent", "copilot", "amp", "goose", "gemini", "kimi", "kiro-cli", "qodercli", "hermes", "crush", "omp", "dsh-tui", "herdr-ws-agent", "herdr-ws-resume"]);
+const plain = (f) => str(f).split("/").at(-1).replace(/\.(js|mjs|cjs|py)$/, "").toLowerCase();
+// An agent among these words of a command line, or null.
+export const agentIn = (words) => words.map(plain).find((n) => AGENTS.has(n)) ?? null;
+const coderOf = (f) => agentIn([f?.name, ...(Array.isArray(f?.argv) ? f.argv.slice(0, 2) : [])]);
+// The agent in a terminal by what it reports, else by the program in front; null: a plain terminal.
+export const agentOf = (status, foreground) => (status?.state ? str(status.app) || "agent" : coderOf(foreground));
 const statusOf = (s) => (s && typeof s === "object" ? { state: str(s.state), app: str(s.app), kind: str(s.kind) || null, msg: str(s.msg) } : null);
-// What's kept of a terminal.
+// What's kept of a terminal. pid, size, front (the number of the program in front) and coder (an agent it is) are for the worker alone: sessions.js
+// makes a phone's record field by field, without them.
 function keep(t) {
   return {
+    pid: num(t.pid), size: [num(t.cols), num(t.rows)], front: num(t.foreground?.pid), coder: coderOf(t.foreground),
     id: str(t.address), parent: str(t.parent) || null, live: t.state === "live", made: num(t.created_ms), name: str(t.name), title: str(t.title),
     labels: t.labels && typeof t.labels === "object" ? t.labels : {}, status: statusOf(t.status), at: num(t.status_ms), turn: num(t.turn) ?? 0,
     folder: str(t.foreground?.cwd) || str(t.cwd), program: str(t.foreground?.name),
@@ -42,7 +54,7 @@ function keep(t) {
 export class Engine {
   // socket(): its path, or null. onChange(): something is different, asked for at most every 150 ms.
   constructor({ socket, onChange = () => {}, log = () => {} }) {
-    Object.assign(this, { socket, onChange, log, wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [] });
+    Object.assign(this, { socket, onChange, log, wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [], told: new Map(), blocked: new Map(), era: 0 });
   }
 
   start() {
@@ -79,12 +91,24 @@ export class Engine {
     if (state !== was) this.tell();
   }
   tell() { this.later ??= setTimeout(() => { this.later = null; if (this.wanted) this.onChange(); }, 150); }
+  // How often a terminal's program has reported something of itself, as a word that only counts as the same or another one.
+  reports(id) { return `${this.era} ${this.told.get(id) ?? 0}`; }
+  // How often it said that it asks something. A gap in what was heard counts as many.
+  questions(id) { return this.era * 1e6 + (this.blocked.get(id) ?? 0); }
   lost(state) {
+    this.era++; // reports may be missed from here on
     for (const c of [this.hear, this.ask]) if (c) { c.over = true; c.s.destroy(); for (const w of c.calls.values()) w.no(new Error("the engine's connection ended")); c.calls.clear(); }
     this.hear = this.ask = null;
     this.terminals = new Map();
     this.spaces = null;
     this.set(state);
+  }
+
+  // A removed one stays known as ended for a moment, with where it was last: what's still on its way to a phone is judged by
+  // that (sessions.js at()).
+  fades(t) {
+    Object.assign(t, { live: false, gone: true });
+    setTimeout(() => { if (this.terminals.get(t.id)?.gone) { this.terminals.delete(t.id); this.tell(); } }, FADES).unref();
   }
 
   // One connection: a line of JSON each way. onNote(method, params): what comes unasked.
@@ -180,20 +204,21 @@ export class Engine {
   }
 
   note(method, p) {
-    if (method === "missed") { this.take(p.terminals); this.readSpaces().catch(() => {}); return; }
+    if (method === "missed") { this.era++; this.take(p.terminals); this.readSpaces().catch(() => {}); return; }
     if (method !== "event") return;
     if (p.type === "doc") { if (p.data?.name === "herdr-app" && !p.machine && this.ask) this.readSpaces().catch(() => {}); return; }
     const t = this.terminals.get(p.terminal), d = p.data ?? {};
     switch (p.type) {
       case "created": case "restarted": if (d.address) { const n = keep(d); this.terminals.set(n.id, n); } else this.list(); break;
-      case "removed": this.terminals.delete(p.terminal); break;
+      case "removed": if (t) this.fades(t); this.told.delete(p.terminal); this.blocked.delete(p.terminal); break;
       case "finished": if (t) t.live = false; break;
-      case "status": if (t) { t.status = statusOf(d.status); t.at = num(d.status_ms); } break;
+      case "status": this.told.set(p.terminal, (this.told.get(p.terminal) ?? 0) + 1); if (d.status?.state === "blocked") this.blocked.set(p.terminal, (this.blocked.get(p.terminal) ?? 0) + 1); if (t) { t.status = statusOf(d.status); t.at = num(d.status_ms); } break;
       case "turn": if (t) t.turn = num(d.turn) ?? t.turn; break;
       case "title": if (t) t.title = str(d.title); break;
       case "labels": if (t) t.labels = d.labels && typeof d.labels === "object" ? d.labels : {}; else if (d.record) { const n = keep(d.record); this.terminals.set(n.id, n); } break;
-      case "foreground": if (t) { t.program = str(d.name); t.folder = str(d.cwd) || t.folder; } break;
-      case "size": case "keep": return;
+      case "foreground": if (t) { t.program = str(d.name); t.front = num(d.pid); t.folder = str(d.cwd) || t.folder; t.coder = coderOf(d); } break;
+      case "size": if (t) t.size = [num(d.cols), num(d.rows)]; return;
+      case "keep": return;
       default: this.list(); // a change nobody knew of when this was written
     }
     this.tell();

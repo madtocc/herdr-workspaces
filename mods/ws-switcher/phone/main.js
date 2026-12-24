@@ -88,7 +88,11 @@ async function main() {
     } : { ask, hostKey: () => hostKey(22), around: () => lookAround(p.user), notify: notifier(p.home), awake: new Awake() }),
   });
   const updates = new Updates({ dir: p.dir, node: process.execPath, log });
-  const end = (code) => { w.stop(code === 0 ? "off" : null); setTimeout(() => process.exit(code), Math.max(150, settling())); }; // the last words go out
+  // Every fitted size is given back first, for which the engine gets 2 seconds. Then the last words go out.
+  const end = (code) => {
+    const late = new Promise((r) => setTimeout(r, 2000));
+    Promise.race([w.stop(code === 0 ? "off" : null), late]).catch(() => {}).then(() => setTimeout(() => process.exit(code), Math.max(150, settling())));
+  };
   const ended = () => { if (w.quit !== null) { const c = w.quit; w.quit = null; end(c); } };
   process.on("SIGTERM", () => end(w.book.on() ? 3 : 0));
   process.on("SIGINT", () => end(w.book.on() ? 3 : 0));

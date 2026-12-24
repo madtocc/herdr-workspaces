@@ -17,7 +17,11 @@ import { change, lineFor, ours, look as lookAt, FROM } from "./keysfile.js";
 import { newId, oneTimeKey, codeText, p256 } from "./code.js";
 import { qr } from "./qr.js";
 import { Line, CALL, callOf } from "./line.js";
+import { Left } from "./left.js";
 import { Reads } from "./reads.js";
+import { Lives } from "./live.js";
+import { Fits } from "./fit.js";
+import { Trial, isTrial } from "./trial.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
@@ -50,9 +54,13 @@ export class Worker {
     this.experiment = false;
     this.unread = 0;
     this.things = { tailscale: { state: "off", ends: null, address: null }, remoteLogin: { on: false, allowed: true }, plugged: false };
-    this.typing = { ok: true, why: null }; // a live session's part sets it
     this.reads = new Reads({ home: path.resolve(d.dir, "../.."), appHome: path.resolve(d.dir, "../../.config/herdr-app"), socket: () => null, node: process.execPath, bin: fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url)), ...d, options: () => this.book.options(), log: this.d.log });
     this.gate = this.reads.gate.add("hello", "none", (phone) => this.hello(phone)); // the only way to an answer
+    const socket = () => this.reads.engine.socket(), typing = () => this.trial.typing();
+    this.trial = new Trial({ socket, file: this.book.file("engine.json"), left: () => [...this.reads.engine.terminals.values()].filter(isTrial).map((t) => t.id), log: this.d.log });
+    const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
+    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), did: (x) => this.d.did?.(x), refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
 
@@ -72,13 +80,16 @@ export class Worker {
     this.look();
   }
 
-  // why: "off" is what a phone hears from now on; null: that nothing runs.
-  stop(why = null) {
+  // why: "off" is what a phone hears from now on; null: that nothing runs. Done once every size is given back.
+  async stop(why = null) {
     this.stopped = true;
+    const back = this.lives.stop();
     this.closeAll(why ?? "not-running", why);
     this.closeSocket("control");
     this.reads.stop();
+    this.left.stop();
     this.d.awake?.set(false);
+    await back;
   }
 
   // --- looking ---
@@ -100,7 +111,7 @@ export class Worker {
       list = this.book.phones();
       for (const [id, set] of this.lines) {
         const p = list.find((x) => x.id === id);
-        for (const line of set) { if (!p || p.removed) line.end("removed"); else if (this.emptied) line.end("not-running"); else if (line.quiet()) line.close(); }
+        for (const line of set) { if (!p || p.removed) line.cut("removed"); else if (this.emptied) line.end("not-running"); else if (line.quiet()) line.close(); }
       }
       for (const id of [...this.socks.keys()]) if (id[0] === "p" && !list.some((p) => p.id === id && !p.removed)) this.closeSocket(id);
       for (const p of list) if (!p.removed && !this.socks.has(p.id) && (p.confirmed || this.pending.has(p.id))) this.listenFor(p.id);
@@ -111,6 +122,7 @@ export class Worker {
     this.noteLast();
     this.trouble.switches = this.book.options().off ? null : "unread"; // then no workspace is on, and the page says so
     this.reads.look();
+    this.lives.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
     this.writeState();
   }
@@ -201,7 +213,7 @@ export class Worker {
       tailscale: { state: tailscale.state, ends: tailscale.ends }, remoteLogin, plugged,
       code: c ? { id: c.id, by: c.by, state: c.state, end: c.end ?? null, kind: c.kind ?? null, why: c.why ?? null, phone: c.phone ?? null } : null,
       online: [...this.lines].filter(([, set]) => [...set].some((l) => l.hello && !l.over)).map(([id]) => id),
-      emptied: this.emptied, typing: this.typing, trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {},
+      emptied: this.emptied, typing: this.trial.typing(), trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {},
     };
   }
   writeState() {
@@ -253,16 +265,21 @@ export class Worker {
     this.lines.set(id, set);
     set.add(line);
     line.onEnd(() => { set.delete(line); if (line.hello) this.last.set(id, this.d.now()); });
+    let first = true;
+    line.onFrame = (f) => this.lives.frame(line, f);
     line.start((f) => {
+      const begins = first;
+      first = false;
+      if (f.kind === 0) { if (begins) this.left.heard(line, id, f.payload).catch(() => {}); return; }
       if (f.kind !== CALL) return line.onFrame?.(f);
       const o = callOf(f.payload);
       if (!o) return line.close();
       const word = this.refuse(id); // an SSH connection from before keeps the command it signed in with, so it's asked here too
-      if (word) return line.end(word);
+      if (word) return word === "removed" ? line.cut(word) : line.end(word);
       if (o.call === "hello") line.hello = true;
       // Until its hello confirms it, a phone gets nothing else: it isn't on the list, and nobody was told of it.
       else if (!this.phone(id)?.confirmed) return line.say({ re: o.id, error: "unconfirmed" });
-      this.gate.run(this.phone(id), o, line);
+      return this.gate.run(this.phone(id), o, line);
     });
     this.reads.come(line);
   }
@@ -386,7 +403,11 @@ export class Worker {
     const until = this.d.now() + KEYS;
     const watch = setInterval(() => { if (line.quiet()) line.close(); else if (!c.got && this.d.now() >= until) line.end("ended"); }, 1000);
     line.onEnd(() => { clearInterval(watch); if (!c.got) this.setState(c, "fail", { why: "line" }); });
+    let first = true;
     line.start((f) => {
+      const begins = first;
+      first = false;
+      if (f.kind === 0) { if (begins) this.left.heard(line, c.id, f.payload).catch(() => {}); return; }
       const o = f.kind === CALL ? callOf(f.payload) : null;
       if (c.got || o?.call !== "pair") return line.close();
       c.got = true;

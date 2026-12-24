@@ -50,6 +50,11 @@ export class Sessions {
     return ws === null ? "none" : now.on.some((d) => d.id === ws) ? "on" : "off";
   }
 
+  // The windows of Herdr that are open.
+  windows(now = Date.now()) {
+    try { return liveOf(fs.readdirSync(liveDir(this.home)).filter((n) => n.endsWith(".json") && n[0] !== ".").map((n) => { try { return parseRecord(fs.readFileSync(`${liveDir(this.home)}/${n}`, "utf8")); } catch { return null; } }), now); } catch { return []; }
+  }
+
   // The assignments, for places(). The window's own shared.json, and .assigned.json, which the windows share
   // (windows.js): a workspace window writes only there, so that one counts while such a window is open, while two or more
   // are, and after that for as long as it's the newer file. A file that doesn't read keeps what it said last; one that was
@@ -59,8 +64,7 @@ export class Sessions {
     const j = json(own), said = j?.["workspaces.assigned"];
     if (said && typeof said === "object") this.assigned = said;
     else if (j && typeof j === "object") this.assigned ??= {}; // nothing was ever assigned
-    let live = [];
-    try { live = liveOf(fs.readdirSync(liveDir(this.home)).filter((n) => n.endsWith(".json") && n[0] !== ".").map((n) => { try { return parseRecord(fs.readFileSync(`${liveDir(this.home)}/${n}`, "utf8")); } catch { return null; } }), now); } catch {}
+    const live = this.windows(now);
     const map = json(shared)?.map;
     if (map && typeof map === "object") this.across = map;
     const at = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
@@ -74,10 +78,9 @@ export class Sessions {
     return { open, byFolder, maps: [mine, off] };
   }
 
-  // Every session again: this.by: workspace id -> its records, only of those that are on. Answers the ids of the
-  // workspaces where something changed.
-  make(now = this.gate.look()) {
-    const at = Date.now(), { terminals, spaces } = this.engine, on = new Set(now.on.map((d) => d.id)), def = new Map(now.on.map((d) => [d.id, d]));
+  // Who is where, by the rules in places.js, asked for one session or for all of them.
+  placing(now) {
+    const at = Date.now(), { terminals, spaces } = this.engine, on = new Set(now.on.map((d) => d.id));
     const owners = new Map(), ownerOf = (f) => { if (!owners.has(f)) owners.set(f, this.homes.owner(f, now.all)); return owners.get(f); };
     // A window that didn't find an off workspace's file gives its spaces to another one by folder, and writes that.
     const gone = (d) => Boolean(d && (d.gone || d.error) && now.isOff(d.id)), sure = Object.assign([...now.all], { isOff: now.isOff });
@@ -85,6 +88,13 @@ export class Sessions {
     // Another machine's terminals ("name/t7") aren't this Mac's sessions. Until the spaces are known, nobody's is.
     const mine = new Map(spaces ? [...terminals].filter(([id]) => !id.includes("/")) : []);
     const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred });
+    return { mine, on, p };
+  }
+
+  // Every session again: this.by: workspace id -> its records, only of those that are on. Answers the ids of the
+  // workspaces where something changed.
+  make(now = this.gate.look()) {
+    const def = new Map(now.on.map((d) => [d.id, d])), { mine, on, p } = this.placing(now), { spaces } = this.engine;
     const names = new Map((spaces ?? []).map((s) => [s.id, s])), projects = new Map();
     const by = new Map([...on].map((id) => [id, []])), where = new Map();
     for (const t of mine.values()) { const ws = t.live ? p.of(t.id) : null; if (ws && on.has(ws)) where.set(t.id, ws); }
@@ -129,12 +139,25 @@ export class Sessions {
     const all = !(Number.isSafeInteger(since) && since >= k.from && since <= k.n), rows = [...k.at.values()];
     return { herdr: this.engine.state ?? "not-running", n: k.n, all, list: (all ? rows : rows.filter((x) => x.n > since)).map((x) => x.r), gone: all ? [] : [...new Set(k.gone.filter((g) => g.n > since && !k.at.has(g.id)).map((g) => g.id))], left: k.left };
   }
-  // A session on a phone's list, wherever it is at this moment.
-  at(id, made) {
-    if (!this.homes.known(this.gate.look().all)) return null;
-    this.make();
-    const ws = this.where.get(id), r = ws && this.by.get(ws).find((x) => x.id === id);
-    return r && r.made === made ? { ws, ...r } : null;
+  // A session that's in a workspace that's on at this moment, for the worker alone: { ws, by, agent, turn, seen }, or null.
+  // undefined: which folders are whose is being read again, so it can't be told yet. It makes no list and counts no
+  // change, because it's asked before each piece of a live picture.
+  // was: what this said of it last, for what's still to be sent of one that may have ended since: the end of its picture and
+  // the news that it's over come on two connections, in either order. One that's known to be over then counts as there while
+  // the workspace it's in by the labels it ended with is on (engine.js keeps a removed one for longer than its end takes).
+  // Where its space went with it, or its run is over, that's the one it was in, but only if it wasn't moved since. With the
+  // engine's list not known, or without this session, nobody knows, and that's null.
+  at(id, made, was = null) {
+    const now = this.gate.look();
+    if (!this.homes.known(now.all)) return undefined;
+    const { mine, on, p } = this.placing(now), t = mine.get(id), ws = t?.live ? p.of(id) : null;
+    if (was !== null && !(t?.live && t.made === made) && this.engine.state === "running" && this.engine.spaces) {
+      const last = t ? p.of(id) ?? (p.lost(id) && p.by(id) === was.by ? was.ws : null) : null;
+      return on.has(last) ? { ws: last, by: p.by(id) } : null;
+    }
+    if (!ws || !on.has(ws) || t.made !== made) return null;
+    const seen = t.labels["herdr.seen"];
+    return { ws, by: p.by(id), agent: t.status?.state ? t.status.app || "agent" : t.coder, turn: t.turn, seen: /^\d+$/.test(seen ?? "") ? Number(seen) : null };
   }
 }
 

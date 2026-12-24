@@ -1443,6 +1443,16 @@ export default class Workspaces extends View {
               .then((r) => { if (r.code) console.log(`ws-switcher: herdr-ws-phone --start: ${String(r.stderr).trim()}`); }, () => {});
           }
         }
+        // A phone draws a session in this theme's colors: they're written down for that program whenever they change.
+        if (lead && shared("workspaces.settings")?.experimental?.phone === true && window()?.platform === "macos") {
+          const c = theme(), ansi = Array.from({ length: 16 }, (_, i) => c[`ansi${i}`]);
+          const text = `${JSON.stringify({ fg: c.foreground, bg: c.background, cursor: c.foreground, ansi })}\n`, at = `${home()}/.herdr/phone`;
+          if (text !== b.colors && ((await readTextFile(`${at}/switch`).catch(() => null)) ?? "").trim() === "on") {
+            const was = await readTextFile(`${at}/colors.json`).catch(() => null);
+            if (was !== text) await writeTextFile(`${at}/colors.json`, text, was);
+            b.colors = text;
+          }
+        }
         // On but not running (the computer restarted, or it stopped): start it. After
         // three tries, this copy runs them while Herdr is open, and says so once.
         if (lead && on && !running && !b.failed && now - b.tried > 20000) {

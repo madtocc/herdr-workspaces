@@ -16,6 +16,8 @@ import crypto from "node:crypto";
 import { locked, read, write } from "./book.js";
 
 const OURS = /^(?![ \t]*#).* herdr-phone:([cp][0-9a-f]{10})\r?$/;
+// One of ours that was altered on the way: it starts our `line` for an id of ours, whatever stands behind it.
+const LIKE_OURS = /^(?![ \t]*#).*\/line' [cp][0-9a-f]{10}/;
 export const FROM = "100.64.0.0/10,fd7a:115c:a1e0::/48"; // Tailscale's addresses, nothing else gets as far as the key
 
 // kind: "live" starts `line` for this id; "used" and "removed" only say so.
@@ -80,10 +82,12 @@ function readOpen(fd) {
   return b.subarray(0, n);
 }
 
-// A key as the person knows it: the comment behind it, or else its last characters.
+// A key as the person knows it: the comment behind it, or else its last characters. The key is what follows its type, the
+// last such pair in the line, because a command in front of it may hold anything.
 function nameOf(line) {
-  const words = Buffer.from(line, "latin1").toString("utf8").split(/\s+/).filter(Boolean), i = words.findIndex((w) => w.startsWith("AAAA"));
-  const name = i < 0 ? words.at(-1) : words.slice(i + 1).join(" ") || `…${words[i].slice(-12)}`;
+  const words = Buffer.from(line, "latin1").toString("utf8").split(/\s+/).filter(Boolean);
+  const i = words.findLastIndex((w, n) => n > 0 && /^AAAA[A-Za-z0-9+/]+={0,3}$/.test(w) && /^(ssh|ecdsa|sk)-[A-Za-z0-9@.-]+$/.test(words[n - 1]));
+  const name = i < 0 ? "a line without a name" : words.slice(i + 1).join(" ") || `…${words[i].slice(-12)}`;
   return name.replace(/\p{C}/gu, "").slice(0, 60);
 }
 // Says which keys were left in: in the log, and in a file the page reads. Both are beside the lock, in our own folder.
@@ -105,7 +109,7 @@ function carryOver({ fd, before, file, lock, carried }, last) {
   const tail = rows.pop(); // what follows the last line break
   if (last && tail) rows.push(tail);
   const real = target(file), there = (read(real) ?? Buffer.alloc(0)).toString("latin1"), has = new Set(there.split("\n"));
-  const more = [...new Set(rows)].filter((l) => l.trim() && !had.has(l) && !has.has(l) && !carried.has(l) && !OURS.test(l));
+  const more = [...new Set(rows)].filter((l) => l.trim() && !had.has(l) && !has.has(l) && !carried.has(l) && !OURS.test(l) && !LIKE_OURS.test(l));
   if (more.length) {
     fs.appendFileSync(real, Buffer.from(`${there && !there.endsWith("\n") ? "\n" : ""}${more.join("\n")}\n`, "latin1"));
     for (const l of more) carried.add(l);
