@@ -85,6 +85,12 @@
       "words": "inbox needs you waiting blocked review to try notifications"
     },
     {
+      "title": "Show assistant",
+      "command": "ws-tabs.assistant",
+      "group": "Workspaces",
+      "words": "assistant tasks always-on agent chat needs you"
+    },
+    {
       "title": "Show Changes",
       "command": "ws-tabs.view/changes",
       "group": "Workspaces",

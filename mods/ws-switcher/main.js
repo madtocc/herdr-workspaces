@@ -243,7 +243,8 @@
 //   workspaces.notifications.open   { overlay, at } or { overlay: null, closedAt }: the list is open (ws-notifications
 //                        says so), so the bell and its key close it
 //   workspaces.history.open  { ws, runId, at, taken? }: a notification asks History to show that run (ws-history);
-//                            { ws, conversation: { app, id }, at, taken? } that conversation ("history-at/…")
+//                            { ws, conversation: { app, id }, at, taken? } that conversation ("history-at/…");
+//                            { ws, conversations, name, at, taken? } those alone (ws-always's Open History)
 //   workspaces.board.open    { ws, taskId, at, taken?, mode? }: a notification asks the board to open that card (ws-board);
 //                        mode "reveal" (Specs' Open on board and its toast) shows it instead, with no dialog: the search
 //                        emptied when it hides the card, the card scrolled into view and its border lit (revealfacts.js)
@@ -254,6 +255,10 @@
 //   workspaces.always.ask     [{ id, at, action, ws, agent?, … }]: what their screen asks this copy's store (always.js)
 //   workspaces.always.answer  { [ask id]: { ok, error?, agent?, at } }: its answers
 //   workspaces.always.open    { ws, agent | "new", finding?, at }: which agent their screen shows ("show/agent/…")
+//   workspaces.assistant.row   true while this window has the assistant's row under the workspace's name (fitBlock(), written
+//                             here; assistrow.js): ws-agents then leaves the assistant out of Agents. Never set without one
+//   workspaces.assistant.back  { ws, screen, open }: what the assistant's page was opened over (openAssistant() writes and
+//                             reads it: its key again goes back there)
 //   workspaces.always.intent  { ws, agent, tab, add?, approve?, at }: "show/agent/<ws>/<agent>/setup/…" asks ws-always for its
 //                             Setup with a kind's source form (add) or a source's approval (approve) open
 //   workspaces.usage     { <plan>: { rows, at, from, tried } }: each plan's usage, read by ws-status's bar for its panel
@@ -323,7 +328,7 @@ import * as fs from "fs/promises";
 import { Runner, runnerDir, globalDir, parseAutomation, exists } from "./automations.js";
 import { investigateTask, claudeTranscript, providerOf } from "./runfacts.js";
 import { PrWatcher } from "./prs.js";
-import { PrHands } from "./prhands.js";
+import { PrHands, spaceFor } from "./prhands.js";
 import { MergeRunner } from "./mergerun.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
@@ -346,14 +351,20 @@ import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWind
 import { mayClaim, goWorkspace } from "./windowfacts.js";
 import { OPEN_KEY as SPECS_OPEN_KEY } from "./tellfacts.js";
 import { SpecsTell } from "./specstell.js";
-import { ANSWERS_KEY, allowVerdict, screenLines, sameScreen, putAnswer, hcWhy, isMenuScreen, claimReply, MENU_NOTE, PLAIN_NAME, SCREEN_MAX, REPLY_MAX, TEXT_MAX } from "./notif.js";
+import { ANSWERS_KEY, allowVerdict, sameScreen, putAnswer, PLAIN_NAME, SCREEN_MAX, TEXT_MAX } from "./notif.js";
 import { rulePath, wsFilePath, appendRule, ruleText, instructionsStarter, briefStarter, fileRows, ruleTargets, ruleWhere, ruleToast, fileCommand } from "./rulesfacts.js";
 import { openFloating, openBrowser, guideStarter } from "./floatfile.js";
 // Always-on agents (always.js, alwaysfacts.js): this sidebar copy reads and writes ~/.herdr/always-on.
 import { AlwaysStore } from "./always.js";
 import { ConnectorStore } from "./connectors.js";
 import { AlwaysRunner } from "./alwaysrun.js";
-import { OPEN_KEY as ALWAYS_OPEN } from "./alwaysfacts.js";
+import { AssistWork } from "./assistwork.js";
+import { sendReply } from "./askfacts.js";
+import { OPEN_KEY as ALWAYS_OPEN, STORE_KEY as ALWAYS_KEY } from "./alwaysfacts.js";
+import { BLOCK as SWITCHER_BLOCK, ROW, ROW_KEY, BACK_KEY, NONE, DAMAGED, blockPx, blockWant, rowOf, opens, opensIt, backOf, backTo } from "./assistrow.js";
+import { menuOf, leaveWords } from "./assistfacts.js";
+import { Assistant } from "./assistant.js";
+import { AssistFiles } from "./assistfiles.js";
 import { STATE_KEY as UPDATES_KEY, ASK_KEY as UPDATES_ASK, ASK_WAIT, LOOKUP_SH, parseVersion, parseLookup, readyOf, readyWhileLooking, autoOn, lookDue, lookedLately } from "./updatefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
@@ -387,7 +398,8 @@ function viewFits(key, ws, shown = false) {
   if (!v) return false;
   if (v.space) { const panels = shared("workspace.panels"); return shown || (Array.isArray(panels) ? panels : ["files", "changes"]).includes(key); }
   if (key === "inbox") return true;
-  if (key === "agent") return Boolean(ws);
+  // The assistant's page fits everywhere; another always-on agent's only in its own workspace.
+  if (key === "agent") { const o = shared(ALWAYS_OPEN); return opens(shared(ALWAYS_KEY)?.assistant, o?.ws, o?.agent) || (Boolean(ws) && (!o || o.ws === ws)); }
   if (!ws) return key === "history";
   return !(key === "worktrees" && (shared("workspaces.defs") ?? []).find((d) => d.id === ws)?.scratch);
 }
@@ -592,6 +604,10 @@ function scratchDeleteText(d) {
     + (open ? `, and closes its ${n(open, "space", "spaces")}, ending what runs there.` : ".")
     + " Scratch comes back, empty, the next time you make a scratch space.";
 }
+
+// What deleting a workspace takes along when the assistant is kept in it, or "" (and the room those words take in the dialog).
+const assistantLeaves = (id) => { const a = shared(ALWAYS_KEY)?.assistant; return a?.agent && a.ws === id ? leaveWords(a, true) : ""; };
+const deleteHeight = (d) => (d.scratch ? 256 : 226) + (assistantLeaves(d.id) ? 72 : 0);
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function placeOf(s, ps) {
@@ -893,7 +909,7 @@ export default class Workspaces extends View {
     this.win.start(cx);
     // Always-on agents' store (always.js): read and published in every window, written for this window's asks.
     this.always = new AlwaysStore({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
-      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null, appHome,
+      openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null, appHome, work: () => this.assistWork ?? null,
       // Build with an agent: the workspace's implementer preset (else its first, else Claude) as a tab in its shown
       // space, else a new space in its root; with neither, the task goes on the clipboard.
       openBuildTab: async ({ ws, prompt, name }) => {
@@ -935,6 +951,12 @@ export default class Workspaces extends View {
       featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`,
       // One notice per agent and change: a toast here, which ws-toast puts on the desktop while Herdr isn't in front.
       post: (n) => notify({ title: n.title, body: n.body, level: "info", action: n.action }) });
+    // The agents of the assistant's tasks (assistwork.js): started here by this window's presses, whoever runs the checks;
+    // followed here only while this copy does.
+    this.replying = new Set(); // the agents an answer is on its way to, from here
+    this.assistWork = new AssistWork({ home, sending: this.replying, exec, files: this.always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, spaceFor, log: (m) => console.log(m), appHome, always: () => this.alwaysRun,
+      launcher: () => shared("workspaces.launcher") === true, boardOn: () => this.features.on("board"),
+      accountLook: (p, id) => this.alwaysRun.accountLook(p, id), conversation: (t, app) => this.runner.conversation(t, app), shell: () => userShell, platform: () => window()?.platform ?? "macos" });
     // The bell's log (notiflog.js): read once, then kept from the timers below. With other windows open,
     // only the leading one reads what's new into it; the others take what it wrote.
     this.notif = new NotifLog((target, cx) => this.openNotification(target, cx), (ask, cx) => this.bellAct(ask, cx),
@@ -1002,7 +1024,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) this.alwaysRun.tick(cx); if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.readBlock(cx); this.fitBlock(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) { this.alwaysRun.tick(cx); this.assistWork.tick(cx); } if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
@@ -1032,7 +1054,7 @@ export default class Workspaces extends View {
       else if (c.startsWith("automation/")) this.openAutomation(c);
       else if (c.startsWith("show/")) this.showScreen(c, cx);
       else if (c.startsWith("history-at/")) this.historyAt(c, cx);
-      // Always-on agents' actions (always.js command()): create, demo-start, demo-next, rename.
+      // Always-on agents' actions (always.js command()): create, rename, ask.
       else if (c.startsWith("always/")) await this.always.command(c, (ws) => presetsFor(ws)[0]?.name ?? "claude");
       else if (c === "settings" || c.startsWith("settings/")) openSettings(c.slice("settings/".length), cx);
       else if (file) this.openWsFile(file.which, file.id, cx);
@@ -1097,6 +1119,7 @@ export default class Workspaces extends View {
   // A destination's workspace, when another window shows it: sent there (true); else false, opened here.
   elsewhere(dest) {
     if (!this.win?.loaded) return false;
+    if (dest?.kind === "action" && opensIt(shared(ALWAYS_KEY)?.assistant, dest.name)) return false; // the assistant's page opens here
     return this.away(goWorkspace(dest, { agents: agents(), spaces: spaces(), assigned: shared("workspaces.assigned") ?? {} }), dest);
   }
 
@@ -1188,30 +1211,11 @@ export default class Workspaces extends View {
     return { state: "done", why: null };
   }
 
-  // Reply from the bell: its whole screen is read again (hc read --lines 0: the screen alone), and only while it
-  // is still the screen the row showed, and isn't a menu, is the text typed in (hc send --force: a waiting agent
-  // is blocked, and hc only types into one when told to, once its screen has been read). A menu takes hc's Enter
-  // as a pick of its lit option ("Yes") whatever was pasted, so it's refused (notif.js isMenuScreen). One reply
-  // in flight per agent: hc send can wait up to a minute for a person's draft, and a second press meanwhile
-  // would type twice. "--" first, so a reply that starts with "-" isn't an option.
+  // Reply from the bell: typed in while its screen is still the one the row showed (askfacts.js sendReply, which refuses a
+  // menu and a second one at a time; the assistant's tasks answer their agents through it too).
   async bellReply(ask) {
-    const address = String(ask.address ?? "").trim();
-    const text = String(ask.text ?? "").trim();
-    if (!address || address.startsWith("-") || !text || text.length > REPLY_MAX || !Array.isArray(ask.screen) || ask.screen.length > SCREEN_MAX) return { state: "failed", why: "That can't be sent from here." };
-    this.replying ??= new Set();
-    if (!claimReply(this.replying, address)) return { state: "failed", why: "Still sending the last reply." };
-    try {
-      const read = await hc(["read", "--lines", "0", "--", address]);
-      if (read.code !== 0) return { state: "failed", why: `Couldn't read its screen: ${hcWhy(read)}` };
-      const screen = screenLines(read.stdout);
-      if (isMenuScreen(screen)) return { state: "failed", why: MENU_NOTE, screen };
-      if (!sameScreen(screen, ask.screen)) return { state: "failed", why: "Its screen changed since you read it. Read it again, then send.", screen };
-      const sent = await hc(["send", "--force", "--", address, text]);
-      if (sent.code !== 0) return { state: "failed", why: `Couldn't send it: ${hcWhy(sent)}` };
-      return { state: "done", why: null };
-    } finally {
-      this.replying.delete(address);
-    }
+    if (!Array.isArray(ask.screen) || ask.screen.length > SCREEN_MAX) return { state: "failed", why: "That can't be sent from here." };
+    return sendReply({ hc, sending: this.replying, address: ask.address, text: ask.text, same: (screen) => sameScreen(screen, ask.screen) });
   }
 
   reload(cx) {
@@ -1574,7 +1578,8 @@ export default class Workspaces extends View {
   // after the automation. Once each, so a name you change stays.
   adopt() {
     const runs = (shared("workspaces.automation.runs") ?? []).filter((r) => r.adopt && r.space && r.tab);
-    if (!runs.length) return;
+    const tasks = shared("workspaces.always")?.assistant?.adopt ?? [];
+    if (!runs.length && !tasks.length) return;
     const sp = spaces();
     let changed = false;
     // A space that's gone is forgotten: the runner makes it again under the same id
@@ -1594,6 +1599,17 @@ export default class Workspaces extends View {
       if (!tab) continue;
       this.adopted.add(r.id);
       changed = true;
+      if (tab.name !== r.name) run("tab.rename", { id: tab.id, name: r.name });
+    }
+    // The tabs of the assistant's agents, named after their tasks. A space made for one joins the task's workspace, and is
+    // named by its folder as any new one; one that was there stays as it is.
+    const holders = tasks.length ? holderTabIds(panes()) : null;
+    for (const r of tasks) {
+      const s = sp.find((x) => x.id === r.space), tab = (s?.tabs ?? []).find((t) => t.id === r.tab), key = `a:${r.tab}`;
+      if (!tab || this.adopted.has(key)) continue;
+      this.adopted.add(key);
+      changed = true;
+      if (realTabs(s, holders).every((t) => t.id === r.tab) && (shared("workspaces.assigned") ?? {})[s.id] !== r.ws) this.hooks.claim(s.id, r.ws);
       if (tab.name !== r.name) run("tab.rename", { id: tab.id, name: r.name });
     }
     if (changed) { try { localStorage.setItem("adopted", JSON.stringify([...this.adopted].slice(-300))); } catch {} }
@@ -1698,6 +1714,9 @@ export default class Workspaces extends View {
     if (settled && shown && (shown !== this.shown || madeTab) && this.known.has(shown) && !handed) {
       const owner = ownerOf(shown), before = this.shown;
       this.shown = shown;
+      // Nor for the first terminal there is, when it's an agent the assistant started: Herdr shows it since it shows
+      // nothing else, and Start leaves you where you are (screen() keeps what's drawn over it).
+      const byTask = !sp.some((s) => s.id === before) && now - (this.born[shown] ?? 0) < 15000 && terminals().some((x) => x.labels?.["ws.task"] && x.labels["herdr.tab"] === tabNow);
       // A space of a workspace another window shows (windows.js): that window comes forward on it, and this
       // one goes back to the space it showed, still what it was (none left: its workspace's empty block
       // covers this one).
@@ -1706,7 +1725,7 @@ export default class Workspaces extends View {
         askWindow("raise", owner, { kind: "space", space: shown, ...(tabNow ? { tab: tabNow } : {}), ...(fp?.pane ? { pane: fp.pane } : {}) });
         this.handed = { space: shown, at: Date.now() };
         if (before && sp.some((s) => s.id === before)) { this.shown = before; run("space.select", { id: before }); return; }
-      } else if (owner !== active) { active = owner; setShared("workspaces.active", active); }
+      } else if (owner !== active && !byTask) { active = owner; setShared("workspaces.active", active); }
     }
     if (active && shown && assigned[shown] === active) {
       const last = shared("workspaces.last") ?? {};
@@ -1752,6 +1771,10 @@ export default class Workspaces extends View {
       const paneGone = t0 === t1 && Boolean(p0) && p0 !== p1 && !panes().some((x) => x.pane === p0);
       if (tabGone || paneGone) this.screenView = view;
     }
+    // Nor is an agent the assistant started where the workspace had no terminal yet: Herdr shows its new space by itself,
+    // then puts the keyboard in it, and Start leaves you where you are.
+    if (view !== this.screenView && (s0 === s1 ? t0 === t1 && !p0 : !spaces().some((x) => x.id === s0 && (shared("workspaces.assigned") ?? {})[s0] === active))
+      && terminals().some((x) => x.labels?.["ws.task"] && x.labels["herdr.tab"] === t1)) this.screenView = view;
     this.screenTabs = new Set((spaces().find((x) => x.id === s1)?.tabs ?? []).map((c) => c.id));
     // Its feature turned off (Settings > Features), or it has no view tab here (viewFits()): the tabs again.
     if (!screenOf(scr.screen) || !featureOn(scr.screen) || (scr.ws ?? null) !== active || !viewFits(scr.screen, active, true) || view !== this.screenView
@@ -1930,6 +1953,8 @@ export default class Workspaces extends View {
         delete last[d.id];
         setShared("workspaces.last", last);
         if (shared("workspaces.active") === d.id) setShared("workspaces.active", null);
+        // Kept there, the assistant goes with it, in every window; what it started goes on, and its tasks stay on this Mac.
+        await new Assistant({ home, shared }, new AssistFiles({ home, exec, readTextFile, writeTextFile })).leave(d.id).catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`));
         // Its window's home (windows.js), unless a window still runs there: a workspace made later with its id starts afresh.
         forgetWindow(d.id);
         notify({ title: `Deleted ${d.name}`, body: d.scratch
@@ -2186,11 +2211,13 @@ export default class Workspaces extends View {
 
     // Enter confirms a delete, but not Scratch's: it closes its spaces, ending what runs there, which
     // the Trash can't bring back.
+    const leaves = assistantLeaves(d.id);
     return frame("ws-delete", d.scratch ? null : (cx) => this.remove(cx), true)
       .child(title(`Delete “${d.name}”?`))
       .child(div().pt(12).text_color(t.muted).child(
         d.scratch ? scratchDeleteText(d) :
         `Moves ${tilde(d.dir)} (its workspace.jsonc and AGENTS.md) to the ${trashName()}. Your repos and folders aren't touched, and its spaces stay open: they join the workspace their folder is in, else show under All spaces.`))
+      .when(Boolean(leaves), (el) => el.child(div().id("ws-delete-assistant").pt(8).text_color(t.foreground).child(leaves)))
       .when(Boolean(this.error), (el) => el.child(error()))
       .child(div().flex_1().min_h(0)).child(h_flex().pt(18).gap(8).justify_end()
         .child(button("ws-delete-cancel", "Cancel", false, close))
@@ -2218,16 +2245,19 @@ export default class Workspaces extends View {
     // A click event has no position: the press's is kept from its mouse-down, for the menu's pointer rule.
     const press = (e) => { this.menuPress = pressAt(e); };
     const name = active?.name ?? "All spaces";
+    // The assistant's row under it, once the block has its height (fitBlock()); without one, the block is the name's alone.
+    const tall = find(layout(), SWITCHER_BLOCK)?.size?.px ?? 0, asst = (this.blockPx === undefined ? shared(ROW_KEY) : this.blockPx && tall >= this.blockPx + ROW) ? rowOf(shared(ALWAYS_KEY)?.assistant) : null;
+    const block = (el) => (!asst ? el : v_flex().size_full().bg(t.chrome).child(div().w_full().h(tall - ROW).flex_none().child(el)).child(this.assistantRow(t, asst)));
     if (narrow()) {
       // The rail's one cell: a click switches, a right-click opens the workspace menu.
-      return h_flex().size_full().bg(t.chrome).items_center().justify_center()
+      return block(h_flex().size_full().bg(t.chrome).items_center().justify_center()
         .child(h_flex().id("ws-rail").relative().size(32).rounded(6).items_center().justify_center().cursor_pointer()
           .hover((s) => s.bg(t.hover)).when(!up, (el) => el.tooltip(`${name} · right-click for the workspace menu`))
           .on_mouse_down("left", press).on_click(() => this.toggleMenu("switcher"))
           .on_mouse_down("right", (e) => { this.menuPress = pressAt(e); this.toggleMenu("gear"); })
-          .child(mark(active, defs, t, 20)));
+          .child(mark(active, defs, t, 20))));
     }
-    return h_flex().size_full().bg(t.chrome).px(8).gap(2).items_center().text_size(13)
+    return block(h_flex().size_full().bg(t.chrome).px(8).gap(2).items_center().text_size(13)
       .child(h_flex().id("ws-current").flex_1().min_w(0).h(34).px(8).gap(9).rounded(8).items_center().cursor_pointer()
         .hover((s) => s.bg(t.hover)).on_mouse_down("left", press).on_click(() => this.toggleMenu("switcher"))
         .child(mark(active, defs, t, 20))
@@ -2238,7 +2268,25 @@ export default class Workspaces extends View {
         .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .when(!up, (el) => el.tooltip(active ? `Workspace menu: ${active.name}'s files, folders and settings` : "Workspace menu"))
         .on_mouse_down("left", press).on_click(() => this.toggleMenu("gear"))
-        .child(svg("mods/workspace-chrome/settings.svg").size(14)));
+        .child(svg("mods/workspace-chrome/settings.svg").size(14))));
+  }
+  // The assistant's row: its name and how many tasks need you, or "!" while something it reads can't be read. A click opens
+  // its page over what's shown, a right-click its menu (the one its row in Agents had). In the rail, its icon with the count.
+  assistantRow(t, r) {
+    const lit = this.assistantShown(), rail = narrow(), color = r.alarm ? t.blocked : t.working;
+    const el = h_flex().id("ws-assistant").flex_none().h(28).rounded(8).items_center().cursor_pointer().when(lit, (x) => x.bg(t.selected)).hover((x) => x.bg(t.hover))
+      .on_click((_e, cx) => { this.openAssistant({}, cx); cx.notify(); })
+      .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.assistantMenu(pressAt(e)); })
+      .child(svg("mods/ws-agents/always-on.svg").size(14).flex_none().text_color(lit ? t.foreground : t.muted));
+    const count = () => div().id("ws-assistant-mark").flex_none().font_medium().text_color(color).child(r.mark);
+    if (rail) return h_flex().w_full().h(ROW).flex_none().justify_center().child(el.relative().w(32).justify_center().tooltip(r.tip).when(Boolean(r.mark), (x) => x.child(count().absolute().top(1).right(2).text_size(10))));
+    return div().w_full().h(ROW).px(8).flex_none().child(el.px(8).gap(9).text_size(13)
+      .child(div().id("ws-assistant-name").flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(r.tip).child(r.name))
+      .when(Boolean(r.mark), (x) => x.child(count().text_size(12))));
+  }
+  assistantMenu(pointer) {
+    const s = shared(ALWAYS_KEY), a = s?.ws?.[s.assistant?.ws]?.agents?.find((x) => x.id === s.assistant.agent);
+    if (a) openOverlay({ mod: "ws-agents", kind: "popup", width: 220, height: 5 * 31 + 40, props: { alwaysMenu: menuOf(s.assistant.ws, a, s.assistant), pointer } });
   }
 
   // The name's or the gear's click: its popup opens, or closes when it's the one up. The other one up
@@ -2460,7 +2508,7 @@ export default class Workspaces extends View {
     const last = Array.isArray(queue) && queue.length ? queue[queue.length - 1]?.id : null;
     if (last !== this.viewLast) {
       this.viewLast = last;
-      const views = drainAsks(queue, this.viewSeen, Date.now(), (k) => Boolean(screenOf(k)));
+      const views = drainAsks(queue, this.viewSeen, Date.now(), (k) => k === "assistant" || Boolean(screenOf(k)));
       this.viewSeen = views.seen;
       for (const a of views.run) this.openView(a, cx);
       // Shown now, not on the next draw or 500 ms tick (sync() only places and shows; it starts no task).
@@ -2598,6 +2646,7 @@ export default class Workspaces extends View {
   // it's a pane), as it is when asked to (move: a view tab's right-click, a drag). A workspace's view needs a
   // workspace (History doesn't: All spaces); a space's view, a space; Worktrees isn't Scratch's.
   openView(ask, cx) {
+    if (ask.key === "assistant") return this.openAssistant({ toggle: Boolean(ask.toggle) }, cx);
     const key = ask.key, v = screenOf(key);
     if (!v || !featureOn(key)) return;
     const active = shared("workspaces.active") ?? null, scr = shared("workspaces.screen") ?? null;
@@ -2934,6 +2983,62 @@ export default class Workspaces extends View {
     setShared("workspaces.screen", { ws: shared("workspaces.active") ?? null, screen: "inbox", at: Date.now() });
   }
 
+  // The assistant's page, over whatever this window shows, which stays as it is under it: from its row, its key and the
+  // palette (toggle: again goes back to what was open), and from its notices, Needs you and a card (task: that one open).
+  // again: opened afresh also when it's the page shown.
+  openAssistant({ task = null, toggle = false, again = false } = {}, cx) {
+    const who = shared(ALWAYS_KEY)?.assistant ?? null, now = Date.now();
+    if (!who?.agent) { notify({ ...(who?.corrupt ? DAMAGED : NONE), level: "info" }); return; }
+    const open = { ws: who.ws, agent: who.agent, ...(task ? { finding: task } : {}), at: now };
+    // An older layout has no place for it: a tab in its own workspace, as any always-on agent there.
+    if (!find(layout(), "screens-body")?.children?.some((c) => c.id === "screen-agent")) { setShared(ALWAYS_OPEN, open); return this.openScreen(who.ws, "agent", cx); }
+    const ws = shared("workspaces.active") ?? null, scr = shared("workspaces.screen") ?? null;
+    if (this.assistantShown()) {
+      if (toggle) {
+        const to = backTo(shared(BACK_KEY), ws, now);
+        setShared(BACK_KEY, null);
+        if (to.open) setShared(ALWAYS_OPEN, to.open);
+        setShared("workspaces.screen", to.screen);
+      } else if (again) setShared(ALWAYS_OPEN, open);
+      return;
+    }
+    setShared(BACK_KEY, backOf(ws, scr, shared(ALWAYS_OPEN)));
+    setShared(ALWAYS_OPEN, open);
+    setShared("workspaces.screen", { ws, screen: "agent", at: now });
+  }
+  // Whether the assistant's page is what this window shows.
+  assistantShown() {
+    const scr = shared("workspaces.screen"), o = shared(ALWAYS_OPEN);
+    return scr?.screen === "agent" && (scr.ws ?? null) === (shared("workspaces.active") ?? null) && opens(shared(ALWAYS_KEY)?.assistant, o?.ws, o?.agent);
+  }
+  // The switcher block's px as the shown layout's file has it, read at start, when the layout changes and every 30 s, as the
+  // sidebar's foot reads its own (ws-chrome footer.js).
+  readBlock(cx) {
+    const name = shared("layout") ?? null;
+    if (this.blockBusy || (name === this.blockFor && Date.now() - this.blockAt < 30000)) return;
+    Object.assign(this, { blockBusy: true, blockFor: name, blockAt: Date.now() });
+    cx.spawn(async (cx) => {
+      try {
+        const px = name && /^[\w.-]+$/.test(name) ? blockPx(await readTextFile(`${appHome()}/layouts/${name}.json`).catch(() => null)) : null;
+        if (px !== this.blockPx) { this.blockPx = px; this.fitBlock(); cx.notify(); }
+      } finally { this.blockBusy = false; }
+    });
+  }
+  // The block as tall as what it holds: the row's px more while there's an assistant, the file's again once there's none. The
+  // layout file is only read. Nothing is asked for in a window that never had the row.
+  fitBlock() {
+    if (checking() || this.blockPx === undefined) return; // not read yet
+    const on = Boolean(this.blockPx && shared(ALWAYS_KEY)?.assistant?.agent), now = find(layout(), SWITCHER_BLOCK)?.size?.px ?? null, ours = localStorage.getItem("assistant.row") === "1";
+    if (Boolean(shared(ROW_KEY)) !== on) setShared(ROW_KEY, on);
+    if (!this.blockPx) return;
+    if (on && !ours) localStorage.setItem("assistant.row", "1");
+    const want = blockWant({ filePx: this.blockPx, now, on, ours });
+    if (!on && ours && !want) localStorage.removeItem("assistant.row");
+    if (!want || (this.blockAsk?.px === want && Date.now() < this.blockAsk.until)) return;
+    this.blockAsk = { px: want, until: Date.now() + 1000 };
+    run("layout.resize", { id: SWITCHER_BLOCK, px: want });
+  }
+
   // "show/inbox": Needs you (openInbox).
   // "show/<screen>/<workspace>": that workspace's screen, never back to the tabs.
   // "show/board/<workspace>/<card>": its board, with that card open (ws-board takes "workspaces.board.open").
@@ -2955,7 +3060,9 @@ export default class Workspaces extends View {
     // "show/agent/<workspace>/<agent id | new>": that always-on agent's screen (ws-always), or its setup.
     if (key === "agent") {
       if (!plain(card) || !(shared("workspaces.defs") ?? []).some((d) => d.id === ws)) return;
-      if (this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
+      // The assistant's page opens over the workspace this window shows.
+      const mine = opens(shared(ALWAYS_KEY)?.assistant, ws, card);
+      if (!mine && this.away(ws, { kind: "action", name: `ws-switcher.${c}` })) return;
       // …/setup/<slack | github | googlecalendar | gmail>: its Setup with that kind's source form open; …/setup/approve-<source>:
       // that source's approval (what it runs), open. Nothing is added or approved by the address itself.
       const what = c.split("/")[5];
@@ -2963,10 +3070,13 @@ export default class Workspaces extends View {
         const add = ["slack", "github", "googlecalendar", "gmail"].includes(what) ? what : null;
         const approve = /^approve-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(what ?? "")) ? what.slice(8) : null;
         setShared("workspaces.always.intent", { ws, agent: card, tab: "setup", ...(add ? { add } : {}), ...(approve ? { approve } : {}), at: Date.now() });
+        if (mine) return this.openAssistant({ again: true }, cx);
         setShared(ALWAYS_OPEN, { ws, agent: card, at: Date.now() });
         return this.openScreen(ws, "agent", cx);
       }
-      // …/<finding>: Discuss on that finding (Needs you's Discuss, a notice): the same conversation, about it.
+      // …/<finding>: Discuss on that finding (Needs you's Discuss, a notice): the same conversation, about it. The
+      // assistant's: that task, open.
+      if (mine) return this.openAssistant({ task: plain(how) ? how : null, again: true }, cx);
       setShared(ALWAYS_OPEN, { ws, agent: card, ...(plain(how) ? { finding: how } : {}), at: Date.now() });
       return this.openScreen(ws, "agent", cx);
     }
@@ -3246,7 +3356,7 @@ export default class Workspaces extends View {
           { keep: true, tip: "Workspaces in the same group sit together in this list, under a header that folds" })]),
         ...(owner.scratch ? [] : [hideRow("ws-m-hide", owner)]),
         line(),
-        row("ws-m-delete", trashIcon(), `Delete ${owner.name}…`, div(), () => askFor("delete", owner.scratch ? 256 : 226, owner.id), { danger: true })]);
+        row("ws-m-delete", trashIcon(), `Delete ${owner.name}…`, div(), () => askFor("delete", deleteHeight(owner), owner.id), { danger: true })]);
     }
     // A scratch folder's menu (its row right-clicked): Open, Keep or Don't keep, Move to Trash….
     const fm = this.folderMenu;
@@ -3701,7 +3811,7 @@ export default class Workspaces extends View {
     }
     if (!active.scratch) items.push(hideRow("ws-hide", active));
     items.push(line(), row("ws-delete", trashIcon(), `Delete ${active.name}…`, div(),
-      () => ask("delete", active.scratch ? 256 : 226), { danger: true }));
+      () => ask("delete", deleteHeight(active)), { danger: true }));
 
     // Scratch's folders are in its group in the switcher.
     if (!active.error && !active.scratch) {

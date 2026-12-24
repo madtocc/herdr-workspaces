@@ -17,6 +17,8 @@
 //                                                        name (A: a Gmail account's own address, when its mail shows several)
 //   node cli.js cancel  --ws W --pending p-…             the pending identity dropped; W's connections untouched
 //   node cli.js rename  --ws W --connection c-… --name N
+//   --agent <id> on browse and talks: an always-on agent's setup searched, so its usage.jsonl gets a "setup" line (ids and
+//   what Claude used, nothing searched for or found) that counts as that agent's Reading.
 //   node cli.js browse  --ws W --connection c-… --query Q [--after N]   Slack: conversations and people matching Q (names
 //                                                        and ids, never a message), after checking it's still the verified
 //                                                        account. An answer that stops short names where to go on (next).
@@ -42,13 +44,14 @@
 //
 // Exit 0 with { ok: true, … } or { ok: false, outcome, error }; 2 a usage mistake; 5 refused (run by an agent).
 import { realpathSync, readdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   SERVICES, serviceOf, PENDING_MS, connectionNameProblem, savePending, prunePending, suggestedName, identityMatches, connId, pendingId, plainWs, label,
   claudeAccountId, CONNECTOR_SERVER, viaLabel, connectionTrouble, ghLogin, GITHUB_ORIGIN, mismatchWords, seenKey,
 } from "../connfacts.js";
-import { ConnectorError, withLock, readConnections, writeConnections, newId, readAccounts, writeAccounts, markAttention, markConnected, liftHold, holdReads, root } from "./store.js";
-import { claudeBin, claudeAccounts, authStatus, probe, connectorState, RunError } from "./claude.js";
+import { ConnectorError, withLock, readConnections, writeConnections, newId, readAccounts, writeAccounts, markAttention, markConnected, liftHold, holdReads, root, appendUsage } from "./store.js";
+import { claudeBin, claudeAccounts, authStatus, probe, connectorState, addUse, RunError } from "./claude.js";
 import { ghStatus, GhError } from "./github.js";
 import * as github from "./github.js";
 import * as slack from "./slack.js";
@@ -67,7 +70,7 @@ export function parse(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (a === "--refresh" || a === "--own") { o[a.slice(2)] = true; continue; }
-    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm|ids|handles)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm|ids|handles|agent)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;
@@ -282,7 +285,22 @@ export async function check({ ws, connection, confirm = null, runOpts = {} }) {
 
 // For Setup: the account's conversations and people matching the words, by name and id (never a message), from a run
 // that also reads who the account is: another identity than the one added stops it with nothing listed.
-export async function browse({ ws, connection, query = "", after = null, runOpts = {} }) {
+// A search made in an always-on agent's setup, noted for what it cost when Claude ran for it, also one that failed. A line
+// that can't be written never fails the search.
+async function counting(ws, agent, runOpts, search) {
+  if (agent == null) return search(runOpts);
+  if (!plainWs(agent)) throw new ConnectorError("usage", "--agent is an agent's id");
+  const used = [];
+  try { return await search({ ...runOpts, onRun: (u) => used.push(u) }); }
+  finally {
+    if (used.length && plainWs(ws)) {
+      try { appendUsage(ws, { kind: "setup", id: `s-${randomBytes(6).toString("hex")}`, ws, agent, source: null, runs: used.length, run: used.reduce(addUse, null) }); } catch { /* the search stands */ }
+    }
+  }
+}
+
+export const browse = ({ agent = null, runOpts = {}, ...o }) => counting(o.ws, agent, runOpts, (r) => listed({ ...o, runOpts: r }));
+async function listed({ ws, connection, query = "", after = null, runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "browse needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection);
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };
@@ -326,7 +344,8 @@ async function keepOrigin(ws, c, found, own = false) {
 // [{ ask, why }], handles { "<person id>": "avery" }, origin, own }, after checking it's still the verified account. While the
 // workspace's address isn't known (just added, no search yet), or it's asked for again (own), the same run looks the account's
 // own name up for it: a DM's links and a pasted one are judged by it (own in the answer: it was found there).
-export async function talks({ ws, connection, ids = "", handles = "", own = false, runOpts = {} }) {
+export const talks = ({ agent = null, runOpts = {}, ...o }) => counting(o.ws, agent, runOpts, (r) => opened({ ...o, runOpts: r }));
+async function opened({ ws, connection, ids = "", handles = "", own = false, runOpts = {} }) {
   if (!plainWs(ws) || !connId(connection)) throw new ConnectorError("usage", "talks needs --ws and --connection c-…");
   const c = readConnections(ws).connections.find((x) => x.id === connection && x.service === "slack");
   if (!c) return { ok: false, outcome: "gone", error: "That account isn't in this workspace" };

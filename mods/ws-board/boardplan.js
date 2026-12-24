@@ -86,6 +86,8 @@ export function cardFromText(text, name, file) {
     // Its spec, once Delete… took it: no spec: line then, so no other spec's card (nobuildfacts.js cantBuild).
     deletedSpec: field(head, "deleted_spec"),
     slice: field(head, "slice"),
+    // Started by the assistant on one of its tasks: "<workspace>/<agent>/<task>#<attempt>" (ws-switcher's assistcard.js).
+    assistant: field(head, "assistant") || null,
     parent: field(head, "parent"),
     // A group card (Build together…: tasks/group-<slug>.md, no ticket id): "group"; else null.
     kind: String(field(head, "kind") ?? "").trim().toLowerCase() || null,

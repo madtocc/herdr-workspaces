@@ -1,24 +1,24 @@
 // Always-on agents' store (alwaysfacts.js has the rules): the switcher's sidebar copy is the one writer of a window's
-// changes to ~/.herdr/always-on. It reads every workspace's agents.json and each agent's state.json and demo.json,
+// changes to ~/.herdr/always-on. It reads every workspace's agents.json and each agent's state.json,
 // publishes them in shared "workspaces.always", reads again when anything under the folder changes, and does what the
 // screens ask (shared "workspaces.always.ask", a queue as notif.js pushQueue keeps it), answering in
 // "workspaces.always.answer" { [ask id]: { ok, error?, agent?, at } }.
 //
 // Every write is made under the lock and is also a compare-and-swap on the text it read (writeTextFile's expected):
 // a file changed by anything that doesn't take the lock fails the write, and nothing is lost. A file that doesn't parse
-// is never written over: it's shown as damaged, nothing runs on it, and only the person's Start again keeps it aside
-// (renamed beside it, alwaysfacts corruptAside) before a fresh one is made. The folder is the person's alone (700).
+// is never written over: it's shown as damaged, and nothing runs on it. The folder is the person's
+// alone (700).
 //
 //   workspaces.always      { at, ws: { [ws id]: { agents: [projection], corrupt? } } }: alwaysfacts projectAgent's bounded
 //                          projection only (Herdr keeps shared keys in shared.json): no source text, cursor or seen list
 // Writes take the workspace's lock (alwaysfacts LOCK_SH, a folder only one process can make), so the switcher in
 // another window and the background runner never interleave a read and a write.
+//                          and, while there's an assistant, assistant: assistfacts projection (its tasks by title only).
+//                          Each agent's cost: costfacts costView, today's and this month's sums and what each kind of work runs on
 //   workspaces.always.ask  [{ id, at, action, ws, agent?, … }]:
 //     create { ws, name, preset?, provider?, model?, effort?, account?, instruction, until?, hours?, cadence?, dueWithin?,
-//              dailyTurns?, project?, summaries? }   a new agent, in setup, with the sample watch
+//              dailyTurns?, project?, summaries? }   a new agent, in setup
 //     rename { ws, agent, name }
-//     demo   { ws, agent, step: "start" | "next" }    the sample replayed in demo.json; start keeps a damaged one aside
-//     sample { ws, agent, path, line? }               open a sample file (written beside the demo) in Files' editor
 //     add-source { ws, agent, source: { id?, title, command, folder, scope, secrets: "VAR=name …", origins, folders } }
 //                                                     a source, not approved; its id (else its name's slug) joins the
 //                                                     agent's first watch
@@ -40,7 +40,6 @@
 //               source: { kind: "markdown", id?, title?, file }   the built-in markdown reader in the file's folder
 //     edit-source { ws, agent, source: { id, … as add-source } }   changed in place; its approval goes, and its
 //                                                     Setup asks for it again
-//     demo-agent { ws }  -> { agent }                  Work assistant (2, 3… when that name is taken), its demo at 09:00
 //     create-chat { ws, id }  -> { agent }            a new agent from its first message, which is in .new-in/<id>.json
 //                                                     (setupfacts newInPath): never in this queue
 //     setup-edit { ws, agent, id }                    its setup changed by hand, or a waiting change discarded: what to do is
@@ -50,20 +49,31 @@
 //                                                     nothing is saved (alwayssetup.js). The only way a source is approved
 //     build-source { ws, agent, idea }  -> { opened | copied }   an agent
 //                                                     tab asked to write a read-only source script and stage it here
+//     work-model { ws, agent, work: "sorting" | "writing" | "research", provider, model?, effort? }   what a kind of work runs
+//                                                     on from its next run (neither: its default); provider: the one shown
 //     mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
 //     watch { ws, agent, watch, state: "active" | "paused" | "stopped" }
 //     edit-watch { ws, agent, watch, instruction, until?, hours?, cadence?, dueWithin? }   limit { ws, agent, dailyTurns }
 //     check-now { ws, agent }                         its sources checked at once by whoever runs the checks
+//     assistant-make, assistant-stop, task-…            the assistant and its tasks (assistant.js), under locks of their own
 //     removal { ws, agent }  -> { files }             what Remove would delete, for the confirmation
 //     remove { ws, agent, files }                     removed, only when files is still what it would delete
 import {
-  ROOT, SAMPLE, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, serializeAgentsFile, agentsPath,
-  refOk, stateFor, parseState, serializeState, corruptAside, statePath, replayStep, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
-  projectAgent, LOCK_SH, lockPath, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, showsDemo, runsChecks, startGaps, isApproved, pinSource, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  strandedSummaries, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
+  ROOT, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, serializeAgentsFile, agentsPath,
+  refOk, parseState, serializeState, statePath, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
+  projectAgent, LOCK_SH, lockPath, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, runsChecks, startGaps, isApproved, pinSource, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
+  strandedSummaries, withPick, retrySorting, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
+import * as SF from "./setupfacts.js";
+import { notText } from "./costs.js";
+import { isAssistant, projection, taskItems, rowsOf, connsPath } from "./assistfacts.js";
+import { parseConns } from "./usesfacts.js";
+import { AssistFiles } from "./assistfiles.js";
+import { Assistant, ASSISTANT_ASKS } from "./assistant.js";
+import { WORKS, costsPath, parseCosts, costView, unsavedOf } from "./costfacts.js";
+import { engineOf } from "./alwaysrun.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -83,11 +93,11 @@ function sourceOf(x, home, id) {
 }
 
 const ANSWER_KEEP_MS = 60e3;
-// Asks that take no lock: they write nothing to agents.json (or only open a file or a tab).
-const NO_LOCK = new Set(["sample", "removal", "build-source"]);
+// Asks that take no lock here: they write nothing to agents.json (or only open a file or a tab), or take their own.
+const NO_LOCK = new Set(["removal", "build-source", "searched", ...ASSISTANT_ASKS]);
 // Asks only the person makes on the screen, never a script through always/ask: changing its setup, approving and saving it,
-// Go live, pausing, and creating or removing.
-const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit"]);
+// Go live, pausing, creating or removing, what a kind of work runs on, and everything about the assistant and its tasks.
+const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit", "work-model", ...ASSISTANT_ASKS]);
 
 // What Build with an agent hands the agent it opens: the source contract, where the script goes and how to stage it
 // (never approved by it). Fictional placeholders only; the agent's own folder named with ~.
@@ -116,14 +126,18 @@ export function buildSourcePrompt({ ws, agent, idea }) {
 export class AlwaysStore {
   // appHome: Herdr's app folder (the built-in readers are in mods/ws-switcher/always/). openBuildTab({ ws, agent, prompt,
   // name }): an agent tab with that task (Build with an agent) -> { opened } or { copied } (the prompt on the clipboard).
-  constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null, appHome = () => null, openBuildTab = null }) {
+  // work(): what runs the agents of the assistant's tasks (assistant.js says what it's asked), or null.
+  constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null, appHome = () => null, openBuildTab = null, work = () => null }) {
     Object.assign(this, { home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner, appHome, openBuildTab });
     this.setup = new AlwaysSetup(this);
+    this.files = new AssistFiles({ home, exec, readTextFile, writeTextFile });
+    this.assistant = new Assistant(this, this.files, work);
     this.chatting = new Set(); // agents whose conversation this window is answering now
     this.seen = drainAsks(shared(ASK_KEY), [], Date.now()).seen; // asks from before a reload aren't done again
     this.busy = false;
     this.dirty = true;
     this.data = { at: 0, ws: {} };
+    this.costs = new Map(); // costs.json's path -> { text, got }: read again only when it changed
   }
   root() { return `${this.home()}/${ROOT}`; }
   async read(path) { try { return await this.readTextFile(path); } catch { return null; } }
@@ -147,34 +161,76 @@ export class AlwaysStore {
   async load() {
     const defs = (this.shared("workspaces.defs") ?? []).filter((d) => d && !d.error && plainId(d.id));
     const ws = {}, now = Date.now();
+    let { file: who } = await this.files.assistant(), assistant = projection(who.corrupt ? who : null, null);
+    // A daily limit a stop of Herdr left to put in its place.
+    if (who.todo.length) { await this.assistant.finish().catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`)); who = (await this.files.assistant()).file; }
     for (const d of defs) {
       const file = parseAgentsFile(await this.read(agentsPath(this.home(), d.id)));
       const agents = [], conns = file.agents.length ? await this.setup.conns(d.id) : [];
       for (const a of file.agents) {
         const live = await this.read(statePath(this.home(), a));
-        const demo = await this.read(statePath(this.home(), a, { demo: true }));
         const hashes = {};
         for (const s of a.sources ?? []) hashes[s.id] = await this.scriptHash(s);
         const setup = await this.setup.brief(a, conns);
-        agents.push(projectAgent(a, { live: live == null ? null : parseState(live), demo: demo == null ? null : parseState(demo) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup }));
+        const mine = isAssistant(who, a) ? (await this.files.tasks(a)).file : null;
+        const tasks = mine ? { items: taskItems(a, mine), count: a.mode === "live" && !mine.corrupt ? rowsOf(mine).needs.count : 0 } : null;
+        const p = projectAgent(a, { live: live == null ? null : parseState(live) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup, tasks });
+        p.cost = await this.costOf(a, live, now);
+        agents.push(p);
+        if (mine) assistant = projection(who, mine, { conns: parseConns(await this.read(connsPath(this.home(), a))).rev, name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id), live: a.mode === "live" });
         this.chatSoon(a);
       }
       if (agents.length || file.corrupt) ws[d.id] = { agents, ...(file.corrupt ? { corrupt: file.corrupt } : {}) };
     }
     this.loadedAt = now;
-    const sig = JSON.stringify(ws);
+    const sig = JSON.stringify([ws, assistant]);
     if (sig === this.sig) return;
     this.sig = sig;
-    this.data = { at: now, ws };
+    this.data = { at: now, ws, ...(assistant ? { assistant } : {}) };
     this.setShared(STORE_KEY, this.data);
   }
 
+  // What it costs, for its page: made again with every look, so a new day and a new month show without a run.
+  async costOf(a, live, now) {
+    const path = costsPath(this.home(), a), engine = (w, x = a) => this.engine(x, w), run = this.runner();
+    // A read that fails in passing keeps what was read last, and never says damaged.
+    let text = null, bad = false, missed = false;
+    try { text = await this.readTextFile(path); } catch (e) { if (notText(e)) bad = true; else missed = true; }
+    if (!missed && (this.costs.get(path)?.text !== text || bad)) this.costs.set(path, { text, got: bad ? { corrupt: "not text" } : parseCosts(text) });
+    // What this window couldn't save is said from here when the state couldn't be written either.
+    const st = live == null ? null : parseState(live), told = st && !st.corrupt && belongsTo(a, st) ? unsavedOf(st) : null;
+    const on = await this.asRun(a);
+    return costView(this.costs.get(path)?.got ?? null, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, { ...engine(w, on), def: engine(w, { ...on, work: null }) }])) });
+  }
+  engine(a, work) { return this.runner()?.engine?.(a, work) ?? engineOf(a, [], work); }
+  // A search in an agent's setup ended (its chat's here, the page's pickers ask): what it cost is read from the log now.
+  async searched(ws, id) {
+    const a = await this.agentOf(ws, id).catch(() => null);
+    if (!a) return;
+    // One nothing was saved for yet has no folder, and its costs are kept in it.
+    await this.exec("mkdir", ["-p", "-m", "700", this.agentDir(a)]).catch(() => {});
+    this.runner()?.costs?.reads(a);
+  }
+  // The agent as what it runs on is told: one that doesn't run yet has Details' pick in its setup until Start, and its
+  // setup's chat runs on that (alwayssetup answer).
+  async asRun(a) {
+    if (runsChecks(a)) return a;
+    const { file, setup } = await this.setup.load(a, []).catch(() => ({ file: null }));
+    return SF.setupBelongs(a, file) && setup.draft ? { ...a, ...setup.draft.engine } : a;
+  }
+  // Messages that waited because the last model wasn't there are read again now, not after the next pause between checks.
+  async retryIfSortingChanged(a, was) {
+    const is = this.engine(a, "sorting");
+    if (["provider", "model", "account"].every((k) => is[k] === was[k])) return;
+    await this.editFindings(a, (st) => ({ ok: true, state: retrySorting(st) })).catch((e) => console.log(`always-on: ${String(e?.message ?? e)}`));
+  }
   // A source's pin (alwaysfacts pinSource): its program's path and its scripts' contents, or why it can't be pinned.
   scriptHash(src) { return pinSource(this.exec, src); }
   agentDir(a) { return `${this.root()}/${a.ws}/${a.id}`; }
-  // What Remove deletes: the agent's folder's files (its saved reports, demo, sample), listed.
+  // What Remove deletes: the agent's folder's files (its setup, conversation, saved report), listed. Herdr's own
+  // passing files (.chat-lock, .chat-in/…) go with it and aren't named: they come and go while a reply is being written.
   async removal(a) {
-    const r = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && find . -type f | sed "s|^\\./||" | sort', "sh", this.agentDir(a)]).catch(() => ({ code: 1, stdout: "" }));
+    const r = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && find . -type f ! -path "./.*" | sed "s|^\\./||" | sort', "sh", this.agentDir(a)]).catch(() => ({ code: 1, stdout: "" }));
     return String(r.stdout ?? "").split("\n").filter(Boolean);
   }
   // What the screen handed over in a private file (its path), read once and removed.
@@ -213,10 +269,9 @@ export class AlwaysStore {
     });
   }
 
-  // The state a finding lives in: the live report once the agent has a source, else its demo.
+  // The state a finding lives in: the agent's saved report.
   async editFindings(a, fn) {
-    const demo = showsDemo(a);
-    const path = statePath(this.home(), a, { demo });
+    const path = statePath(this.home(), a);
     const text = await this.read(path);
     // No report yet: nothing to mark (a visit or a look never makes one).
     if (text == null) return { agent: a.id };
@@ -256,7 +311,7 @@ export class AlwaysStore {
     cx.spawn(async (cx) => {
       for (const ask of run) {
         let answer;
-        try { answer = { ok: true, ...(await (NO_LOCK.has(ask.action) ? this.act(ask) : this.locked(String(ask.ws ?? ""), () => this.act(ask)))) }; }
+        try { answer = { ok: true, ...(await this.run(ask, String(ask.ws ?? ""))) }; }
         catch (e) { answer = { ok: false, error: String(e?.message ?? e) }; }
         this.answer(ask.id, answer);
         this.forget(ask.id);
@@ -278,24 +333,28 @@ export class AlwaysStore {
   }
 
   // Commands (herdr-app do ws-switcher.always/…, a script's way in, the same as the screen's asks):
-  //   always/create/<ws>/<name>        a new agent (the workspace's first preset, else claude) with the sample watch
-  //   always/demo-start/<ws>/<agent>   always/demo-next/<ws>/<agent>   always/rename/<ws>/<agent>/<name>
-  //   always/sample/<ws>/<agent>/<line>  the sample thread, open at that line (what a report's link does)
+  //   always/create/<ws>/<name>        a new agent (the workspace's first preset, else claude), not set up
+  //   always/rename/<ws>/<agent>/<name>
   //   always/ask/<ws>/<agent>/<JSON>     the screen's asks a script may make: never one only the person makes (PERSON_ONLY)
   async command(c, presetOf = () => "claude") {
     const [, action, ws, x, y] = String(c).split("/");
     const dec = (v) => { try { return decodeURIComponent(String(v ?? "")); } catch { return String(v ?? ""); } };
     const ask = action === "create" ? { action, ws, name: dec(x), preset: presetOf(ws) }
-      : action === "demo-start" || action === "demo-next" ? { action: "demo", ws, agent: x, step: action === "demo-start" ? "start" : "next" }
       : action === "rename" ? { action, ws, agent: x, name: dec(y) }
-      : action === "sample" ? { action, ws, agent: x, path: Object.keys(SAMPLE.files)[0], line: Number(y) || undefined }
       // always/ask/<ws>/<agent>/<url-encoded JSON of the screen's ask>: what the screen asks, by a script. A script (an
       // agent building a source included) stages and adjusts; approving, saving, starting and removing stay the person's.
       : action === "ask" ? (() => { let j; try { j = JSON.parse(dec(y)); } catch { throw new Error("always/ask takes url-encoded JSON"); } if (!j || typeof j !== "object" || Array.isArray(j) || PERSON_ONLY.has(String(j.action))) throw new Error("Not an ask a script makes: only the person does that, on the Always-on screen"); return { ...j, ws, agent: x }; })()
       : null;
     if (!ask) throw new Error(`Unknown always-on command ${action}`);
-    try { return await (NO_LOCK.has(ask.action) ? this.act(ask) : this.locked(ws, () => this.act(ask))); }
+    try { return await this.run(ask, ws); }
     finally { await this.load(); }
+  }
+
+  // An ask with the locks it needs. Remove may take the assistant away: its lock comes before a workspace's.
+  run(ask, ws) {
+    if (NO_LOCK.has(ask.action)) return this.act(ask);
+    const go = () => this.locked(ws, () => this.act(ask));
+    return ask.action === "remove" ? this.files.lockedAssistant(go) : go();
   }
 
   // agents.json changed by fn, compare-and-swap, once more if another window wrote it meanwhile.
@@ -318,21 +377,22 @@ export class AlwaysStore {
   }
 
   async act(ask) {
+    if (ASSISTANT_ASKS.includes(ask.action)) return this.assistant.act(ask);
     const ws = String(ask.ws ?? "");
     switch (ask.action) {
       case "create":
         return this.editAgents(ws, (file) => {
           const a = newAgent({ ws, name: ask.name, preset: ask.preset ?? null, provider: ask.provider ?? null, model: ask.model ?? null, effort: ask.effort ?? null,
             account: ask.account ?? null, project: ask.project ?? null, taken: takenIds(file), levels: levelsOf(ask.provider) });
-          // Its end comes from its own words (the sample's clock is the sample's alone).
-          const instruction = ask.instruction || SAMPLE.instruction;
+          // Its end comes from its own words.
+          const instruction = ask.instruction || "";
           if (String(instruction).trim().length > INSTRUCTION_MAX) throw new Error(INSTRUCTION_LONG);
           const until = ask.until ?? resolveUntil(instruction) ?? null;
           if (/\buntil\b/i.test(instruction) && !until) throw new Error("Until when? Say a day and time, such as “until Friday at 17:00”.");
           // Schedule & limits, when set on the way in: the same checks as Edit watch and the daily limit.
           const cadence = ask.cadence != null ? Math.max(5, Math.min(240, Number(ask.cadence) || 10)) : undefined;
           const dueWithin = ask.dueWithin != null ? Math.max(10, Math.min(1440, Number(ask.dueWithin) || 120)) : undefined;
-          a.watches = [newWatch({ instruction, sources: [SAMPLE.id], until, hours: ask.hours ? hoursOf(ask.hours) : undefined, cadence, dueWithin })];
+          a.watches = [newWatch({ instruction, until, hours: ask.hours ? hoursOf(ask.hours) : undefined, cadence, dueWithin })];
           a.sources = [];
           const turns = ask.dailyTurns != null ? Math.round(Number(ask.dailyTurns)) : DAILY_TURNS;
           if (!(turns >= 0 && turns <= 500)) throw new Error("A daily limit is 0 to 500 turns");
@@ -352,25 +412,10 @@ export class AlwaysStore {
           }
           return { next: addAgent(file, a), out: { agent: a.id } };
         });
-      // Try built-in demo: an agent on Claude with the sample watch, named Work assistant (2, 3… when an agent has that
-      // name), its demo started at 09:00. Nothing is checked or read from an account.
-      case "demo-agent": {
-        const out = await this.editAgents(ws, (file) => {
-          const names = new Set(file.agents.map((x) => String(x.name ?? "").toLowerCase()));
-          let name = "Work assistant";
-          for (let i = 2; names.has(name.toLowerCase()); i++) name = `Work assistant ${i}`;
-          const a = newAgent({ ws, name, provider: "claude", taken: takenIds(file), levels: levelsOf("claude") });
-          a.watches = [newWatch({ instruction: SAMPLE.instruction, sources: [SAMPLE.id], until: resolveUntil(SAMPLE.instruction) ?? null })];
-          a.sources = [];
-          a.dailyTurns = DAILY_TURNS;
-          return { next: addAgent(file, a), out: { agent: a.id } };
-        });
-        const d = await this.demo(ws, { agent: out.agent, step: "start" });
-        return { agent: out.agent, step: d.step };
-      }
       case "create-chat": return this.setup.create(ws, ask);
       case "setup-edit": return this.setup.change(ws, ask);
       case "commit": return this.setup.commit(ws, ask);
+      case "searched": await this.searched(ws, String(ask.agent ?? "")); return { agent: ask.agent };
       case "build-source": {
         const a = await this.agentOf(ws, ask.agent);
         const idea = String(ask.idea ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);
@@ -387,7 +432,6 @@ export class AlwaysStore {
         await this.setup.renamed(ws, ask.agent);
         return out;
       }
-      case "demo": return this.demo(ws, ask);
       // Snooze, Handled and Seen: the agent's own record only (nothing is sent, no source or ledger changes).
       case "snooze": {
         const a = await this.agentOf(ws, ask.agent);
@@ -448,7 +492,7 @@ export class AlwaysStore {
           const src = sourceOf(x, this.home(), id);
           if (taken.has(src.id)) throw new Error(`It has a source called ${src.id} already`);
           added = src.id;
-          const watches = (a.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []).filter((sid) => sid !== SAMPLE.id), src.id] } : w));
+          const watches = (a.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []), src.id] } : w));
           return { ...a, sources: [...(a.sources ?? []), src], watches };
         });
         return { ...out, source: added };
@@ -509,6 +553,14 @@ export class AlwaysStore {
           }
           return { ...a, watches };
         });
+      // Its next run of that kind has it. No approval and no waiting change of its setup is touched.
+      case "work-model": {
+        const a0 = await this.agentOf(ws, ask.agent), was = this.engine(a0, "sorting"), on = this.engine(await this.asRun(a0), ask.work).provider;
+        if (on !== ask.provider) throw new Error("What it runs on changed since this was shown: look again");
+        const out = await this.editAgent(ws, ask.agent, (a) => withPick(a, ask.work, { provider: on, model: ask.model ?? null, effort: ask.effort ?? null }, { levels: levelsOf(on) }));
+        await this.retryIfSortingChanged(await this.agentOf(ws, ask.agent), was);
+        return out;
+      }
       case "limit": {
         const n = Math.round(Number(ask.dailyTurns));
         if (!(n >= 0 && n <= 500)) throw new Error("A daily limit is 0 to 500 turns");
@@ -527,24 +579,11 @@ export class AlwaysStore {
         const a = await this.agentOf(ws, ask.agent);
         const files = await this.removal(a);
         if (JSON.stringify(files) !== JSON.stringify(ask.files ?? null)) throw new Error("What it would delete changed since it was shown: look again");
+        await this.assistant.leaving(a);
         await this.editAgents(ws, (file) => ({ next: removeAgent(file, a.id), out: {} }));
         if (!plainId(a.id) || RESERVED_IDS.has(a.id)) throw new Error("Not an agent's folder");
         await this.exec("rm", ["-rf", this.agentDir(a)]);
         return { agent: a.id, removed: files.length };
-      }
-      case "sample": {
-        const a = await this.agentOf(ws, ask.agent);
-        const rel = String(ask.path ?? "");
-        if (!Object.hasOwn(SAMPLE.files, rel)) throw new Error("Not a sample file");
-        const path = `${this.home()}/${ROOT}/${a.ws}/${a.id}/${rel}`;
-        await this.ensureSample(a);
-        // Through no link out of the agent's folder: its real path must still be inside it.
-        const base = `${this.home()}/${ROOT}/${a.ws}/${a.id}`;
-        const rp = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && pwd -P && realpath "$2"', "sh", base, path]).catch(() => ({ code: 1, stdout: "" }));
-        const [realBase, realFile] = String(rp.stdout ?? "").trim().split("\n");
-        if (rp.code !== 0 || !realBase || !realFile || !realFile.startsWith(`${realBase}/`)) throw new Error("That sample file leads outside the agent's folder: not opened");
-        await this.openFile(realFile, Number.isInteger(ask.line) ? ask.line : undefined);
-        return { agent: a.id };
       }
       default: throw new Error(`Unknown ask ${ask.action}`);
     }
@@ -655,49 +694,9 @@ export class AlwaysStore {
         return { ...b, sources: b.sources.map((s) => (s.id === edit ? { ...src, limit: old.limit, approval: null } : s)) };
       }
       if ((b.sources ?? []).some((s) => s.id === id)) throw new Error(`It has a source called ${id} already`);
-      const watches = (b.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []).filter((sid) => sid !== SAMPLE.id), src.id] } : w));
+      const watches = (b.watches ?? []).map((w, i) => (i === 0 ? { ...w, sources: [...(w.sources ?? []), src.id] } : w));
       return { ...b, sources: [...(b.sources ?? []), src], watches };
     });
     return { ...out, source: id };
-  }
-
-  // The sample's files beside the demo, so its links open (written once; a changed one is left alone).
-  async ensureSample(a) {
-    for (const [rel, text] of Object.entries(SAMPLE.files)) {
-      const path = `${this.home()}/${ROOT}/${a.ws}/${a.id}/${rel}`;
-      if ((await this.read(path)) == null) await this.writeTextFile(path, text, null).catch(() => {});
-    }
-  }
-
-  // The demo: start replays the first step into a fresh demo.json (a damaged one is kept aside first: the
-  // person pressed Start); next replays the step after the last one. Its own file: live progress is never read.
-  async demo(ws, ask) {
-    const a = await this.agentOf(ws, ask.agent);
-    const path = statePath(this.home(), a, { demo: true });
-    const text = await this.read(path);
-    let st = text == null ? stateFor(a) : parseState(text);
-    let expected = text;
-    if (ask.step === "start") {
-      if (st.corrupt && text != null) {
-        const aside = corruptAside(path);
-        const r = await this.exec("mv", ["-n", path, aside]);
-        if (r.code !== 0) throw new Error("Couldn't keep the damaged demo aside; nothing was changed");
-        expected = null;
-      }
-      st = stateFor(a);
-      await this.ensureSample(a);
-      const r = replayStep(st, SAMPLE, 0, { agent: a });
-      if (!r.ok) throw new Error(r.error);
-      await this.writeTextFile(path, serializeState(r.state), expected);
-      return { agent: a.id, step: 0 };
-    }
-    if (st.corrupt) throw new Error("The demo's saved report is damaged: Start the demo again to keep it aside");
-    if (!belongsTo(a, st)) throw new Error("This demo belongs to an earlier agent of that name: Start the demo again");
-    const i = (st.replay ?? -1) + 1;
-    if (i >= SAMPLE.steps.length) throw new Error("The demo is at its end: Start it again to replay it");
-    const r = replayStep(st, SAMPLE, i, { agent: a });
-    if (!r.ok) throw new Error(r.error);
-    await this.writeTextFile(path, serializeState(r.state), expected);
-    return { agent: a.id, step: i, turns: r.turns, raised: r.raised };
   }
 }

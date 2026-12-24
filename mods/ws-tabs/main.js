@@ -27,6 +27,7 @@
 //   visited before, or the next one with a live agent (shared "workspaces.quick"),
 //   "ws-tabs.workspace-cycle" and "ws-tabs.workspace-cycle-back" (Ctrl+Tab, Ctrl+Shift+Tab) open the switcher
 //   cycling its Active rows, or step the open one (shared "workspaces.switcher.cycle"),
+//   "ws-tabs.assistant" shows the assistant's page (ws-always) over what's shown, and goes back to that when it's shown,
 //   "ws-tabs.inbox" shows Needs you (ws-inbox) full size, and goes back to the terminals when it's shown,
 //   "ws-tabs.scratch-new" the New scratch space dialog, "ws-tabs.add-rule" the switcher's Add rule dialog for
 //   the shown workspace, "ws-tabs.open-pr" the Open a pull request dialog for the focused agent's folder, or a
@@ -501,6 +502,9 @@ export default class Tabs extends View {
         // The palette's Show Needs you: the switcher shows it full size (again: back to the terminals); with
         // Notifications off, or the switcher not running, a toast says so (ask()).
         if (text === "inbox") { if (once(text)) ask("inbox", { toggle: true }); continue; }
+        // The palette's Show assistant (or its key): the assistant's page over what this window shows, and again back to
+        // it. Without an assistant the switcher says how to make one.
+        if (text === "assistant") { if (once(text, 50)) ask("assistant", { toggle: true }); continue; }
         // The palette's Toggle bottom terminal (or its key): an ask the main copy does (drawer.js), so it
         // works with the sidebar hidden and before the panel's own header ever showed.
         if (text === "terminal") { if (once(text)) Drawer.ask("toggle"); continue; }

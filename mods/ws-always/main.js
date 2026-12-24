@@ -3,9 +3,9 @@
 // { ws, agent | "new" }: its Agents row, a Needs you row and "ws-switcher.show/agent/<ws>/<agent>" open it.
 //
 // The page is setuppage.js: the conversation, and beside it the setup it fills in and changes. This file finds the agent,
-// keeps what it's asked for, and lends the page its report (While you were away, what needs the person, the sample demo),
-// the engine picker, each kind of source's form (their Save drafts there) and Remove. An agent that runs, or whose demo is
-// on, opens on Report; one that isn't started on its setup; or wherever the ask said: shared "workspaces.always.intent",
+// keeps what it's asked for, and lends the page its report (While you were away, what needs the person),
+// the engine picker, each kind of source's form (their Save drafts there) and Remove. An agent that runs
+// opens on Report; one that isn't started on its setup; or wherever the ask said: shared "workspaces.always.intent",
 // from the Agents row's menu, or "ws-switcher.show/agent/<ws>/<agent>/setup/<kind | approve-<source>>": that kind's source
 // form open, or exactly what each read runs.
 //
@@ -16,16 +16,24 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { shared, setShared, theme, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder, pickFiles, openOverlay } from "herdr";
+import { shared, setShared, theme, props, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder, pickFiles, openOverlay } from "herdr";
 import { listDraw } from "./alwayslistfacts.js";
 import {
-  SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk,
+  STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk,
   chatPath, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName, talkWords,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE,
   usageEstimate, estimateLines, othersMonthly, SLACK_STARTS, daysOf, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
 } from "./alwaysfacts.js";
 import { SetupPage } from "./setuppage.js";
+import { TaskPage } from "./taskpage.js";
+import { isAssistant, whoName as who, leaveWords } from "./assistfacts.js";
+import { AssistantDialog, SpacesPart } from "./assistsetup.js";
+import { UsesPart } from "./assistuses.js";
+import { WritePart } from "./assistwrite.js";
+import { LearnedPart } from "./learncard.js";
+import { Typed } from "./typed.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
+import { workForm } from "./costpart.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
 import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, restOf, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
 import { STORE_KEY as CONNECTORS_KEY, identityLabel, PICKS, pickable, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
@@ -80,11 +88,6 @@ function resolved(ws, eng) {
     model: eng?.model || (same ? pk.model : null) || null, effort: eng?.effort || (same ? pk.effort : null) || null, account: eng?.account || (same ? pk.account : null) || null };
 }
 // A label at the width of the wider of it and its other text (a busy label never moves what's beside it).
-// A person as a link says them: never an address or an ID (null: nothing to say them by).
-const who = (v) => {
-  const x = String(v ?? "").replace(/<[^>]*>/g, "").replace(/["']/g, "").trim();
-  return x === "me" ? "You" : !x || x.includes("@") || /^[UWCDG](?=[A-Z0-9]*\d)[A-Z0-9]{6,}$/.test(x) ? null : x.slice(0, 40);
-};
 // A finding's link in words: the pull request, the channel by the name the source has for it, else who wrote it, else
 // the source.
 function linkWords(url, by, source) {
@@ -139,6 +142,8 @@ const installed = (key) => key === "claude" || (agentsSeen ?? shared("new-menu.a
 
 export default class Agent extends View {
   init(_props, cx) {
+    // Opened as the small dialog that makes an agent the assistant, or stops it (assistsetup.js).
+    if (props()?.assistant) { this.dialog = new AssistantDialog(props().assistant, this, cx); return; }
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     this.renameIn = null;   // the header's Rename box, while it's open
@@ -157,6 +162,13 @@ export default class Agent extends View {
     this.modelIn.on("submit", (_e, cx) => { const m = String(this.modelIn.value() ?? "").trim(); const e = this.engNow(); if (m && e) { e.model = m; this.modelIn.set_value(""); cx.notify(); } });
     this.modelIn.on("change", (_e, cx) => cx.notify());
     this.page = new SetupPage(this);
+    this.typing = new Typed(this);   // what's typed in a reply and in How you write, until it's saved
+    this.tasks = new TaskPage(this); // the assistant's, in the report's place
+    this.spaces = new SpacesPart(this); // Setup's Your workspaces, the assistant's too
+    this.write = new WritePart(this); // Setup's By itself and How you write
+    this.learned = new LearnedPart(this); // Setup's What it learned
+    this.uses = new UsesPart(this);  // what its agents can use: Setup's switches, and the Start card's
+    this.asst = null;                // who the assistant is (assistfacts projection), read once a tick and once a render
     if (checking()) return;
     this.lookAround(cx);
     cx.timer.every(250, (cx) => this.tick(cx));
@@ -205,8 +217,11 @@ export default class Agent extends View {
   agentOf(o) { return o && o.agent !== "new" ? shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent) ?? null : null; }
   // Another tab of the page: what's open inline closes, what's typed in the conversation stays.
   show(tab) { this.tab = tab; if (tab !== "chat") { this.side = tab; this.closeForm(); } }
-  // The engine the shown picker edits.
-  engNow() { return this.form?.kind === "engine" ? this.form.eng : null; }
+  // The engine the shown picker edits: the agent's own, or one kind of work's (costpart.js).
+  engNow() { return this.form?.kind === "engine" ? this.form.eng : this.form?.kind === "work" ? this.form : null; }
+  // A kind of work's model and effort, opened on its row of the table, and used from its next run.
+  changeWork(a, work, cx) { this.closeForm(cx); this.modelIn.set_value(""); this.form = workForm(a, work); cx.notify(); }
+  useWork(a, cx) { const { work, provider, model, effort } = this.form; this.send({ action: "work-model", ws: a.ws, agent: a.id, work, provider, model, effort }, "work", cx); }
   // What the page takes from here.
   hhmm(at) { return hhmm(at); }
   who(name) { return who(name); }
@@ -215,12 +230,18 @@ export default class Agent extends View {
   signInTrouble(text) { return signInTrouble(text); }
   // Why nothing can review on an engine (null: something can).
   unsupported(ws, eng) { const r = resolved(ws, eng); return SUPPORTED_PROVIDERS.includes(r.provider) ? null : `${eng.preset} runs ${r.provider}. ${NO_HEADLESS}: pick one of them.`; }
-  // Where a finding or an answer comes from: a link on an approved site, a file of its source, or the sample's own.
+  // Where a finding or an answer comes from: a link on an approved site, or a file of its source.
   openRef(a, source, ref, cx) {
-    this.send(ref?.url ? { action: "open-ref", ws: a.ws, agent: a.id, url: ref.url } : source === SAMPLE.id || !source ? { action: "sample", ws: a.ws, agent: a.id, path: ref?.path, line: ref?.line }
+    this.send(ref?.url ? { action: "open-ref", ws: a.ws, agent: a.id, url: ref.url }
       : { action: "open-ref", ws: a.ws, agent: a.id, source, path: ref?.path, line: ref?.line }, "ref", cx);
   }
   ask(fields) { return ask(fields); }
+  defs() { return defsNow(); }
+  presetsFor(ws) { return presetsFor(ws); }
+  isAssistant(a) { return isAssistant(this.asst, a); }
+  // What it runs on, and the account that is on it, as the runner writes that one down (assistown.js accountOf).
+  programOf(a) { return resolved(a.ws, a).provider; }
+  accountOf(a) { const r = resolved(a.ws, a); return `${r.provider}/${r.account || ""}`; }
   switcherHere() { return switcherHere(); }
   openConnectors(ws, service = null) { openConnectors(ws, service); }
   openAccounts() { run(ACCOUNTS, {}); }
@@ -228,6 +249,7 @@ export default class Agent extends View {
 
   tick(cx) {
     const o = this.open();
+    this.asst = shared(STORE_KEY)?.assistant ?? null;
     this.readChat(cx, o);
     // A new agent shown: its boxes and recap reset first, so the visit below is asked once per opening.
     const key = o && this.showing() ? `${o.ws}/${o.agent}/${o.at}` : null;
@@ -242,6 +264,9 @@ export default class Agent extends View {
       for (const d of Object.values(this.drafts ?? {})) d.box.release();
       this.drafts = {}; this.snoozing = null; this.parts = {};
       const a0 = this.agentOf(o);
+      // A task opened from elsewhere; the tasks begin with none open. Its page isn't a conversation about a finding.
+      this.tasks.leave();
+      if (this.isAssistant(a0)) { this.tasks.wanted = this.about; this.about = null; }
       // Which tab: Report when it has one, else the setup (its conversation, on a narrow page); an intent (Remove…) wins.
       this.show("setup");
       this.show(a0 && this.page.reports(a0) ? "report" : "chat");
@@ -249,7 +274,7 @@ export default class Agent extends View {
       if (o && it && it.ws === o.ws && it.agent === o.agent && Date.now() - Number(it.at ?? 0) < 10000) {
         setShared(INTENT_KEY, null);
         if (it.tab === "setup" || it.tab === "report") this.show(it.tab);
-        if (it.remove && a0) { this.show("setup"); this.page.details = true; this.form = { kind: "remove", files: null }; this.send({ action: "removal", ws: a0.ws, agent: a0.id }, "removal", cx); }
+        if (it.remove && a0) { this.show("setup"); this.askRemove(a0, cx); }
         // "show/agent/<ws>/<agent>/setup/<kind | approve-<source>>": that kind's form, or exactly what each read runs (its
         // one press approves them).
         if (it.add && a0 && !it.remove) { this.show("setup"); this.page.add(a0, it.add, cx); }
@@ -277,7 +302,7 @@ export default class Agent extends View {
     // Opening the report marks what it shows seen (once each; seen is neither handled nor resolved).
     if (o && o.agent !== "new" && this.showing() && !this.pending && switcherHere()) {
       const a = this.agentOf(o), shows = a && this.page.view(a) === "report";
-      const unseen = (!shows ? [] : a.report?.active ?? []).filter((f) => !f.looked).map((f) => f.id).filter((id) => !(this.seenAsked ??= new Set()).has(`${o.ws}/${o.agent}/${id}`));
+      const unseen = (!shows || this.isAssistant(a) ? [] : a.report?.active ?? []).filter((f) => !f.looked).map((f) => f.id).filter((id) => !(this.seenAsked ??= new Set()).has(`${o.ws}/${o.agent}/${id}`));
       if (unseen.length) { for (const id of unseen) this.seenAsked.add(`${o.ws}/${o.agent}/${id}`); ask({ action: "seen", ws: o.ws, agent: o.agent, findings: unseen }); }
     }
     if (this.form?.kind === "slack" && this.onlySlack(this.agentOf(o))) cx.notify();
@@ -288,44 +313,54 @@ export default class Agent extends View {
         // Read once: taken out of the answers as they are now (others' answers stay).
         const left = { ...(shared(ANSWER_KEY) ?? {}) }; delete left[this.pending.id]; setShared(ANSWER_KEY, left);
         this.pending = null;
-        // Its answer belongs to the agent it was asked for: shown elsewhere now, only a new demo still moves on.
-        if (asked !== `${o?.ws}/${o?.agent}` && what !== "demo-agent") { cx.notify(); return; }
-        if (!a.ok) this.note = { text: a.error || "That didn't work", tone: "blocked" };
-        // Try built-in demo: its agent opens on its report, at 09:00.
-        else if (what === "demo-agent" && a.agent) { setShared(INTENT_KEY, { ws: o?.ws, agent: a.agent, tab: "report", at: Date.now() }); setShared(OPEN_KEY, { ws: o?.ws, agent: a.agent, at: Date.now() }); }
+        // Its answer belongs to the agent it was asked for: another one is shown now, so it's dropped.
+        if (asked !== `${o?.ws}/${o?.agent}`) { cx.notify(); return; }
+        if (what.startsWith("task-")) { this.tasks.answered(what, a, cx); return; }
+        // Refused, or what it would delete couldn't be read: said where the press was. Refused, it's read again.
+        if (!a.ok && (what === "remove" || what === "removal") && this.form?.kind === "remove") this.form = { ...this.form, files: null, asked: what === "removal", why: a.error || "That didn't work" };
+        else if (!a.ok) this.note = { text: a.error || "That didn't work", tone: "blocked" };
         else if (what === "build") { this.closeForm(); this.note = { text: a.copied ? "The task is on the clipboard: paste it into an agent. What it writes waits here for your approval." : `Opened ${a.preset ?? "an agent"} in a new tab. What it writes waits here for your approval.`, tone: "muted" }; }
+        else if (what === "work") { if (this.form?.kind === "work") this.closeForm(cx); }
         else if (what === "rename" && this.renameIn) { this.renameIn.release(); this.renameIn = null; }
         else if (what === "removal" && this.form?.kind === "remove") this.form = { ...this.form, files: a.files ?? [] };
         else if (what === "remove") { this.closeForm(); setShared(OPEN_KEY, { ws: o?.ws, agent: "new", at: Date.now() }); }
         cx.notify();
-      } else if (Date.now() - this.pending.at > ASK_WAIT_MS) {
+      } else if (Date.now() - this.pending.at > (this.pending.wait ?? ASK_WAIT_MS)) {
+        if (this.pending.what === "removal" && this.form?.kind === "remove") this.form = { ...this.form, asked: false };
         this.pending = null;
         this.note = { text: switcherHere() ? "No answer from the sidebar: try again" : "Show the sidebar to do this", tone: "blocked" };
         cx.notify();
       }
     }
+    if (this.form?.kind === "remove" && !this.form.asked) this.readRemoval(cx);
     this.page.tick(cx);
+    if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); this.write.tick(cx, this.agentOf(o)); this.learned.tick(cx, this.agentOf(o)); this.uses.tick(cx, this.agentOf(o)); }
+    else { if (this.spaces.key) this.spaces.tick(cx, null); this.write.tick(cx, null); this.learned.tick(cx, null); } // another screen: what's still in a box is saved
+    this.typing.tick(cx);
   }
 
-  send(fields, what, cx) {
+  // wait: how long its answer may take, when that's longer than most.
+  send(fields, what, cx, wait) {
     if (this.pending) return;
     if (!switcherHere()) { this.note = { text: "Show the sidebar to do this", tone: "blocked" }; cx.notify(); return; }
     this.note = null;
-    this.pending = { ...ask(fields), what, for: `${fields.ws ?? this.open()?.ws}/${fields.agent ?? this.open()?.agent}` };
+    this.pending = { ...ask(fields), what, wait, for: `${fields.ws ?? this.open()?.ws}/${fields.agent ?? this.open()?.agent}` };
     cx.notify();
   }
 
   render(cx) {
+    if (this.dialog) return this.dialog.render();
     const t = theme();
     const o = this.open();
     const shell = v_flex().id("always").track_focus(this.handle).size_full().min_h(0).bg(t.canvas).text_size(13).text_color(t.foreground)
       // Escape closes what's open inline: Rename, then a snooze's choices, then a form (a source's, the model and account, a
       // removal's confirmation).
-      .when(Boolean(this.renameIn || this.snoozing || this.form), (el) => el.on_action("overlay.close", (_e, cx) => {
+      .when(Boolean(this.renameIn || this.snoozing || this.form || this.tasks.openId), (el) => el.on_action("overlay.close", (_e, cx) => {
         cx.stop_propagation();
         if (this.renameIn) { this.renameIn.release(); this.renameIn = null; }
         else if (this.snoozing) this.snoozing = null;
-        else this.closeForm();
+        else if (this.form) this.closeForm();
+        else this.tasks.escape();
         cx.notify();
       }));
     const def = o ? defOf(o.ws) : null;
@@ -340,17 +375,21 @@ export default class Agent extends View {
       .when(off && Boolean(why), (el) => el.tooltip(why))
       .when(!off && Boolean(tip), (el) => el.tooltip(tip))
       .on_mouse_down("left", stop)
-      .on_click((_e, cx) => { cx.stop_propagation(); if (!off) go(cx); })
+      .on_click((e, cx) => { cx.stop_propagation(); if (!off) go(cx, e); })
       .child(label);
     const link = (id, label, go) => div().id(id).flex_none().text_size(12.5).text_color(t.accent).underline().cursor_pointer()
       .hover((s) => s.opacity(0.85)).on_click((_e, cx) => go(cx)).child(label);
-    const noteEl = this.note ? div().id("always-note").flex_none().px(20).py(8).border_b(1).border_color(t.border).text_size(12).text_color(this.note.tone === "blocked" ? t.blocked : t.muted).child(this.note.text) : null;
+    // The file that says who the assistant is doesn't read: there's no row for it anywhere, so an agent's page says so.
+    const lost = this.asst?.corrupt && o.agent !== "new" ? { text: `The file that says who your assistant is is damaged (${this.asst.corrupt}). It's left as it is. To go on, make an agent your assistant again: the damaged file is set aside.`, tone: "blocked" } : null;
+    const said = this.note ?? lost;
+    const noteEl = said ? div().id("always-note").flex_none().px(20).py(8).border_b(1).border_color(t.border).text_size(12).text_color(said.tone === "blocked" ? t.blocked : t.muted).child(said.text) : null;
     const busy = Boolean(this.pending);
     const ui = { btn, link, busy, noteEl };
 
     if (o.agent === "new") return this.page.render(t, def, null, shell, ui);
 
     const store = shared(STORE_KEY);
+    this.asst = store?.assistant ?? null;
     const entry = store?.ws?.[o.ws];
     const a = entry?.agents?.find((x) => x.id === o.agent) ?? null;
     if (!a) {
@@ -361,20 +400,13 @@ export default class Agent extends View {
     return this.page.render(t, def, a, shell, ui);
   }
 
-  // Report: While you were away, then the report (or the sample demo's, with its next step).
+  // Report: While you were away, then the report.
   reportSide(t, a, ui) {
-    const { main, btn, link, busy } = ui, demo = a.demo, live = a.mode === "trial" || a.mode === "live", out = [];
-    const step = (id, label, step, filled) => (filled ? main : btn)(id, label, filled, (cx) => this.send({ action: "demo", ws: a.ws, agent: a.id, step }, "demo", cx), { off: busy });
-    if (!live && demo?.damaged) return [div().id("always-damaged").text_size(12.5).text_color(t.blocked).child(`The demo's saved report is damaged (${demo.damaged}). Nothing reads it or writes over it.`),
-      h_flex().mt(12).child(step("always-demo-again", "Keep it aside and start the demo again", "start", true))];
+    if (this.isAssistant(a)) return this.tasks.draw(t, a, ui);
+    const out = [];
     const next = Math.min(...(a.sources ?? []).map((s) => s.next ?? Infinity));
-    if (live) out.push(div().id("always-sub").mb(14).text_size(12).text_color(t.muted).child([a.row?.status === "checking" ? "Checking…" : Number.isFinite(next) ? `Next check ${when(next)}` : "No check is scheduled", `${a.turnsUsed ?? 0} of ${a.dailyTurns} reviews used today`, a.mode === "trial" ? "in a trial, nothing alerts you" : null].filter(Boolean).join(" · ")));
+    out.push(div().id("always-sub").mb(14).text_size(12).text_color(t.muted).child([a.row?.status === "checking" ? "Checking…" : Number.isFinite(next) ? `Next check ${when(next)}` : "No check is scheduled", `${a.turnsUsed ?? 0} of ${a.dailyTurns} reviews used today`, a.mode === "trial" ? "in a trial, nothing alerts you" : null].filter(Boolean).join(" · ")));
     out.push(...this.awaySection(t, a, ui), ...this.report(t, a, ui));
-    if (!live) {
-      const nextStep = SAMPLE.steps[demo.step + 1];
-      out.push(h_flex().mt(18).gap(10).items_center().flex_wrap().child(nextStep ? step("always-demo-next", `Advance the demo to ${hhmm(nextStep.at)}`, "next", true) : step("always-demo-restart", "Replay the demo from 09:00", "start", false))
-        .child(div().text_size(11.5).text_color(t.muted).child(busy ? "Checking…" : `Demo check ${demo.step + 1} of ${demo.steps}, on made-up messages`)));
-    }
     return out;
   }
   // Part of a long list, and the way to the rest: one render draws only so much (it has 50 ms).
@@ -432,7 +464,7 @@ export default class Agent extends View {
   awayTurn(a, page, cx) {
     const since = this.away?.since ?? null, key = this.awayFor;
     cx.spawn(async (cx) => {
-      const text = await readTextFile(statePath(home(), a, { demo: Boolean(a.demoOn) })).catch(() => null);
+      const text = await readTextFile(statePath(home(), a)).catch(() => null);
       if (this.awayFor !== key) return;
       const r = text == null ? null : awayRecap(a, parseState(text), since, { page, size: AWAY_ROWS });
       if (r) { this.away = { ...r, since }; cx.notify(); }
@@ -499,7 +531,7 @@ export default class Agent extends View {
     const prov = r.provider, k = KNOBS[prov] ?? null;
     if (prov === "codex") out.push(div().id(`${idp}-codex`).mt(6).text_size(11.5).text_color(t.muted).child(CODEX_NOTE));
     if (k) {
-      const models = [...new Set([...k.models, ...(prov === "codex" ? this.codexModels : []), ...(this.listed[prov] ?? []), ...(r.own.model ? [r.own.model] : []), ...(eng.model ? [eng.model] : [])])];
+      const models = [...new Set([...this.modelsOf(prov), ...(r.own.model ? [r.own.model] : []), ...(eng.model ? [eng.model] : [])])];
       const { shown, more } = shownModels(models, this.modelIn.value(), eng.model || r.own.model, SHORT_LIST);
       const def = r.own.model ? `Default (${r.own.model})` : prov === "codex" && this.codexModels[0] ? `Default (${this.codexModels[0]})` : "Default";
       out.push(label("model", eng.preset && r.own.model ? `Model: Default is what ${eng.preset} sets` : "Model"));
@@ -531,6 +563,8 @@ export default class Agent extends View {
     } else if (prov === "pi") out.push(div().id(`${idp}-acct-pi`).mt(10).text_size(11.5).text_color(t.dim).child("Account: Pi's own sign-in (Settings > Accounts doesn't keep Pi's)."));
     return out;
   }
+  // The models a program offers: Herdr's own list, and what it listed itself.
+  modelsOf(prov) { return [...(KNOBS[prov]?.models ?? []), ...(prov === "codex" ? this.codexModels : []), ...(this.listed[prov] ?? [])]; }
   // One line for what an engine runs on: "Claude · sonnet · high effort · Default account".
   engineLine(ws, eng) {
     const r = resolved(ws, eng);
@@ -562,23 +596,27 @@ export default class Agent extends View {
     return draw ? this[draw](t, a, { btn, link, busy, field: this.fieldIn(t), send }) : null;
   }
 
-  // Remove agent…, and what it would delete before it does.
-  agentPart(out, t, a, { btn, link, busy }) {
-    const f = this.form, send = (fields, what, cx) => this.send({ ws: a.ws, agent: a.id, ...fields }, what, cx);
-    const line = (id, text) => div().id(id).mt(3).text_size(12.2).text_color(t.muted).child(text);
-    out.push(div().h(14));
-    if (f?.kind === "remove") {
-      const files = f.files ?? null;
-      out.push(v_flex().id("always-remove").p(12).rounded(8).bg(t.raised)
-        .child(div().text_size(12.5).font_medium().child(`Remove ${a.name}?`))
-        .child(line("always-remove-what", files == null ? "Reading what it would delete…" : files.length ? `It deletes its local history: ${files.length} file${files.length === 1 ? "" : "s"} (${files.slice(0, 6).join(", ")}${files.length > 6 ? ", …" : ""}). Its name can be used again; nothing of this one comes back.` : "It has no local history yet. Its name can be used again."))
-        .child(h_flex().mt(10).gap(8)
-          .child(btn("always-remove-go", "Remove agent", true, (cx) => send({ action: "remove", files }, "remove", cx), { off: busy || files == null }))
-          .child(btn("always-remove-close", "Cancel", false, (cx) => this.closeForm(cx)))));
-    } else {
-      out.push(h_flex().gap(14)
-        .child(link("always-remove-open", "Remove agent…", (cx) => { this.closeForm(); this.form = { kind: "remove", files: null }; send({ action: "removal" }, "removal", cx); cx.notify(); })));
-    }
+  // Remove agent…: at the end of Details, and under the empty setup's words while nothing is set up.
+  removeLink(a, { link }) { return h_flex().child(link("always-remove-open", "Remove agent…", (cx) => this.askRemove(a, cx))); }
+  askRemove(a, cx) { this.closeForm(); this.form = { kind: "remove", of: { ws: a.ws, agent: a.id }, files: null, asked: false, why: null }; this.readRemoval(cx); cx.notify(); }
+  // What it would delete, asked for once nothing else is on its way.
+  readRemoval(cx) {
+    if (this.pending) return;
+    this.send({ action: "removal", ...this.form.of }, "removal", cx);
+    if (this.pending) this.form = { ...this.form, asked: true };
+  }
+  // The question, with what it would delete, in place of Setup's foot: in sight whatever is set up, and however long that is.
+  removeFoot(t, a, { btn, busy }) {
+    const { files, why } = this.form;
+    const what = files == null ? (why && !busy ? null : "Reading what it would delete…") : files.length ? `It deletes its local history: ${files.length} file${files.length === 1 ? "" : "s"} (${files.slice(0, 6).join(", ")}${files.length > 6 ? ", …" : ""}). Its name can be used again; nothing of this one comes back.` : "It has no local history yet. Its name can be used again.";
+    return v_flex().id("always-remove").flex_none().px(24).py(14).gap(4).border_t(1).border_color(t.border)
+      .child(div().text_size(12.5).font_medium().child(`Remove ${a.name}?`))
+      .when(Boolean(why), (el) => el.child(div().id("always-remove-why").text_size(12.2).text_color(t.blocked).child(why)))
+      .when(Boolean(what), (el) => el.child(div().id("always-remove-what").text_size(12.2).text_color(t.muted).child(what)))
+      .when(this.isAssistant(a), (el) => el.child(div().id("always-remove-assistant").mt(2).text_size(12.5).text_color(t.foreground).child(leaveWords(this.asst))))
+      .child(h_flex().mt(6).gap(8)
+        .child(btn("always-remove-go", "Remove agent", true, (cx) => this.send({ action: "remove", ws: a.ws, agent: a.id, files }, "remove", cx), { off: busy || files == null }))
+        .child(btn("always-remove-close", "Cancel", false, (cx) => this.closeForm(cx))));
   }
 
   // The form of a connected service's source: new (src null) or a source's Edit.
@@ -677,9 +715,11 @@ export default class Agent extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       const r = t.connection
-        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
+        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--agent", a.id, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
         : await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
           "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
+      // What a connector's search cost counts for this agent: the switcher reads it from the log now.
+      if (t.connection) ask({ action: "searched", ws: a.ws, agent: a.id });
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!t.connection && !j?.ok) {
@@ -710,7 +750,8 @@ export default class Agent extends View {
     cx.notify();
     if (!t) return;
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
+      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--agent", a.id, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
+      ask({ action: "searched", ws: a.ws, agent: a.id });
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!takeLook(f, t, j ?? { ok: false, error: r ? "Slack couldn't be asked" : "Slack took too long to answer" })) return;
@@ -1196,15 +1237,30 @@ export default class Agent extends View {
       .child(this.formFoot(t, editing ? ["always-edit-src-go", "Save source"] : ["always-add-go", "Add source"], editing ? "always-edit-src-close" : "always-add-close", (cx) => send({ source: fields() }, null, cx), null, { btn, busy }));
   }
 
-  // The report, one column: what needs you (reason, link, next step), what can wait, what's done.
-  report(t, a, { link, btn }) {
-    const rep = a.report ?? { active: [], tracked: [], resolved: [] };
+  // Of a source that was read, what's missing: a conversation it can't read, or what a long break passed over.
+  partly(t, a) {
+    const out = [], srcs = a.sources ?? [];
+    const partial = srcs.filter((s) => s.view?.approved && (s.missing ?? []).length);
+    // Nothing is known of what wasn't read at all; where only a thread's replies or one message are missing, the rest is.
+    const unknown = (s) => { const l = s.missing.filter((g) => !g.part); return !l.length ? "" : ` Its selection is kept; nothing from ${l.length < s.missing.length ? l.map((g) => gapName(s, g)).join(", ") : l.length === 1 ? "it" : "them"} is known meanwhile.`; };
+    partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
+      .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${gapName(s, g)} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}.${unknown(s)}`)));
+    const passed = srcs.filter((s) => s.view?.approved && (s.skipped ?? []).length);
+    passed.forEach((s, i) => out.push(div().id(`always-passed-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`Not read in ${s.title}: ${s.skipped.join("; ")}. After a long break it goes back 14 days at most.`)));
+    return out;
+  }
+  // The one press of the assistant's heading (assistlook.js).
+  fix(a, { act }, cx) {
+    if (act === "model") { this.page.toCost(a, cx, "sorting"); return; }
+    if (act === "accounts") this.openAccounts();
+    else if (act === "connectors") openConnectors(a.ws);
+    else if (act === "setup") { this.show("setup"); if ((a.sources ?? []).some((s) => !s.view?.approved)) this.page.details = true; cx.notify(); }
+    else if (act === "check") this.send({ action: "check-now", ws: a.ws, agent: a.id }, "run", cx);
+    else if (act === "resume") this.send({ action: "pause", ws: a.ws, agent: a.id, paused: false, watch: (a.watchStates ?? [])[0]?.id }, "run", cx);
+  }
+  // What the report says first: { out, covered }, a line for each gap in what was read. (The assistant's tasks: assistlook.js.)
+  coverage(t, a, { link }) {
     const out = [];
-    const refLink = (id, ref, at, src = null, by = null) => {
-      const label = ref?.url ? linkWords(ref.url, by, (a.sources ?? []).find((s) => s.id === src)) : ref?.path && src && src !== SAMPLE.id ? `${ref.path}${ref.line ? `:${ref.line}` : ""}` : SAMPLE.title;
-      return ref?.url || ref?.path ? link(id, `${label} · ${hhmm(at)}`, (cx) => this.openRef(a, src, ref, cx)) : div().id(id).text_size(12.5).text_color(t.muted).child(`${label} · ${hhmm(at)}`);
-    };
-    const head = (id, text, first) => div().id(id).mt(first ? 0 : 22).mb(2).text_size(12).text_color(t.muted).child(text);
     // Coverage first: a source never checked, or failing, is a gap, and "nothing needs you" is said only when every
     // source has a good check behind it (a missing answer isn't an unavailable source).
     const srcs = a.sources ?? [];
@@ -1219,17 +1275,33 @@ export default class Agent extends View {
     // until when, the last good check, and where it's restored. Conversations it couldn't read: each one, kept.
     const waits = srcs.filter((s) => s.view?.approved && s.waiting && !s.lastError && s.meta?.connection);
     waits.forEach((s, i) => out.push(div().id(`always-wait-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`${s.title}: ${s.waiting}${s.lastOk ? ` Last good check ${when(s.lastOk)}.` : ""}`)));
-    const partial = srcs.filter((s) => s.view?.approved && (s.missing ?? []).length);
-    // Nothing is known of what wasn't read at all; where only a thread's replies or one message are missing, the rest is.
-    const unknown = (s) => { const l = s.missing.filter((g) => !g.part); return !l.length ? "" : ` Its selection is kept; nothing from ${l.length < s.missing.length ? l.map((g) => gapName(s, g)).join(", ") : l.length === 1 ? "it" : "them"} is known meanwhile.`; };
-    partial.forEach((s, i) => out.push(div().id(`always-part-${i}`).mb(4).text_size(12.5).text_color(t.blocked)
-      .child(`Not covered in ${s.title}: ${s.missing.map((g) => `${gapName(s, g)} (${g.why.replace(/_/g, " ")}${g.since ? ` since ${when(g.since)}` : ""})`).join(", ")}.${unknown(s)}`)));
-    const passed = srcs.filter((s) => s.view?.approved && (s.skipped ?? []).length);
-    passed.forEach((s, i) => out.push(div().id(`always-passed-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`Not read in ${s.title}: ${s.skipped.join("; ")}. After a long break it goes back 14 days at most.`)));
-    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
+    const partly = this.partly(t, a);
+    out.push(...partly);
+    // Read, and not sorted: its model isn't there. That's changed on this page.
+    if (failing.some((s) => s.view?.approved && s.errorKind === "model")) out.push(h_flex().id("always-gap-model").mb(6).child(link("always-gap-model-go", "Change the model", (cx) => this.page.toCost(a, cx, "sorting"))));
+    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind && s.errorKind !== "model")) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
     unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(s.checking ? `${s.title}: reading it for the first time, this can take a few minutes` : `${s.title}: not checked yet`)));
-    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partial.length && !passed.length && !waits.length);
+    const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partly.length && !waits.length);
+    return { out, covered };
+  }
+  // "Last looked at 09:02. Next at 09:32." ("" before the first check)
+  lookedWords(a) {
+    const last = Math.max(0, ...(a.sources ?? []).map((s) => s.lastOk ?? 0)), next = Math.min(...(a.sources ?? []).map((s) => s.next ?? Infinity));
+    return [last ? `Last looked ${/^\d/.test(when(last)) ? "at " : ""}${when(last)}.` : "", Number.isFinite(next) && !a.paused ? `Next ${/^\d/.test(when(next)) ? "at " : ""}${when(next)}.` : ""].filter(Boolean).join(" ");
+  }
+
+  // The report, one column: what needs you (reason, link, next step), what can wait, what's done.
+  report(t, a, { link, btn }) {
+    const rep = a.report ?? { active: [], tracked: [], resolved: [] };
+    const out = [];
+    const refLink = (id, ref, at, src = null, by = null) => {
+      const label = ref?.url ? linkWords(ref.url, by, (a.sources ?? []).find((s) => s.id === src)) : ref?.path ? `${ref.path}${ref.line ? `:${ref.line}` : ""}` : "Source";
+      return ref?.url || ref?.path ? link(id, `${label} · ${hhmm(at)}`, (cx) => this.openRef(a, src, ref, cx)) : div().id(id).text_size(12.5).text_color(t.muted).child(`${label} · ${hhmm(at)}`);
+    };
+    const head = (id, text, first) => div().id(id).mt(first ? 0 : 22).mb(2).text_size(12).text_color(t.muted).child(text);
+    const srcs = a.sources ?? [], { out: gaps, covered } = this.coverage(t, a, { link });
+    out.push(...gaps);
     if (!rep.active.length && covered) out.push(div().id("always-none").text_size(12.5).text_color(t.muted).child("Nothing needs you right now."));
     if (!rep.active.length && !covered && srcs.length) out.push(div().id("always-none-partial").mt(4).text_size(12.5).text_color(t.muted).child("Nothing needs you from what could be read."));
     const lists = [["active", ACTIVE_ROWS, "Needs you"], ["tracked", TRACKED_ROWS, "Can wait"], ["resolved", DONE_ROWS, "Done"]];

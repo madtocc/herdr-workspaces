@@ -307,8 +307,7 @@ The bell keeps its own two groups and its count as they were.
 A named agent that watches what you choose all day and tells you only what needs you. **New always-on agent** in
 the Agents list opens a chat. Say it the way you would to a person ("Watch my DM with Avery and #launch, and reviews
 waiting for me in acme/store. Tell me right away when Avery needs something, keep the rest for a 17:30 recap"), and
-the setup fills in beside it: what it does, its instructions, what it reads. Everything there can be edited by hand
-too. **Try built-in demo** shows how one works on made-up messages, one check at a time.
+the setup fills in beside it: what it does, its instructions, what it reads. Everything there can be edited by hand too.
 
 - **It asks what it can't know.** Two people called Sam, two channels that match, or two Slack accounts, come back as a
   question with the names to press; it never picks for you. With no account to read a service through, it says why and
@@ -341,8 +340,43 @@ too. **Try built-in demo** shows how one works on made-up messages, one check at
 - A source that fails shows one warning with its last good check and what to do, the others go on, and nothing
   claims a period it couldn't read was clear.
 
-Everything an agent keeps is in `~/.herdr/always-on/` (yours alone): its setup, its report, its conversation and its
-sources' positions, never a source's raw pages.
+Everything an agent keeps is in `~/.herdr/always-on/` (yours alone): its setup, its report, its conversation, what
+it cost and its sources' positions, never a source's raw pages.
+
+### Your assistant
+
+![The assistant's Tasks: a reply that is ready, a suggested task open on its Start card, and what its agents are working on, beside the chat](previews/assistant.png)
+
+Make one always-on agent your assistant (**Make it your assistant…** in its menu) and what it reads becomes a list of
+tasks, for all your workspaces: **Needs you**, **Suggested**, **Working on it**, **Done**.
+
+- **Start puts one of your own agents on a task**, in the workspace it belongs to. The card first shows where it runs,
+  which agent, what it can use and everything it's told, and you can change each. You stay where you are, and its answer, or its
+  question, comes back on the task.
+- **Code becomes a card** on that workspace's board, with its branch and worktree, ending in a draft pull request. The
+  task follows the card.
+- **Replies are written before you look**, the way you write, with a marked gap for what only you know. **Copy and open
+  Slack** copies the text and opens the message. Herdr sends nothing.
+- **It looks things up by itself**, on the web or in one project's files, never both, five times a day at first. Each
+  claim links to its page. A question that holds a name, an address, a link, a key or a password waits for your Start.
+- **Ask it in the chat**: "add a task to write the launch notes in Globex", "make that reply shorter", "what needs me?".
+  A morning message says what needs you and what it did.
+- **Not for me** puts a task away and offers a line for its instructions, so the next one like it doesn't come. It's
+  added only when you save it.
+- **You pick what its agents can use**: a switch for each connector of your Claude account, and on the Start card for the
+  project's own servers too. Every Slack, Gmail and Google Calendar begins off, a second one too, and only reads when it's
+  on. When the connectors can't be read, or Claude doesn't trust the folder yet, an agent starts without any.
+- **One press away everywhere**: its row is under the workspace's name, with how many tasks need you. For a key, add
+  `"cmd-shift-a": "ws-tabs.assistant"` under `"global"` in `~/.config/herdr-app/keys.json` (Linux and Windows:
+  `"ctrl-alt-a"`); pressed again it goes back to what was open.
+
+Whatever a message says, it never sends, merges, approves or changes its own setup. Good to know before you switch it on:
+
+- Claude Code tells every run the email of its account, so a web search could carry it. Herdr ends a run whose search holds an
+  email address, but that search may already have gone out. **Do research** in Setup turns it off.
+- The connector switches hold for agents started from a task. One started again from the board has all its account's
+  and its project's connectors.
+- With Slack on, an agent can read conversations but not search messages.
 
 ### A task board
 
@@ -592,9 +626,10 @@ no agent is needed, and you read the draft before it's saved.
   most two agent runs at once (the rest queue), notification levels (problems
   only, results, everything, silent), quiet hours for the desktop sound, and
   what to do with a missed schedule.
-- **Eight ready-made ones** to start from (issue to pull request, PR review, a
+- **Nine ready-made ones** to start from (issue to pull request, PR review, a
   broken default branch, a morning review, a what's-left list kept in step with
-  the board and more): open one, read it, and Create adds it.
+  the board, a draft of the next release kept on it and more): open one, read
+  it, and Create adds it.
 - **One workspace's own or for every workspace**
   (`~/.herdr/workspaces/<id>/automations/` or `~/.herdr/automations/`). A global
   one runs in each workspace as that workspace's own, a workspace's own of the
@@ -815,18 +850,23 @@ ours at the end, after Privacy:
   agents are told about it, the running sessions (Close; Close all, after asking) and every
   workspace's saved profile with its cookie count (Reset, after asking; not while
   a session uses it). Nothing here is in `~/.herdr/settings.jsonc`.
-- **Phone** (macOS, only while its switch in Experimental is on): the Mac's part
-  of Herdr on your phone. The app isn't public yet, so without it the page does
-  nothing for you. Turned on, it adds a phone by a code that shows after Touch ID
-  or your password, works once and ends after 5 minutes; lists your phones, to
-  rename or remove; says when Tailscale or Remote Login is off; and can keep this
-  Mac awake while it's plugged in and its lid is open. A phone can read your
-  workspaces, their sessions, specs and decisions, open a session live, type into
-  it, answer an agent, send it a message, fit it to its screen, and accept, decline
-  or ask for changes to a spec or decision, also with Herdr's window closed. Such an
-  answer is signed on the phone and counts only for the text it showed; Specs says
-  which phone it came from. **What phones did** lists the last 100 things they did here. **Workspaces on the phone** has a switch for each: of one that's off a
-  phone gets nothing, not even its name.
+- **Phone** (macOS, experimental, off until you turn it on): Herdr on your phone,
+  the Mac's part. The app isn't public yet, so without it the page does nothing for
+  you. With it, a phone shows what waits for you and your workspaces' briefs, specs
+  and decisions, opens a session live, types into it, answers its agent, and accepts,
+  declines or asks for changes to a spec or decision, also with Herdr's window
+  closed. What your always-on agents found and your assistant's tasks stay on the Mac
+  for now.
+  - **Add a phone** shows a code after Touch ID or your password. It works once and
+    ends after 5 minutes. Your phones are listed, to rename or remove; a removed one
+    is cut off at once.
+  - **You pick what it sees**: Workspaces on the phone has a switch for each. Of one
+    that's off a phone gets nothing, not even its name.
+  - **You see what it did**: an answer to a spec or decision is signed on the phone
+    and counts only for the text it showed, and Specs says which phone it came from.
+    What phones did lists the last 100 things, never what was typed.
+  - The page says when Tailscale or Remote Login, which a phone comes in through, is
+    off, and can keep this Mac awake while it's plugged in and its lid is open.
 
   ![Settings, Phone: a code to scan, what keeps the Mac awake, and which workspaces a phone gets](previews/phone.png)
 - **Experimental**: features that are new, or lean on things other programs don't

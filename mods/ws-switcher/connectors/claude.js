@@ -10,6 +10,7 @@
 // probe(account): Claude started with nothing to do and stopped at its init event, before any model turn. Started with
 //   MCP_CONNECTION_NONBLOCKING=false, so the init event waits for the connectors and lists each with its state
 //   (connected, needs-auth, …) and every tool they offer. No usage on the plan.
+// mcpList(account): what `claude mcp list` prints on that account.
 // readRun({ account, service, op, task, schema }): one short run, the probe first. The run gets:
 //   --model haiku, --tools "" (no built-in tool: no shell, file or web tool), --permission-mode dontAsk (a tool that
 //   isn't allowed is refused, never asked about), --allowedTools the operation's read tools by exact name (connfacts
@@ -153,14 +154,16 @@ export async function authStatus(account, { bin = claudeBin() } = {}) {
   return s ? { signedIn: s.signedIn, email: s.email } : { signedIn: null };
 }
 
-// What Claude loads on an account, stopped at its init event: { servers: [{ name, status }], tools: [names] }.
-export async function probe(account, { bin = claudeBin(), timeout = 60000 } = {}) {
+// What Claude loads on an account, stopped at its init event: { servers: [{ name, status }], tools: [names] }. In an empty folder,
+// or in cwd, with that project's servers. Such a run asks about nothing: it starts a folder's .mcp.json servers whether they were
+// approved or not (measured with 2.1.354), so the ones that weren't are named in off, and cwd is one that Claude trusts.
+export async function probe(account, { bin = claudeBin(), timeout = 60000, cwd = null, off = [] } = {}) {
   if (!bin) throw new RunError("missing", "Claude Code isn't installed on this Mac (no claude on Herdr's PATH)");
-  const dir = runDir();
+  const dir = cwd ? null : runDir();
   let init = null;
-  const r = await run(bin, ["-p", "Reply with ok.", ...BASE_ARGS, "--settings", JSON.stringify(SETTINGS)], { env: envFor(account), cwd: dir, timeout,
+  const r = await run(bin, ["-p", "Reply with ok.", ...BASE_ARGS, "--settings", JSON.stringify(off.length ? { ...SETTINGS, disabledMcpjsonServers: off } : SETTINGS)], { env: envFor(account), cwd: cwd ?? dir, timeout,
     onLine: (e) => { if (e?.type === "system" && e.subtype === "init") { init = e; return false; } return true; } });
-  dropDir(dir);
+  if (dir) dropDir(dir);
   if (!init) {
     if (AF.saysSignedOut(`${r.stdout}\n${r.stderr}`)) throw new RunError("signed-out", "This Claude account is signed out: sign in again in Settings > Accounts");
     throw new RunError(r.timedOut ? "timeout" : "failed", r.timedOut ? "Claude took over a minute to start" : "Claude didn't start on this account");
@@ -168,6 +171,16 @@ export async function probe(account, { bin = claudeBin(), timeout = 60000 } = {}
   const servers = (Array.isArray(init.mcp_servers) ? init.mcp_servers : []).filter((s) => s && typeof s.name === "string").map((s) => ({ name: s.name.slice(0, 120), status: String(s.status ?? "") }));
   const tools = (Array.isArray(init.tools) ? init.tools : []).filter((x) => typeof x === "string").map((x) => x.slice(0, 200));
   return { servers, tools };
+}
+// Claude's own list of an account's connectors and servers (`claude mcp list`), as it prints it: names and states, no model turn.
+// In an empty folder, so no project's servers are in it, and none that's a program is started; or in cwd, a folder that Claude
+// trusts, with that project's. A .mcp.json server that isn't approved is listed and not started.
+export async function mcpList(account, { bin = claudeBin(), timeout = 40000, cwd = null } = {}) {
+  if (!bin) throw new RunError("missing", "Claude Code isn't installed on this Mac (no claude on Herdr's PATH)");
+  const dir = cwd ? null : runDir(), r = await run(bin, ["mcp", "list"], { env: envFor(account), cwd: cwd ?? dir, timeout });
+  if (dir) dropDir(dir);
+  if (r.code !== 0) throw new RunError(r.timedOut ? "timeout" : "failed", "Claude didn't list its connectors");
+  return r.stdout;
 }
 // A connector's state from a probe: connected | needs-auth | absent | failed.
 export function connectorState(p, service) {
@@ -212,7 +225,17 @@ const STRAY = "so nothing from it was used";
 // checked by the caller), calls (tool calls made), ledger (what the tools returned, for the caller's check only), errors
 // (tool errors' short codes), usage: { model, inputTokens, outputTokens,
 // cacheReadTokens, cacheCreationTokens, costUSD, turns, ms } }. Throws RunError, never with provider text in it.
-export async function readRun({ account, service, op, task, schema, bin = claudeBin(), timeout = 150e3, deadline = null, now = Date.now() }) {
+// onRun(usage or null): told once for a run that used the plan, however it ended (cli.js counts a search in Setup by it).
+// A sign-in or the plan's limit that cost nothing is no run.
+export async function readRun({ onRun = null, ...opts }) {
+  if (!onRun) return oneRun(opts);
+  try { const r = await oneRun(opts); onRun(r.usage); return r; }
+  catch (e) {
+    if ((e.ran || e.usage) && !(["signed-out", "plan"].includes(e.kind) && !(e.usage?.costUSD > 0))) onRun(e.usage ?? null);
+    throw e;
+  }
+}
+async function oneRun({ account, service, op, task, schema, bin = claudeBin(), timeout = 150e3, deadline = null, now = Date.now() }) {
   if (!CONNECTOR_SERVER[service]) throw new RunError("failed", "No connector for this service");
   const allowed = toolNames(service, op);
   if (!allowed.length) throw new RunError("failed", "No read tools for this operation");

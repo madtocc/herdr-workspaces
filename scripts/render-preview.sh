@@ -24,6 +24,7 @@ mods/ws-tabs/preview.svg:previews/views.png
 mods/ws-notifications/preview.svg:previews/notifications.png
 mods/ws-inbox/preview.svg:previews/inbox.png
 mods/ws-always/preview.svg:previews/always.png
+mods/ws-always/preview-assistant.svg:previews/assistant.png
 mods/ws-vault/preview.svg:previews/vault.png
 mods/ws-specs/preview.svg:previews/specs.png
 mods/ws-files/preview-floating.svg:previews/floating.png

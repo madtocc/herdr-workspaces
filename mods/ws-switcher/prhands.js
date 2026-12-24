@@ -71,7 +71,7 @@ async function herdrDo(command, args) {
 }
 
 // The workspace's space that best holds a folder: the deepest one inside it (ws-board's spaceFor).
-function spaceFor(ws, folder) {
+export function spaceFor(ws, folder) {
   const assigned = shared("workspaces.assigned") ?? {};
   const ps = panes();
   let best = null, length = -1;

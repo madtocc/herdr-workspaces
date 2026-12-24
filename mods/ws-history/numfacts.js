@@ -61,7 +61,7 @@ export function numbersOf(s, rows = []) {
     const seen = new Set(conv.map((c) => c.key));
     const lookup = (k) => byKey.get(k) ?? null;
     const parts = conv.map((c) => ({ key: c.key, name: c.name, provider: c.provider, model: c.model || lookup(c.key)?.model || "", self: c.key === keyOf(s),
-      nums: { in: c.in, cacheWrite: c.cacheWrite, cacheRead: c.cacheRead, out: c.out, calls: c.calls, cost: c.cost, workMs: c.workMs }, costKind: c.costKind, inParent: Boolean(c.inParent), sub: Boolean(lookup(c.key)?.readonly) }));
+      nums: { in: c.in, cacheWrite: c.cacheWrite, cacheRead: c.cacheRead, out: c.out, calls: c.calls, cost: c.cost, workMs: c.workMs }, costKind: c.costKind, standIns: c.standIns ?? null, inParent: Boolean(c.inParent), sub: Boolean(lookup(c.key)?.readonly) }));
     const off = (s.tree.notCounted ?? []).filter((x) => !seen.has(x.key)).map((x) => {
       const r = lookup(x.key);
       return { key: x.key, name: x.name, provider: r?.provider ?? String(x.key).split("/")[0], model: r?.model ?? "", why: x.why, off: true, sub: Boolean(r?.readonly) };
@@ -83,7 +83,7 @@ export function numbersOf(s, rows = []) {
   const inParent = Boolean(s.readonly && s.provider === "claude" && parent?.provider === "claude" && parent.totals?.costKind === "reported");
   const t = s.totals;
   const part = { key: keyOf(s), name: nameOf(s), provider: s.provider, model: s.model || "", self: true,
-    nums: { in: t.in, cacheWrite: t.cacheWrite, cacheRead: t.cacheRead, out: t.out, calls: t.calls, cost: t.cost, workMs: t.workMs }, costKind: t.costKind, inParent };
+    nums: { in: t.in, cacheWrite: t.cacheWrite, cacheRead: t.cacheRead, out: t.out, calls: t.calls, cost: t.cost, workMs: t.workMs }, costKind: t.costKind, standIns: t.standIns ?? null, inParent };
   const notCounted = t.cost == null ? [{ key: part.key, name: part.name, provider: s.provider, model: s.model || "", why: `no rate for ${s.model || "its model"}` }] : [];
   return { tree: false, totals: t, parts: [part], count: 1, notCounted, estimatedParts: t.costKind === "estimated" ? [part] : [], reportedBy: t.costKind === "reported" ? { [NAMES[s.provider]]: 1 } : {}, inParent };
 }
@@ -136,14 +136,23 @@ export function rowCostOf(s, find = () => null) {
   const inParent = Boolean(parent?.provider === "claude" && parent.totals?.costKind === "reported");
   const t = s.totals;
   return { text: usd(t.cost, t.costKind), tree: false,
-    tip: costTip({ provider: s.provider, model: s.model || "", nums: t, costKind: t.costKind, inParent }) };
+    tip: costTip({ provider: s.provider, model: s.model || "", nums: t, costKind: t.costKind, standIns: t.standIns ?? null, inParent }) };
 }
+
+// Whose rates a part was estimated at: its model's, or the stand-in's when the model is too new
+// for the rate table (totalfacts.js standIn()).
+const ratesOf = (p) => {
+  const as = Object.entries(p.standIns ?? {}).find(([m]) => String(p.model ?? "").toLowerCase().startsWith(m))?.[1];
+  return modelLabel(as ?? p.model) || "its model";
+};
+// The models priced as another, in words: "opus-5-7 isn't in the rate table yet, so it's priced as opus-5-6".
+const standInWords = (standIns) => Object.entries(standIns ?? {}).map(([m, as]) => `${modelLabel(m)} isn't in the rate table yet, so it's priced as ${modelLabel(as)}`).join("; ");
 
 // One conversation's cost, in words: who reported it, or the rates it was estimated at.
 export function costTip(p) {
   const model = modelLabel(p.model) || "its model";
   if (p.nums.cost == null) return `No rate for ${model} in History's rate table, so no cost; its tokens are counted`;
-  const said = p.costKind === "reported" ? `Cost ${NAMES[p.provider] ?? "its agent"} reported for this conversation` : `Estimated from its tokens at ${model}'s rates`;
+  const said = p.costKind === "reported" ? `Cost ${NAMES[p.provider] ?? "its agent"} reported for this conversation` : [`Estimated from its tokens at ${ratesOf(p)}'s rates`, standInWords(p.standIns)].filter(Boolean).join("; ");
   return p.inParent ? `${said}; already in the cost Claude Code reported for the conversation that started it` : said;
 }
 
@@ -151,7 +160,7 @@ export function costTip(p) {
 export function treeCostTip(n) {
   const by = Object.entries(n.reportedBy).map(([who, k]) => `by ${who} for ${plural(k, "part")}`);
   const est = n.estimatedParts;
-  const named = est.slice(0, 3).map((p) => `${p.name}, at ${modelLabel(p.model) || "its model"}'s rates`).join("; ") + (est.length > 3 ? "; …" : "");
+  const named = est.slice(0, 3).map((p) => `${p.name}, at ${ratesOf(p)}'s rates`).join("; ") + (est.length > 3 ? "; …" : "");
   const parts = [by.length ? `Reported ${by.join(", ")}` : "", est.length ? `${by.length ? "estimated" : "Estimated"} for ${est.length} (${named})` : ""].filter(Boolean).join(", ");
   const nc = n.notCounted.length;
   const off = nc ? `${uniq(n.notCounted.map(whyWord)).join(" and ")} ${nc === 1 ? "isn't" : "aren't"} counted` : "";
@@ -204,7 +213,8 @@ export function numbersMarkdown(s, n) {
   const line = (p) => (p.off ? `| ${md(p.name)} | ${md(modelLabel(p.model)) || "—"} | — | — | — | — | — | — | — |`
     : `| ${md(p.name)} | ${md(modelLabel(p.model)) || "—"} | ${group(p.nums.in)} | ${group(p.nums.cacheWrite)} | ${group(p.nums.cacheRead)} | ${group(p.nums.out)} | ${group(p.nums.calls)} | ${p.inParent && p.nums.cost != null ? `(${usd(p.nums.cost, p.costKind)})` : usd(p.nums.cost, p.costKind)} | ${workText(p.nums.workMs)} |`);
   const anyEst = n.parts.some((p) => !p.off && estimated(p.costKind) && p.nums.cost != null);
-  const foot = [anyEst ? "~ estimated from tokens at the model's rates." : "", nc ? `— not counted: ${whySentence(n.notCounted)}.` : "",
+  const stand = standInWords(Object.assign({}, ...n.parts.filter((p) => !p.off && p.nums.cost != null).map((p) => p.standIns ?? {})));
+  const foot = [anyEst ? `~ estimated from tokens at the model's rates${stand ? `; ${stand}` : ""}.` : "", nc ? `— not counted: ${whySentence(n.notCounted)}.` : "",
     n.inParent ? "( ) already in the cost reported for the conversation that started it." : ""].filter(Boolean).join(" ");
   return [head, "", "| Conversation | Model | In | Cache write | Cache read | Out | Calls | Cost | Working time |", "|---|---|--:|--:|--:|--:|--:|--:|--:|",
     ...n.parts.map(line), ...(foot ? ["", foot] : [])].join("\n");

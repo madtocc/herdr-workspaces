@@ -342,9 +342,16 @@ export function truncateText(text, max, marker) {
   return { text: `${s.slice(0, at).trimEnd()}\n${marker}`, cut: true };
 }
 
-// git diff's arguments for the branch's changes, lock files and pictures left out.
+// What the branch itself changed since it left the base, as GitHub shows a pull request (three dots).
+// With two, what the base got since then would read as removed by the branch.
+const ownChanges = (baseRef) => `${baseRef}...HEAD`;
+// git diff --stat's arguments for them.
+export function statArgs(baseRef) {
+  return ["diff", "--no-color", "--stat", ownChanges(baseRef)];
+}
+// git diff's, lock files and pictures left out.
 export function diffArgs(baseRef) {
-  return ["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${baseRef}..HEAD`, "--", ".", ...DIFF_EXCLUDE];
+  return ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ownChanges(baseRef), "--", ".", ...DIFF_EXCLUDE];
 }
 
 // --- The person's PR rules (PR.md) and the repo's pull request template ---

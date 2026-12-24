@@ -183,10 +183,11 @@ export function hcHelpers(list, { workspaceOf = () => null, runTabs = new Map() 
 // alwaysfacts.js needsYouItems' items (every agent's, in any workspace) as the section's rows. colorOf: a workspace's
 // id -> its mark colour; names: id -> name.
 export function alwaysSection(items, { names = {}, colorOf = () => null } = {}) {
-  return arr(items).filter((it) => it && it.key && it.ws).map((it) => ({
-    key: it.key, workspace: it.ws, wsName: obj(names)[it.ws] ?? "", wsColor: colorOf(it.ws), at: it.at ?? null, kind: "always-on",
+  return arr(items).filter((it) => it && it.key && it.ws).map((it) => ({ ...it, for: it.of ?? it.ws })).map((it) => ({
+    key: it.key, workspace: it.for, wsName: obj(names)[it.for] ?? "", wsColor: colorOf(it.for), at: it.at ?? null, kind: "always-on",
     agent: it.agent, agentName: it.agentName, findingId: it.findingId, title: it.title, reason: it.reason, next: it.next, due: it.due ?? null,
-    demo: it.demo ? true : undefined, ref: it.ref ?? null, text: `${it.agentName} — ${it.title}${it.demo ? " (sample demo)" : ""}`,
+    ...(it.task ? { task: it.task, home: it.ws, by: it.by || undefined } : {}),
+    ref: it.ref ?? null, text: `${it.agentName} — ${it.title}`,
   }));
 }
 
@@ -336,7 +337,7 @@ export function scoped(sections, ids, all = false) {
 const PUBLIC = {
   mac: ["kind", "id", "name", "title", "reason"],
   blocked: ["workspace", "kind", "name", "status", "summary", "terminal", "runId", "global", "place", "detail"],
-  agents: ["workspace", "agent", "agentName", "findingId", "title", "reason", "next", "due", "demo"],
+  agents: ["workspace", "agent", "agentName", "findingId", "task", "home", "title", "by", "reason", "next", "due"],
   allow: ["workspace", "name", "part", "global", "detail"],
   specs: ["workspace", "id", "kind", "title", "reason", "count"],
   review: ["workspace", "id", "title", "file", "toTryUnchecked", "toTryTotal", "toTryItems"],

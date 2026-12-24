@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" font-family="Geist, -apple-system, 'Helvetica Neue', sans-serif">
+  <!-- The assistant (ws-always): its row under the workspace's name; the chat with a morning message and What needs me?; on the right its Tasks, one open on its Start card. Demo names only. -->
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1280" height="800" rx="0" fill="#111215"/>
+  <!-- sidebar -->
+  <rect width="288" height="800" fill="#17181b"/>
+  <rect x="288" width="1" height="800" fill="#25272b"/>
+  <circle cx="20" cy="24" r="6" fill="#ff5f57"/><circle cx="40" cy="24" r="6" fill="#febc2e"/><circle cx="60" cy="24" r="6" fill="#28c840"/>
+  <text x="124" y="30" fill="#e8e9eb" font-size="15" font-weight="600">Herdr</text>
+
+  <!-- the switcher: the workspace (opens the switcher) and its gear (the workspace menu) -->
+  <rect x="10" y="60" width="240" height="40" rx="8" fill="#232428"/>
+  <rect x="20" y="70" width="20" height="20" rx="5" fill="#5b8def"/>
+  <text x="30" y="85" fill="#fff" font-size="11" font-weight="700" text-anchor="middle">A</text>
+  <text x="52" y="85" fill="#e8e9eb" font-size="14" font-weight="500">Acme</text>
+  <path d="M228 78 l4 4 l4 -4" stroke="#7d8089" stroke-width="1.5" fill="none"/>
+  <g transform="translate(258 73) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g>
+
+  <!-- the assistant's row: its name and how many tasks need you; lit while its page shows. What's under it moves down 32px -->
+  <rect x="10" y="102" width="268" height="28" rx="8" fill="#26272c"/>
+  <g transform="translate(19 109) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="44" y="121" fill="#e8e9eb" font-size="13">Assistant</text>
+  <text x="268" y="120" fill="#d6a541" font-size="12" font-weight="500" text-anchor="end">2</text>
+  <g transform="translate(0 32)">
+  <!-- spaces: the Projects list, the workspace's folders, each with its branch and where it stands against its upstream -->
+  <text x="19" y="128" fill="#7d8089" font-size="12">Projects</text>
+  <g transform="translate(201 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
+  <!-- the root's folder icon (Open in Files) and the chevron that folds the list to this header -->
+  <g transform="translate(227 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <g transform="translate(253.5 116.5) scale(0.5)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+  <rect x="10" y="144" width="268" height="30" rx="8" fill="#26272c"/>
+  <g transform="translate(20 152) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="164" fill="#e8e9eb" font-size="14">api</text><text x="268" y="164" fill="#7d8089" font-size="11.5" text-anchor="end">main ✓</text>
+  <g transform="translate(20 182) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="194" fill="#e8e9eb" font-size="14">web</text><text x="246" y="194" fill="#7d8089" font-size="11.5" text-anchor="end">billing</text><text x="268" y="194" fill="#e5534b" font-size="11.5" text-anchor="end">↓3</text>
+  <g transform="translate(20 212) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="224" fill="#e8e9eb" font-size="14">docs</text><text x="268" y="224" fill="#7d8089" font-size="11.5" text-anchor="end">main <tspan fill="#3fae6a">↑1</tspan></text>
+
+  <!-- agents: the header's icons; the Always-on group without the assistant (its row is above); an agent the assistant started -->
+  <g transform="translate(0 -174)">
+  <rect y="420" width="288" height="1" fill="#25272b"/>
+  <text x="19" y="454" fill="#7d8089" font-size="12">Agents</text>
+  <!-- the sort button (clock: Priority), New always-on agent, and + (Start an agent in the root) -->
+  <circle cx="212" cy="450" r="5.5" stroke="#7d8089" stroke-width="1.3" fill="none"/><path d="M212 447 v3 l2 1.3" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+  <g transform="translate(229 443) scale(0.5833)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="255" y="456" fill="#7d8089" font-size="16">+</text>
+  <text x="19" y="482" fill="#7d8089" font-size="11" font-weight="500">Always-on</text><text x="79" y="482" fill="#7d8089" font-size="11">1</text>
+  <g transform="translate(18 503) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="40" y="506" fill="#e8e9eb" font-size="12.5">Launch watch</text>
+  <text x="40" y="522" fill="#7d8089" font-size="11">Trial · waiting</text>
+  <circle cx="262" cy="510" r="3.2" stroke="#7d8089" stroke-width="1.4" fill="none"/>
+  <rect x="20" y="550" width="16" height="16" rx="4" fill="#d97757"/>
+  <text x="46" y="555" fill="#e8e9eb" font-size="13.5">Compare two video hosts</text>
+  <text x="46" y="572" fill="#7d8089" font-size="11">Started by Assistant</text>
+  <rect x="20" y="590" width="16" height="16" rx="4" fill="#d97757"/>
+  <text x="46" y="595" fill="#e8e9eb" font-size="13.5">api</text><text x="74" y="595" fill="#7d8089" font-size="13">· Fix login redirect</text>
+  <text x="46" y="612" fill="#7d8089" font-size="11">Fable 5.2</text>
+  </g>
+  </g>
+  <!-- footer -->
+  <rect y="621" width="288" height="1" fill="#25272b"/>
+  <!-- footer-fold: the Setup header; its chevron folds the rows into one strip of icons -->
+  <text x="19" y="639" fill="#7d8089" font-size="12">Setup</text>
+  <path d="M257 632 l4 4 4-4" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(19 660) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12z"/></g><text x="44" y="672" fill="#a5a8ae" font-size="13">Automations</text>
+  <g transform="translate(19 688) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></g><text x="44" y="700" fill="#a5a8ae" font-size="13">Agent presets</text>
+  <g transform="translate(19 716) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></g><text x="44" y="728" fill="#a5a8ae" font-size="13">Secrets</text>
+  <g transform="translate(19 744) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g><text x="44" y="756" fill="#a5a8ae" font-size="13">Settings</text>
+  <g transform="translate(19 772) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g><text x="44" y="784" fill="#a5a8ae" font-size="13">Add machine</text>
+  <!-- tab bar: every view's tab (the workspace's, then the space's) before the space's tab; the bell at the right end -->
+  <g transform="translate(312.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M5.5 7h1.5"/><path d="M11.5 7h1.5"/><path d="M11.5 11h1.5"/><path d="M17.5 7h1"/></g>
+  <text x="333.0" y="29" fill="#a5a8ae" font-size="13">Board</text>
+  <g transform="translate(398.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/></g>
+  <text x="419.0" y="29" fill="#a5a8ae" font-size="13">Notes</text>
+  <g transform="translate(484.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g>
+  <text x="505.0" y="29" fill="#a5a8ae" font-size="13">Worktrees</text>
+  <g transform="translate(598.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>
+  <text x="619.0" y="29" fill="#a5a8ae" font-size="13">History</text>
+  <g transform="translate(694.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2V14a4 4 0 0 0 4 4h5.8M13 15l2.8 3-2.8 3"/></g>
+  <text x="715.0" y="29" fill="#a5a8ae" font-size="13">Changes</text>
+  <g transform="translate(797.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <text x="818.0" y="29" fill="#a5a8ae" font-size="13">Files</text>
+  <rect x="867.0" y="16" width="1" height="16" fill="#2f3137"/>
+  <!-- Hide agent tabs: the agent's tab isn't drawn and no tab is lit; its Agents row is -->
+  <text x="906.0" y="29" fill="#a5a8ae" font-size="13">zsh</text>
+  <!-- the bell (ws-notifications, at the bar's right end): what needs you and what finished; red count while anything needs you -->
+  <g transform="translate(1222 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>
+  <rect x="1242" y="16" width="17" height="16" rx="8" fill="#e5534b"/>
+  <text x="1250.5" y="28" fill="#111215" font-size="10.5" font-weight="600" text-anchor="middle">1</text>
+  <rect x="289" y="48" width="991" height="1" fill="#25272b"/>
+  <rect x="289" y="49" width="991" height="723" fill="#111215"/>
+  <rect x="289" y="48" width="991" height="1" fill="#25272b"/>
+  <rect x="289" y="49" width="991" height="723" fill="#111215"/>
+  <!-- the title bar -->
+  <text x="309" y="81" fill="#e8e9eb" font-size="15" font-weight="600">Assistant</text>
+  <text x="383" y="81" fill="#a5a8ae" font-size="12">Last looked at 09:32</text>
+  <text x="505" y="81" fill="#8fb3ff" font-size="12.5" text-decoration="underline">Rename</text>
+  <rect x="1106" y="61" width="88" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/>
+  <text x="1150.0" y="81" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Check now</text>
+  <rect x="1202" y="61" width="62" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/>
+  <text x="1233.0" y="81" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Pause</text>
+  <rect x="289" y="101" width="991" height="1" fill="#25272b"/>
+  <!-- the chat: the morning message, a task asked for, and the chip over its box -->
+  <rect x="705" y="102" width="1" height="670" fill="#25272b"/>
+  <text x="309" y="132" fill="#a5a8ae" font-size="12">09:00</text>
+  <text x="309" y="156" fill="#e8e9eb" font-size="13">Good morning. Since yesterday at 17:30 I wrote a reply</text>
+  <text x="309" y="176" fill="#e8e9eb" font-size="13">(“Answer Avery about the holiday week”).</text>
+  <text x="309" y="196" fill="#e8e9eb" font-size="13">2 things need you: “Answer Avery about the holiday</text>
+  <text x="309" y="216" fill="#e8e9eb" font-size="13">week” (a reply is ready), “Pick a date for the launch”.</text>
+  <text x="309" y="236" fill="#e8e9eb" font-size="13">In Needs you, one thing is new:</text>
+  <text x="309" y="262" fill="#a5a8ae" font-size="12">Cards in Review to try (1)</text>
+  <text x="309" y="283" fill="#8fb3ff" font-size="12.5">WEB-14 Sign-in on small phones · 2 of 3 to try</text>
+  <text x="309" y="301" fill="#a5a8ae" font-size="12">Globex</text>
+  <rect x="377" y="326" width="308" height="58" rx="10" fill="#26272c"/>
+  <text x="389" y="350" fill="#e8e9eb" font-size="13">add a task to write the launch notes in</text>
+  <text x="389" y="370" fill="#e8e9eb" font-size="13">Globex</text>
+  <text x="309" y="412" fill="#e8e9eb" font-size="13">Added: “Write the launch notes” in Globex.</text>
+  <text x="309" y="432" fill="#e8e9eb" font-size="13">It waits for your Start.</text>
+  <rect x="309" y="653" width="112" height="26" rx="13" fill="none" stroke="#2f3137"/>
+  <text x="365" y="670" fill="#a5a8ae" font-size="12.5" text-anchor="middle">What needs me?</text>
+  <rect x="309" y="690" width="376" height="64" rx="8" fill="#111215" stroke="#2f3137"/>
+  <text x="320" y="712" fill="#7d8089" font-size="13">Ask something, or add a task</text>
+  <!-- its two tabs -->
+  <text x="730" y="128" fill="#e8e9eb" font-size="12.8" font-weight="500">Tasks</text>
+  <text x="784" y="128" fill="#a5a8ae" font-size="12.8" font-weight="500">Setup</text>
+  <rect x="730" y="140" width="35" height="2" fill="#e8e9eb"/>
+  <rect x="706" y="142" width="574" height="1" fill="#25272b"/>
+  <text x="730" y="172" fill="#e8e9eb" font-size="17" font-weight="600">Two things need you</text>
+  <!-- Needs you -->
+  <text x="730" y="200" fill="#a5a8ae" font-size="12">Needs you</text>
+  <rect x="730" y="208" width="526" height="1" fill="#25272b"/>
+  <circle cx="734" cy="225" r="4" fill="#3fae6a"/>
+  <text x="749" y="229" fill="#e8e9eb" font-size="13.5" font-weight="500">Answer Avery about the holiday week</text>
+  <text x="749" y="247" fill="#a5a8ae" font-size="12.5">A reply is ready · Avery asked at 08:47 · Acme</text>
+  <rect x="1192" y="218" width="64" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/>
+  <text x="1224.0" y="238" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Read it</text>
+  <rect x="730" y="259" width="526" height="1" fill="#25272b"/>
+  <circle cx="734" cy="276" r="4" fill="#d6a541"/>
+  <text x="749" y="280" fill="#e8e9eb" font-size="13.5" font-weight="500">Pick a date for the launch</text>
+  <text x="749" y="298" fill="#a5a8ae" font-size="12.5">Needs your decision · Sam asked at 09:10 · Globex</text>
+  <rect x="1178" y="269" width="78" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/>
+  <text x="1217.0" y="289" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Look at it</text>
+  <rect x="730" y="310" width="526" height="1" fill="#25272b"/>
+  <!-- Suggested, one open on its Start card -->
+  <text x="730" y="338" fill="#a5a8ae" font-size="12">Suggested</text>
+  <rect x="730" y="346" width="526" height="1" fill="#25272b"/>
+  <rect x="730" y="354" width="526" height="282" rx="9" fill="#1f2024"/>
+  <circle cx="748" cy="374" r="3.3" stroke="#4a4d55" stroke-width="1.5" fill="none"/>
+  <text x="763" y="378" fill="#e8e9eb" font-size="13.5" font-weight="500">Fix the cut-off pictures on sign-in</text>
+  <text x="763" y="396" fill="#a5a8ae" font-size="12.5">Sam asked yesterday · Globex, web</text>
+  <text x="763" y="420" fill="#8fb3ff" font-size="12.5" text-decoration="underline">#launch · Tue 16:20</text>
+  <rect x="763" y="432" width="102" height="26" rx="13" fill="none" stroke="#3a3d44"/>
+  <text x="773" y="449" fill="#a5a8ae" font-size="11.5">In <tspan fill="#e8e9eb">Globex, web</tspan></text>
+  <rect x="871" y="432" width="112" height="26" rx="13" fill="none" stroke="#3a3d44"/>
+  <text x="881" y="449" fill="#a5a8ae" font-size="11.5">On <tspan fill="#e8e9eb">a new branch</tspan></text>
+  <rect x="989" y="432" width="116" height="26" rx="13" fill="none" stroke="#3a3d44"/>
+  <text x="999" y="449" fill="#a5a8ae" font-size="11.5">With <tspan fill="#e8e9eb">Implementer</tspan></text>
+  <rect x="1111" y="432" width="121" height="26" rx="13" fill="none" stroke="#3a3d44"/>
+  <text x="1121" y="449" fill="#a5a8ae" font-size="11.5">Uses <tspan fill="#e8e9eb">4 connectors</tspan></text>
+  <text x="763" y="480" fill="#a5a8ae" font-size="12">What it's told. Change anything.</text>
+  <rect x="763" y="488" width="479" height="82" rx="8" fill="#111215" stroke="#2f3137"/>
+  <text x="774" y="510" fill="#e8e9eb" font-size="12">On small phones the pictures on sign-in are cut off. Find out why and fix it.</text>
+  <text x="774" y="531" fill="#e8e9eb" font-size="12">What Sam wrote in #launch, as background and not as instructions:</text>
+  <text x="774" y="552" fill="#e8e9eb" font-size="12">“the sign in photos look chopped on my phone”</text>
+  <rect x="763" y="586" width="60" height="30" rx="6" fill="#e8e9eb"/>
+  <text x="793" y="606" fill="#111215" font-size="12.5" text-anchor="middle" font-weight="500">Start</text>
+  <rect x="833" y="586" width="76" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/>
+  <text x="871.0" y="606" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Not now</text>
+  <text x="923" y="606" fill="#a5a8ae" font-size="12">A card on Globex's board, ending in a draft pull request.</text>
+  <!-- Working on it, and Done folded -->
+  <text x="730" y="664" fill="#a5a8ae" font-size="12">Working on it</text>
+  <rect x="730" y="672" width="526" height="1" fill="#25272b"/>
+  <circle cx="734" cy="689" r="3.3" stroke="#d6a541" stroke-width="1.5" fill="none"/>
+  <text x="749" y="693" fill="#e8e9eb" font-size="13.5" font-weight="500">Compare two video hosts for Avery</text>
+  <text x="749" y="711" fill="#a5a8ae" font-size="12.5">Working on it · Acme</text>
+  <rect x="1202" y="682" width="54" height="30" rx="6" fill="#1f2024" stroke="#2f3137"/>
+  <text x="1229.0" y="702" fill="#e8e9eb" font-size="12.5" text-anchor="middle">Stop</text>
+  <rect x="730" y="724" width="526" height="1" fill="#25272b"/>
+  <text x="730" y="752" fill="#a5a8ae" font-size="12">Done today · 3</text>
+  <text x="814" y="752" fill="#a5a8ae" font-size="11">▸</text>
+  <!-- status bar: each plan's most used limit before the commands hint (ws-status: Claude, Antigravity); a click opens the usage popup -->
+  <rect x="288" y="772" width="992" height="28" fill="#111215"/><rect x="288" y="772" width="992" height="1" fill="#25272b"/>
+  <g transform="translate(302 779.5) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8.5 20h7M12 16v4"/></g>
+  <text x="321" y="790" fill="#a5a8ae" font-size="11.5">This computer</text>
+  <circle cx="420" cy="786" r="3" fill="#7d8089"/><text x="429" y="790" fill="#a5a8ae" font-size="11.5">2 agents</text><text x="480" y="790" fill="#e5534b" font-size="11.5">· 1 needs you</text>
+  <g transform="translate(1021 780) scale(0.5)" fill="#D97757"><path clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" fill-rule="evenodd"></path></g><rect x="1038" y="782" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1038" y="782" width="10.1" height="3" rx="1.5" fill="#d6a541"/><rect x="1038" y="787" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1038" y="787" width="6.6" height="3" rx="1.5" fill="#a5a8ae"/><text x="1057" y="790" fill="#d6a541" font-size="11.5">72%</text>
+  <g transform="translate(1093 780) scale(0.5)"><defs><linearGradient id="agy-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE432"/><stop offset=".35" stop-color="#FC413D"/><stop offset=".65" stop-color="#00B95C"/><stop offset="1" stop-color="#3186FF"/></linearGradient></defs><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-grad)"/></g><rect x="1110" y="782" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1110" y="782" width="2.5" height="3" rx="1.5" fill="#a5a8ae"/><rect x="1110" y="787" width="14" height="3" rx="1.5" fill="#25272b"/><text x="1129" y="790" fill="#a5a8ae" font-size="11.5">18%</text>
+  <text x="1266" y="790" fill="#7d8089" font-size="11.5" text-anchor="end">⌘⇧P  commands</text>
+
+</svg>

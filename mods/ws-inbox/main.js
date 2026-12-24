@@ -563,8 +563,10 @@ export default class Inbox extends View {
     }
     if (sec === "mac") { ask("open", { target: { kind: "action", name: "ws-switcher.settings/phone" } }); return; }
     // An always-on agent's finding: its agent's screen, with its saved report (the check that found it may be long over).
-    if (sec === "agents" && PLAIN.test(String(it.workspace ?? "")) && PLAIN.test(String(it.agent ?? ""))) {
-      ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}` } });
+    // The assistant's task: that one, open, on the assistant's page (kept in its own workspace, whatever the task's is).
+    const home = it.home ?? it.workspace;
+    if (sec === "agents" && PLAIN.test(String(home ?? "")) && PLAIN.test(String(it.agent ?? ""))) {
+      ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${home}/${it.agent}${it.task && PLAIN.test(it.task) ? `/${it.task}` : ""}` } });
       return;
     }
     if (sec === "specs" && PLAIN.test(String(it.workspace ?? ""))) {
@@ -658,12 +660,12 @@ export default class Inbox extends View {
       .text_size(10.5).font_semibold().text_color(t.dim).child(s.title.toUpperCase()).child(String(n));
     const where = (it, sec) => {
       if (sec === "mac") return it.place;
-      const own = sec === "agents" ? `${it.agentName}${it.demo ? " · Sample demo" : ""}` : sec === "specs" ? (it.kind === "decision" ? "Specs · Decisions" : "Specs") : sec === "review" ? "Board · Review"
+      const own = sec === "agents" ? it.agentName : sec === "specs" ? (it.kind === "decision" ? "Specs · Decisions" : "Specs") : sec === "review" ? "Board · Review"
         : sec === "prs" ? `Board · ${it.card ?? ""}` : it.bell?.place ?? "";
       return [all ? it.wsName || (it.global ? "Every workspace" : "") : "", own].filter(Boolean).join(" · ");
     };
     const titleOf = (it, sec) => (sec === "agents" || sec === "mac" ? it.title : sec === "specs" ? it.title || it.id : sec === "review" ? `${it.id} ${it.title}` : sec === "prs" ? `PR #${it.number ?? "?"}${it.title ? ` ${it.title}` : ""}` : it.bell?.title ?? it.text);
-    const detailOf = (it, sec) => (sec === "mac" ? this.notes[it.key]?.text ?? it.reason : sec === "agents" ? [it.reason, it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" · ") : sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
+    const detailOf = (it, sec) => (sec === "mac" ? this.notes[it.key]?.text ?? it.reason : sec === "agents" ? [it.reason, it.by ? `From ${it.by}` : "", it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" · ") : sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
       : sec === "review" ? (it.toTryTotal ? `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked` : "No To try steps")
       : sec === "prs" ? it.reason : it.bell?.detail ?? "");
     // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
@@ -810,7 +812,7 @@ export default class Inbox extends View {
       const at = it.at ?? it.bell?.at ?? null;
       const b = it.bell ?? {};
       const opener = sec === "mac" ? smallBtn(`${id}-dismiss`, "Dismiss", false, (cx) => this.dismissPhone(it, cx))
-        : sec === "agents" && it.findingId ? smallBtn(`${id}-discuss`, "Discuss", false, (cx) => { if (!switcherHere()) { this.away = it.key; cx.notify(); return; } ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}/${it.findingId}` } }); })
+        : sec === "agents" && it.findingId && !it.task ? smallBtn(`${id}-discuss`, "Discuss", false, (cx) => { if (!switcherHere()) { this.away = it.key; cx.notify(); return; } ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}/${it.findingId}` } }); })
         : b.allow ? smallBtn(`${id}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
         : b.reply ? smallBtn(`${id}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
         : b.investigate ? smallBtn(`${id}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx)).tooltip("Start a reviewer that says why it failed, changing nothing")
