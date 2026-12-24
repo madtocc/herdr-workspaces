@@ -43,6 +43,10 @@ Once you've got the person's app or server running for them in a workspace (not 
 
 When asked what is waiting for them ("what needs me?"), run `herdr-ws-inbox --all` (without `--all`: this workspace; `--json` for fields) and answer from it. It is read-only; accepting, declining and allowing stay theirs in Herdr.
 
+## Reviewing someone else's pull request
+
+Asked for a review of a pull request the person didn't open (its author, `gh pr view <link> --json author`, isn't `gh api user --jq .login`), and not only of its decisions or criteria, also write the comment they could post, and end your answer with its path, unless the task says how to end. It's a file outside the repo (`/tmp/<repo>-pr-<n>-comment.md`, or the system's temp folder, by its full path, on Windows) with nothing in it but the comment: GitHub Markdown, addressed to the pull request's author in the person's name, what must be fixed before merging first, then the rest, each point with its file (from the repo's root) and line, like `src/pay.js:42`. Leave out what the author can't look up: board card ids, helpers, how you reviewed. With nothing to fix, the comment says that in a line. Never post it: that's the person's to do. When a helper did the review, check its file and pass the path on.
+
 ## Always
 
 - Don't open Herdr tabs, panes or helper agents unasked just because work could run in parallel.
