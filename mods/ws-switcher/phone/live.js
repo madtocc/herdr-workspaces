@@ -309,7 +309,7 @@ class Live {
     this.T = await this.opening;
     return this.T;
   }
-  typed(n) { this.out(TYPED, u32(n)); }
+  typed(n) { this.out(TYPED, u32(n)); this.all.tell(this.phone, "typed", this); }
   refuse(n, why) { this.refused = n; this.out(REFUSED, Buffer.concat([u32(n), Buffer.from([why])])); }
   // `ps` saw an agent in what the engine calls a plain terminal.
   began(agent) { this.changed = true; this.say({ event: "program", app: agent }); }
@@ -381,6 +381,7 @@ class Live {
     if (word && word !== "not-there" && !this.early && !this.alone) this.go(true); // its last screen
     if (this.over) return this.left; // it was switched off just now
     this.over = true;
+    if (this.listed) this.all.tell(this.phone, "left", this);
     clearTimeout(this.timer);
     clearTimeout(this.last);
     this.asked?.stop();
@@ -412,10 +413,10 @@ export function colorsOf(text) {
 export class Lives {
   // gate; socket(): the engine's; refuses(phone id): the word for a phone that may not come in any more, or null; typing():
   // { ok, why }; colorsFile; fits: fit.js; trial: trial.js.
-  // reports(session), questions(session): engine.js. did({ phone, kind, session, is }): something a phone did, never with a text.
+  // reports(session), questions(session): engine.js. did({ phone, name, kind, session, made, is }): something a phone did, never with a text.
   constructor({ gate, socket, refuses, typing, colorsFile, fits, trial = null, reports = () => "", questions = () => 0, did = () => {}, now = Date.now, log = () => {} }) {
     Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now) });
-    gate.add("open", "session", (phone, a, line) => this.open(phone, a, line), (line, ok, word) => { const v = this.by.get(line); if (ok) v?.begin(); else if (v?.early && word !== "busy") v.leave(null); })
+    gate.add("open", "session", (phone, a, line) => this.open(phone, a, line), (line, ok, word) => { const v = this.by.get(line); if (ok) { v?.begin(); if (v && !v.listed) { v.listed = true; this.tell(v.phone, "open", v); } } else if (v?.early && word !== "busy") v.leave(null); })
       .add("outcome", "none", (phone, a) => { if (!Numbers.good(a.n)) throw no("failed", "not a number of ours"); return this.numbers.ask(phone.id, a.n); });
     gate.add("fit", "session", (phone, a, line) => this.fit(phone, a, line));
     this.act("paste", (v, a) => paste(v, { mark: a.mark, text: a.text, lines: a.lines === true }), { open: true, check: (a) => {
@@ -470,12 +471,12 @@ export class Lives {
       if (this.numbers.awaited(phone.id, a.n)) done();
       let first = false;
       const said = await this.numbers.take(phone.id, a.n, () => { first = true; return this.with(phone, a, line, open, (v) => fn(v, a, { why: (mark, is, front) => whyNot(v, mark, is, front, agent), done })); });
-      if (first) this.tell(phone, name, a.session, said.is);
+      if (first) this.tell(phone, name, a, said.is);
       if (said.is !== "in" && !this.loose.has(a)) this.shown(line, a)?.deafen();
       return said;
     }, (line, ok, _word, a) => { const v = this.shown(line, a); if (!v || v.over || v.early) return; if (!ok && !this.loose.has(a)) v.deafen(); v.mark(); }, true);
   }
-  tell(phone, kind, session, is) { try { this.did({ phone: phone.id, kind, session, is }); } catch (e) { this.log("what a phone did:", e?.name ?? "?"); } }
+  tell(phone, kind, { session, made }, is = "in") { try { this.did({ phone: phone.id, name: phone.name, kind, session, made, is }); } catch (e) { this.log("what a phone did:", e?.name ?? "?"); } }
   // A key went in while something was asked: what was seen before it is old for everyone who has the session open.
   // turns: of the wheel, which are counted apart, because an answer that names its row needn't wait for them.
   went(key, text, turns = false) { (turns ? this.turned : this.pressed).add(key, text); for (const v of this.every) if (v.key === key) v.asked?.stir(); }
@@ -505,7 +506,7 @@ export class Lives {
     if (typeof a.on !== "boolean") throw no("failed", "on or off");
     const r = await this.with(phone, a, line, false, (v) => v.wire.call("terminal.label", { terminal: v.session, labels: { "herdr.pinned": a.on ? "1" : "" } }, () => true));
     if (r !== true) throw no("failed", "it can't be pinned now");
-    this.tell(phone, a.on ? "pin" : "unpin", a.session, "in");
+    this.tell(phone, a.on ? "pin" : "unpin", a);
     return true;
   }
   // The session a call names, if it's the one that's open on its line.

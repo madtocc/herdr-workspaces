@@ -1337,6 +1337,29 @@ export function foldTold(lines, done = []) {
   }
   return [...byKey.values()];
 }
+// The request for changes that's with an agent: the last of these told of a spec or decision (whats, the request first),
+// when that's a request and its agent heard it or still will. Null too when nobody hears it, or it only went on a card
+// because the agent had ended: then it waits for the person as if it hadn't been asked.
+const askedLast = (told, id, whats) => {
+  const at = (t) => Date.parse(t.at ?? "") || 0, want = String(id).toLowerCase();
+  const last = told.filter((t) => whats.includes(t.what) && String(t.spec ?? t.id ?? "").toLowerCase() === want).reduce((a, b) => (a && at(a) > at(b) ? a : b), null);
+  return last?.what === whats[0] && (last.told_at || !(last.noted_at || last.nobody)) ? last : null;
+};
+// Of a proposed spec: since it was last proposed.
+export const specChangesAsked = (told, s) => {
+  const last = s.status === "proposed" ? askedLast(told, s.id, ["spec-changes"]) : null;
+  return Boolean(last) && (Date.parse(last.at ?? "") || 0) >= (Date.parse(s.proposed_at ?? "") || 0);
+};
+// Whether changes were asked of a proposed decision that didn't come yet, so it's with its agent and not with the person.
+// That's the last thing told of it, since it was proposed or proposed again, and its file still has the text it had then
+// (sum, of the listed file; a request without one is from before it was kept, and goes by the file's own time). By the
+// text, because a pull, another checkout or a touch gives a file a new time without changing it. seen: Herdr's own record.
+export function changesAsked(told, d, { seen = null, sum = () => null, mtime = () => null } = {}) {
+  if (d.status !== "proposed" || (d.merged && seen?.status && seen.status !== "proposed")) return false;
+  const at = (t) => Date.parse(t ?? "") || 0, last = askedLast(told, d.id, ["changes", "accept", "decline", "reopen"]);
+  if (!last || at(last.at) < Math.max(at(d.proposed_at), at(seen?.reopened_ts))) return false;
+  return last.sum ? last.sum === sum() : at(last.at) >= (mtime() ?? 0);
+}
 export const toldPending = (t) => !t.told_at && !t.noted_at && !t.nobody;
 
 // The message the waiting agent gets (specstell.js sends it). d: { id, title }.
@@ -1366,11 +1389,13 @@ export function originOf(d, seenEntry) {
 }
 
 // The .seen.json entry after this look (null: no change). Keeps origin "outside" until Keep it.
-export function nextSeen(d, entry, at) {
+// at: to the second; exact: to the millisecond, for what a time of the same second is held against.
+export function nextSeen(d, entry, at, exact = at) {
   const origin = originOf(d, entry);
   const want = { ...(entry ?? {}), status: d.status };
   if (d.status === "accepted" && origin === "outside") want.origin = "outside";
   if (!entry) want.first_at = at;
+  if (d.status === "proposed" && entry?.status && entry.status !== "proposed") want.reopened_ts = exact; // set back by hand
   if (entry && entry.status === want.status && (entry.origin ?? null) === (want.origin ?? null)) return null;
   return want;
 }

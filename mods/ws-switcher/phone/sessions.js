@@ -50,6 +50,12 @@ export class Sessions {
     return ws === null ? "none" : now.on.some((d) => d.id === ws) ? "on" : "off";
   }
 
+  // A session's workspace and name, as the last list had it, or null.
+  named(id) {
+    for (const [ws, list] of this.by) { const r = list.find((x) => x.id === id); if (r) return { ws, name: r.name }; }
+    return null;
+  }
+
   // The windows of Herdr that are open.
   windows(now = Date.now()) {
     try { return liveOf(fs.readdirSync(liveDir(this.home)).filter((n) => n.endsWith(".json") && n[0] !== ".").map((n) => { try { return parseRecord(fs.readFileSync(`${liveDir(this.home)}/${n}`, "utf8")); } catch { return null; } }), now); } catch { return []; }

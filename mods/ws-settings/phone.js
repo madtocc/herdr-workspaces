@@ -12,14 +12,17 @@
 
 import { div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
-import { theme, shared, home, appHome, notify, readTextFile, window as win } from "herdr";
+import { theme, shared, home, appHome, notify, readTextFile, settings, window as win } from "herdr";
 import { exec } from "./posix.js";
-import { phoneView, workspacesView, offOf, WORKSPACES, WORKSPACES_ABOUT, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
+import { phoneView, workspacesView, offOf, WORKSPACES, WORKSPACES_ABOUT, didView, DID, DID_ABOUT, DID_STEP, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
 import { group, page, row, cell, box, textLink } from "./look.js";
 import { withAlpha } from "./alphafacts.js";
 import { workspaceMark } from "./browserfacts.js";
 
-const RENAME = "wsx-ph-rename", ASK = "wsx-ph-ask", MENU = "wsx-ph-menu", INNER = "wsx-ph-ws"; // INNER: the page behind "Workspaces on the phone"
+const RENAME = "wsx-ph-rename", ASK = "wsx-ph-ask", MENU = "wsx-ph-menu", INNER = "wsx-ph-ws", DIDS = "wsx-ph-did"; // INNER, DIDS: the pages behind "Workspaces on the phone" and "What phones did"
+// A window narrower than this has no room for a line of What phones did beside its workspace and phone: the dialog is 880 wide
+// at most, and its menu, edges and those two take the rest.
+const NARROW = 820;
 const PX = 4, EDGE = 4;   // of the code: 4 px a module, 4 modules of white around it
 const dir = () => `${home()}/.herdr/phone`;
 
@@ -47,7 +50,7 @@ export function phoneInit(view, cx) {
     just: null,      // the phone that was just added, until it has its name
     named: null,     // the phone whose name is in the field: one field for the new phone and for Rename
     who: null,       // the phone whose menu, rename field or question is open (with picking)
-    gone: null, taken: [], kept: [], awakeAsk: null, wsAsk: {}, hid: false, closedAt: 0, drawnAt: 0,
+    gone: null, taken: [], kept: [], awakeAsk: null, wsAsk: {}, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
     name: InputState.new({ value: "", placeholder: "A name for it" }), nameFocused: false,
   };
   view.wsx.ph = ph;
@@ -70,7 +73,7 @@ export function phoneLeft(view) {
   const ph = view.wsx?.ph;
   if (!ph) return;
   const c = ph.code;
-  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], error: null, hid: false });
+  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], error: null, hid: false, most: DID_STEP });
   if (c && (c.phase === "ask" || c.phase === "show")) call(["code", "--stop", c.tag], 10000);
 }
 
@@ -80,19 +83,20 @@ function look(view, cx, now = false) {
   if (ph.reading || (!now && !ph.code && Date.now() - (ph.readAt ?? 0) < 900)) return;
   ph.reading = true;
   cx.spawn(async (cx) => {
-    const [sw, list, state, opts, why, desk, kept, switched] = await Promise.all(["switch", "phones.json", "state.json", "options.json", "run/why", "../notify/switch", "keys-kept.json", "switched.json"].map(one));
+    const [sw, list, state, opts, why, desk, kept, switched, did] = await Promise.all(["switch", "phones.json", "state.json", "options.json", "run/why", "../notify/switch", "keys-kept.json", "switched.json", "did.json"].map(one));
     ph.reading = false;
     ph.readAt = Date.now();
     const json = (t) => { try { return JSON.parse(t); } catch { return undefined; } };
     const st = state.t ? json(state.t) ?? ph.read?.state ?? null : null;
     const book = list.t === null ? [] : json(list.t)?.phones;
     const opt = opts.t ? json(opts.t) ?? {} : {};
-    const was = ph.read;
+    const was = ph.read, more = did.t !== ph.didText || Boolean(did.bad) !== ph.didBad; // up to 100 lines, so parsed only when it changed
+    if (more) { const l = did.t === null ? [] : json(did.t)?.list; Object.assign(ph, { didText: did.t, didBad: Boolean(did.bad), did: Array.isArray(l) && !did.bad ? l : null }); }
     ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, off: st?.trouble?.switches && Date.now() - st.at < FRESH ? null : offIn(opts, switched), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [] };
     if (view.section === "phone") follow(view, cx);
     const alive = Boolean(st && Date.now() - st.at < FRESH), code = codeStep(ph.code, st);
     const text = JSON.stringify([ph.read.on, ph.read.used, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
-    if (!was || text !== ph.text || Date.now() - ph.drawnAt > 30000) { ph.text = text; ph.drawnAt = Date.now(); cx.notify(); }
+    if (!was || more || text !== ph.text || Date.now() - ph.drawnAt > 30000) { ph.text = text; ph.drawnAt = Date.now(); cx.notify(); }
   });
 }
 
@@ -229,9 +233,9 @@ function flipWorkspace(view, id, on, cx) {
     cx.notify();
   });
 }
-function openInner(view, cx) {
-  Object.assign(view.wsx.ph, { who: null, hid: false });
-  view.picking = INNER;
+function openInner(view, which, cx) {
+  Object.assign(view.wsx.ph, { who: null, hid: false, most: DID_STEP });
+  view.picking = which;
   view.handle?.focus();
   cx.notify();
 }
@@ -361,8 +365,36 @@ function drawRow(t, view, kit, r, saveKind) {
   }
 }
 
-// The row that opens the inner page.
-const opens = (t, v, onClick) => row(t, "wsx-ph-workspaces", WORKSPACES, v.line, v.bad, svg("mods/workspace-chrome/chevron-right.svg").size(14).text_color(t.dim), "amber").cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick);
+// A row that opens an inner page.
+const opens = (t, id, name, v, onClick) => row(t, id, name, v.line, v.bad, svg("mods/workspace-chrome/chevron-right.svg").size(14).text_color(t.dim), "amber").cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick);
+
+// What an inner page starts with: the way back.
+const wayBack = (t, view) => h_flex().id("wsx-ph-back").gap(4).items_center().self_start().text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => closePicking(view, cx))
+  .child(svg("mods/workspace-chrome/chevron-left.svg").size(13).flex_none().text_color(t.muted)).child("Phone");
+
+function didPage(t, view, v) {
+  const ph = view.wsx.ph, defs = shared("workspaces.defs") ?? [];
+  const head = (d, i) => div().id(`wsx-ph-did-head-${i}`).w_full().px(16).pt(9).pb(6).text_size(11.5).text_color(t.muted).child(d.title);
+  // In a narrow window the workspace and the phone go under what it did, and a long line goes on in the next one.
+  const narrow = globalThis.window.viewport_size().width / settings().zoom < NARROW;
+  const line = (r) => {
+    const known = r.ws && defs.some((d) => d?.id === r.ws), m = known ? workspaceMark(r.ws, defs) : null;
+    return h_flex().id(`wsx-ph-did-${r.id}`).w_full().min_h(32).px(16).py(5).gap(12).items_start().text_size(12.5).line_height("20px")
+      .child(div().w(36).flex_none().text_color(t.muted).child(r.time))
+      .child(h_flex().flex_1().min_w(0).flex_wrap().gap_x(12).items_center()
+        .child(div().flex_grow(1).flex_basis(260).min_w(0).when(!narrow, (el) => el.truncate().tooltip(r.what)).text_color(t.foreground).child(r.what))
+        .child(h_flex().flex_none().gap(12).items_center().text_color(t.muted)
+          .child(h_flex().w(104).flex_none().gap(6).items_center()
+            .when(Boolean(m), (el) => el.child(h_flex().size(14).flex_none().rounded(4).bg(m.color ?? t.muted).items_center().justify_center().text_size(8.5).font_bold().text_color("#ffffff").child([...r.place][0]?.toUpperCase() ?? "?")))
+            .child(div().flex_1().min_w(0).truncate().child(r.place)))
+          .child(div().w(100).flex_none().truncate().child(r.phone))));
+  };
+  const more = v.more > 0 && h_flex().id("wsx-ph-did-more").w_full().px(16).py(9).gap(4).items_center().text_size(12).text_color(t.muted).child(`${v.more} more ·`)
+    .child(textLink(t, "wsx-ph-did-show", `Show ${Math.min(DID_STEP, v.more)} more`, (_e, cx) => { ph.most += DID_STEP; cx.notify(); }));
+  const none = v.empty && cell("wsx-ph-did-none").child(small(t, v.empty));
+  return v_flex().w_full().gap(16).child(wayBack(t, view))
+    .child(group(t, DID, [none, ...v.days.flatMap((d, i) => [head(d, i), ...d.rows.map(line)]), more], null, { above: div().px(2).pb(10).child(small(t, DID_ABOUT)) }));
+}
 
 function innerPage(t, view, kit, v) {
   const ph = view.wsx.ph, defs = shared("workspaces.defs") ?? [];
@@ -377,8 +409,7 @@ function innerPage(t, view, kit, v) {
   };
   const about = (text, color) => div().text_size(12).line_height("17px").text_color(color).child(text);
   return v_flex().w_full().gap(16)
-    .child(h_flex().id("wsx-ph-back").gap(4).items_center().self_start().text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => closePicking(view, cx))
-      .child(svg("mods/workspace-chrome/chevron-left.svg").size(13).flex_none().text_color(t.muted)).child("Phone"))
+    .child(wayBack(t, view))
     .child(group(t, WORKSPACES, v.sections.flatMap((s, i) => [s.title && head(s, i), ...s.rows.map(one)]), null,
       { count: v.count, above: v_flex().px(2).pb(10).gap(4).child(about(WORKSPACES_ABOUT, t.muted)).when(Boolean(v.bad), (el) => el.child(about(v.bad, t.working))) }));
 }
@@ -393,9 +424,11 @@ export function phonePage(t, view, kit) {
     now, home: home(), on: ph.read.on, used: ph.read.used, alive: Boolean(ph.read.state && now - ph.read.state.at < FRESH), noNode: ph.read.noNode, busy: ph.busy, error: ph.error,
     kr, krAsk: asked?.key === "on" && asked.want ? "turning" : kit.away(x) ? "away" : null, notices: ph.read.notices, state: ph.read.state, phones: ph.read.phones, awake: ph.awakeAsk ?? ph.read.awake,
     workspaces: shared("workspaces.defs") ? workspacesView({ defs: shared("workspaces.defs"), order: shared("workspaces.order"), off: ph.read.off, asked: ph.wsAsk, open: ph.hid }) : null,
+    did: didView(ph.did, { now, most: ph.most, bad: ph.did === null }),
     ui: { code: ph.code, just: ph.named === ph.just ? ph.just : null, gone: ph.gone, taken: ph.taken, kept: ph.kept, menu: pick(MENU), ren: pick(RENAME), rem: pick(ASK) },
   });
   if (view.picking === INNER && v.workspaces) return innerPage(t, view, kit, v.workspaces);
+  if (view.picking === DIDS && v.did) return didPage(t, view, v.did);
   const act = (b, id) => (b ? button(t, id, b, (_e, cx) => press(view, kit, b.act, cx)) : null);
   const captionOf = (c, id) => ({ text: c.text, link: { id, label: c.link.label, onClick: (_e, cx) => press(view, kit, c.link.act, cx) } });
   return page(
@@ -407,6 +440,7 @@ export function phonePage(t, view, kit) {
     v.phones && group(t, "Phones", v.phones.rows.map((r) => drawRow(t, view, kit, r, v.saveKind)),
       v.phones.captions.map((c) => (c.link ? captionOf(c, "wsx-ph-admin") : c.text)),
       { count: v.phones.count, right: act(v.phones.add, "wsx-ph-add-one") }),
-    v.awake && group(t, null, [row(t, "wsx-ph-awake", v.awake.title, v.awake.about, v.awake.line, kit.toggle(t, "wsx-ph-awake-switch", v.awake.on, (_e, cx) => flipAwake(view, cx), ph.awakeAsk !== null), v.awake.amber ? "amber" : false),
-      v.workspaces && opens(t, v.workspaces, (_e, cx) => openInner(view, cx))]));
+    (v.awake || v.did) && group(t, null, [v.awake && row(t, "wsx-ph-awake", v.awake.title, v.awake.about, v.awake.line, kit.toggle(t, "wsx-ph-awake-switch", v.awake.on, (_e, cx) => flipAwake(view, cx), ph.awakeAsk !== null), v.awake.amber ? "amber" : false),
+      v.workspaces && opens(t, "wsx-ph-workspaces", WORKSPACES, v.workspaces, (_e, cx) => openInner(view, INNER, cx)),
+      v.did && opens(t, "wsx-ph-did", DID, v.did, (_e, cx) => openInner(view, DIDS, cx))]));
 }

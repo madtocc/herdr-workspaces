@@ -81,9 +81,9 @@ export class Reads {
     return false;
   }
 
-  // A file of a workspace changed. herdr-ws-spec writes two of its own there when it reads: those say nothing new.
+  // A file of a workspace changed. herdr-ws-spec writes some of its own there, also when it only reads: those say nothing new.
   touch(f) {
-    if (!f || /(^|\/)\.(seen|specs)\.json(\.\d+\.tmp)?$/.test(f)) return;
+    if (!f || /(^|\/)(\.(seen|specs)\.json(\.\d+\.tmp)?|\.answers\.lock[^/]*|signed\.jsonl)$/.test(f)) return;
     const ws = f.split("/")[0];
     clearTimeout(this.touched.get(ws));
     this.touched.set(ws, setTimeout(() => {

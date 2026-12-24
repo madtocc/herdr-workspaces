@@ -65,6 +65,8 @@ const folders = () => folderIds(`${at.home}/.herdr/workspaces`); // what a repai
 const state = () => { try { return JSON.parse(fs.readFileSync(book.file("state.json"), "utf8")); } catch { return null; } };
 
 async function begin() {
+  // A commit's hooks may need what's on the person's PATH, and launchd's is bare: kept for a phone's answer (decide.js).
+  if (process.env.PATH) write(book.file("path"), `${process.env.PATH.split(":").filter((d) => d.startsWith("/") && !/[\r\n]/.test(d)).join(":")}\n`);
   // A new copy only when nothing runs: a running worker takes an update by itself, when nobody is connected, from here.
   if (installedHash(at.dir)) setSource(mod, at.dir);
   if (await tell({ op: "look" }, 8000)) { if (job && !(await job.loaded())) await job.start(); return; }

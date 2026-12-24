@@ -1,0 +1,114 @@
+// What phones did on this Mac, for the page Phone in Settings: the last 100 things, newest first, in ~/.herdr/phone/did.json.
+//
+//   { v: 1, list: [{ at, until, last, what, phone, name, ws, place, on, of, count, n, s }] }
+//
+// what: connected, opened, typed, message, interrupted, question, accept, decline, changes, answers. name, place (the
+// workspace's name) and on (the session's name, or the title) are as they were then. n: a signed answer's number. s: which
+// session, and last: when it was last open or typed in there, for telling whether the same goes on. Never in it: what was
+// typed, written, picked or read, or a press that was refused. No call hands it to a phone.
+//
+// Within 5 minutes the same goes on: typing in the same session, and a phone that dropped its line and came back.
+
+import fs from "node:fs";
+import * as F from "../specfacts.js";
+import { read, write } from "./book.js";
+import { short } from "./homes.js";
+
+export const MOST = 100;
+const SAME = 5 * 60000;
+const LATER = 5000;      // ms until something other than an answer is written down
+const DAY = 24 * 3600000;
+const MINUTE = 60000;
+const KINDS = { open: "opened", typed: "typed", paste: "typed", message: "message", interrupt: "interrupted", answer: "question" };
+const ANSWERS = ["accept", "decline", "changes", "answers"];
+
+export class Did {
+  // file: did.json. homes: homes.js, for the workspaces' names and their signed answers. sessionOf(id): { ws, name } or null.
+  constructor({ file, homes, sessionOf = () => null, now = Date.now, log = () => {}, later = LATER }) { Object.assign(this, { file, homes, sessionOf, now, log, later, list: [], timer: null }); }
+
+  start() {
+    try {
+      const b = read(this.file);
+      if (b !== null) {
+        const o = JSON.parse(b.toString("utf8"));
+        if (o?.v !== 1 || !Array.isArray(o.list) || !o.list.every((e) => e && Number.isFinite(e.at) && typeof e.what === "string")) throw new Error("not a list");
+        this.list = o.list.slice(0, MOST);
+      }
+    } catch (e) {
+      this.log("what phones did can't be read, so a new list begins:", e?.code ?? e?.name);
+      try { fs.renameSync(this.file, `${this.file}.broken`); } catch {}
+    }
+    try { if (this.signed()) this.write(); } catch (e) { this.log("the signed answers:", e?.code ?? e?.name); }
+  }
+  // Answers of the last day that counted while nothing here heard of it: the program ended in between, say.
+  signed() {
+    const known = new Set(this.list.map((e) => e.n)), from = this.now() - DAY;
+    let any = false;
+    for (const d of this.homes.all()) {
+      let lines;
+      try { lines = F.parseJsonl(fs.readFileSync(`${this.homes.root}/${d.id}/decisions/signed.jsonl`, "utf8")); } catch { continue; }
+      const by = new Map();
+      for (const l of lines) by.set(l.n, { ...by.get(l.n), ...l });
+      for (const r of by.values()) if (r.state === "in" && r.at >= from && !known.has(r.n) && ANSWERS.includes(r.do)) { this.put(this.answer({ ...r, ws: d.id, what: r.do, on: r.title ?? r.item })); any = true; }
+    }
+    return any;
+  }
+
+  place(ws) { return short(this.homes.all().find((d) => d.id === ws)?.name ?? ws, 80); }
+  answer({ at, what, phone, name, ws, of, on, count, n }) { return { at, what, phone, name, ws, place: this.place(ws), on: short(on, 200), of, ...(count ? { count } : {}), n }; }
+
+  // --- what happens ---
+
+  // phone: its record. back: it had another line open, or lost one just now (was: when).
+  connected(phone, was, back) {
+    const now = this.now();
+    if ((back || near(now, was)) && this.list.some((e) => e.what === "connected" && e.phone === phone.id)) return;
+    this.put({ at: now, what: "connected", phone: phone.id, name: phone.name });
+    this.soon();
+  }
+  // Something done to a session (live.js): kind as its call is named. "left": it isn't open there any more.
+  session({ phone, name, kind, session, made, is = "in" }) {
+    const what = KINDS[kind] ?? null, now = this.now(), s = `${session} ${made}`;
+    if (is !== "in" && is !== "unsure") return;
+    const mine = (w) => this.list.find((e) => e.what === w && e.phone === phone && e.s === s);
+    if (what === "opened" || kind === "left" || what === "typed") {
+      const o = mine("opened"), same = o && near(now, o.last ?? o.at);
+      if (o && (same || kind === "left")) { o.last = now; if (what !== "typed") { this.soon(); return; } }
+      if (kind === "left") return;
+    }
+    if (what === "typed") {
+      const t = mine("typed");
+      if (t && near(now, t.until ?? t.at)) { t.until = now; this.soon(); return; }
+    }
+    if (!what) return;
+    const at = this.sessionOf(session);
+    this.put({ at: now, what, phone, name, ws: at?.ws ?? null, place: at?.ws ? this.place(at.ws) : null, on: at?.name ?? "Terminal", s });
+    this.soon();
+  }
+  // A signed answer that counted: once, however often the phone asks what became of it. On the disk at once.
+  counted({ phone, ...a }) {
+    if (this.list.some((e) => e.n === a.n)) return;
+    this.put(this.answer({ ...a, phone: phone.id, name: phone.name }));
+    this.write();
+  }
+
+  put(e) {
+    // One that comes late goes where it belongs, last when all others are newer (and off the list when it's full). What
+    // happens now is first, also after the clock was put back.
+    const i = this.list.findIndex((x) => x.at <= e.at), late = e.n && this.now() - e.at > MINUTE;
+    this.list.splice(i > 0 && e.n ? i : i < 0 && late ? this.list.length : 0, 0, e);
+    this.list.length = Math.min(this.list.length, MOST);
+  }
+
+  // --- its file ---
+
+  soon() { this.timer ??= setTimeout(() => this.write(), this.later); }
+  write() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    try { write(this.file, `${JSON.stringify({ v: 1, list: this.list })}\n`); } catch (e) { this.log("what phones did:", e?.code ?? e?.name); }
+  }
+  stop() { if (this.timer) this.write(); }
+}
+// Within 5 minutes, and not from before the clock was put back.
+const near = (now, then) => Number.isFinite(then) && Math.abs(now - then) < SAME;

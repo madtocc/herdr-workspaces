@@ -28,12 +28,16 @@ export class Needs {
     return value;
   }
 
+  // Whether the background runner lives.
+  alive() {
+    const dir = `${this.home}/.herdr/runner`;
+    return this.file(`${dir}/switch`, (t) => t.trim()) === "on" && Math.abs(Date.now() - this.file(`${dir}/alive`, JSON.parse)?.at) < ALIVE;
+  }
   // The automations' runs and the cards' pull requests, from whoever wrote them last (as herdr-ws-inbox): the background
   // runner while it lives, else the window, else what the runner remembers.
   runner() {
     const dir = `${this.home}/.herdr/runner`, json = (f, none) => this.file(f, JSON.parse, none), arr = (v) => (Array.isArray(v) ? v : []), obj = (v) => (v && typeof v === "object" ? v : {});
-    const alive = json(`${dir}/alive`)?.at, on = this.file(`${dir}/switch`, (t) => t.trim()) === "on";
-    if (on && Math.abs(Date.now() - alive) < ALIVE) { const s = json(`${dir}/state.json`); if (s) return { runs: arr(s.runs), automations: obj(s.automations), prs: obj(s.prs) }; }
+    if (this.alive()) { const s = json(`${dir}/state.json`); if (s) return { runs: arr(s.runs), automations: obj(s.automations), prs: obj(s.prs) }; }
     const w = json(`${this.appHome}/shared.json`);
     if (Array.isArray(w?.["workspaces.automation.runs"])) return { runs: w["workspaces.automation.runs"], automations: obj(w["workspaces.automations"]), prs: obj(w["workspaces.prs"]) };
     return { runs: arr(json(`${dir}/automations.json`)?.runs), automations: {}, prs: obj(json(`${dir}/prs.json`)?.items) };
@@ -68,7 +72,7 @@ export class Needs {
       let hand = 0;
       for (const { r, hand: byHand } of p.specs) {
         if (r.group === "unreadable") continue;
-        if (r.status === "proposed") { if (!r.asked) row("spec", r); } else if (r.status === "shaping" && r.open) row("questions", r, { n: r.open }); else if (r.status === "accepted" && byHand) hand++;
+        if (r.status === "proposed") { if (!r.asked) row("spec", r); } else if (r.status === "shaping" && r.unanswered) row("questions", r, { n: r.unanswered }); else if (r.status === "accepted" && byHand) hand++;
       }
       for (const { r } of p.decisions) if (r.group !== "unreadable" && r.status === "proposed" && !r.asked) row("decision", r);
       const n = hand + (features.board === false ? 0 : this.toTry(w, now));

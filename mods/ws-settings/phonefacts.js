@@ -9,6 +9,7 @@
 //   state      state.json (worker.js state()), or null
 //   phones     phones.json's list, or null when it can't be read
 //   busy       "on" | "off" | "start" while that runs; error: { what, text } of the last one that failed
+//   did        what didView() makes of did.json, or null while it isn't read
 //   workspaces what workspacesView() makes of the switches, or null while the switcher's list isn't there
 //   ui         { code, just, ren, rem, menu, gone, taken, kept }: what's open on the page
 
@@ -167,6 +168,52 @@ export function workspacesView({ defs, order, off, asked = {}, open = false }) {
 export const WORKSPACES = "Workspaces on the phone";
 export const WORKSPACES_ABOUT = "Of one that's off, a phone gets nothing: not its name, its sessions, its specs or its decisions. A terminal in another workspace can still open its files.";
 
+// --- What phones did ---
+
+export const DID = "What phones did";
+export const DID_ABOUT = "The last 100 things. What was typed or written is never in it.";
+const DID_NONE = "Nothing yet. What a phone opens, types in and answers shows here.";
+const DID_UNREAD = "This list can't be read right now.";
+export const DID_STEP = 20; // lines at first, and with each "Show 20 more"
+
+// What one line says, or null for a kind this version doesn't know.
+function didWords(e) {
+  const on = String(e.on ?? ""), named = `“${on}”`, thing = e.of === "decision" ? "decision" : "spec", n = Number(e.count) || 1;
+  switch (e.what) {
+    case "connected": return "Connected";
+    case "opened": return `Opened ${on}`;
+    case "typed": return `Typed in ${on}${e.until && clock(e.until) !== clock(e.at) ? ` until ${clock(e.until)}` : ""}`;
+    case "message": return `Sent a message to ${on}`;
+    case "interrupted": return `Interrupted ${on}`;
+    case "question": return `Answered a question in ${on}`;
+    case "accept": return `Accepted the ${thing} ${named}`;
+    case "decline": return `Declined the ${thing} ${named}`;
+    case "changes": return `Asked for changes to ${named}`;
+    case "answers": return `Answered ${n} question${n === 1 ? "" : "s"} of ${named}`;
+    default: return null;
+  }
+}
+// list: did.json's, newest first, or null when it can't be read. most: how many lines are drawn. The row's words and the
+// inner page: { line, days: [{ title, rows: [{ id, time, what, ws, place, phone }] }], more, empty }.
+// bad: did.json is there and can't be read.
+export function didView(list, { now, most = DID_STEP, bad = false }) {
+  if (bad) return { line: DID_UNREAD, days: [], more: 0, empty: DID_UNREAD };
+  const all = (Array.isArray(list) ? list : []).map((e) => (e && Number.isFinite(e.at) ? { e, what: didWords(e) } : null)).filter((x) => x?.what).slice(0, 100), days = [];
+  for (const [i, { e, what }] of all.slice(0, most).entries()) {
+    const n = daysAgo(e.at, now), title = n <= 0 ? "Today" : n === 1 ? "Yesterday" : dateWords(e.at, now);
+    if (days.at(-1)?.title !== title) days.push({ title, rows: [] });
+    days.at(-1).rows.push({ id: i, time: clock(e.at), what, ws: e.what === "connected" ? null : e.ws ?? null, place: e.what === "connected" ? "This Mac" : String(e.place ?? ""), phone: String(e.name ?? "") });
+  }
+  return { line: lastDid(all[0], now), days, more: Math.max(0, all.length - most), empty: all.length ? null : DID_NONE };
+}
+// "Last: Alex's iPhone, 9:43, accepted the spec “Invite people”", "Last: Alex's iPhone connected at 9:41".
+function lastDid(x, now) {
+  if (!x) return "Nothing yet";
+  const { e, what } = x, n = daysAgo(e.at, now), today = n <= 0, on = today || n === 1 ? whenWords(e.at, now) : `on ${dateWords(e.at, now)}`;
+  if (e.what === "connected") return `Last: ${e.name} connected ${today ? `at ${clock(e.at)}` : on}`;
+  return `Last: ${e.name}, ${today ? clock(e.at) : on}, ${what[0].toLowerCase()}${what.slice(1)}`;
+}
+
 export const REMOVE_WORDS = (name) => `Remove ${name}? It's cut off within seconds, and what it kept is wiped the next time it reaches this Mac. What it typed into a terminal stays. Other apps on that phone keep their own access.`;
 
 export function phoneView(s) {
@@ -184,7 +231,7 @@ export function phoneView(s) {
     boxes: boxes(s),
     main: { title: "Herdr on your phone", about: n ? "" : "See what waits, open your sessions and answer, from an iPhone or an Android phone.", line: failed ?? line, bad: Boolean(failed), on: s.busy === "on" || (s.on && s.busy !== "off"), off: Boolean(s.busy),
       caption: s.on && s.notices === false ? { text: "Desktop notifications are off, so none comes when a phone is added, or when Tailscale or Remote Login goes off.", link: { label: "Turn them on in Features", act: "open-features" } } : null },
-    needs: null, off: null, gone: null, phones: null, awake: null, workspaces: null,
+    needs: null, off: null, gone: null, phones: null, awake: null, workspaces: null, did: null,
   };
   if (!s.used && !s.on && !n) {
     if (!s.busy) view.needs = [
@@ -230,6 +277,7 @@ export function phoneView(s) {
   if (s.on && s.busy !== "on" && s.busy !== "off") view.awake = { title: "Keep this Mac awake", about: "While it's plugged in and its lid is open. The screen still goes off and locks.", on: s.awake === true,
     line: !s.awake ? "Off: when this Mac sleeps, it doesn't answer your phone." : live && st.plugged === false ? "On battery now, so it can fall asleep and stop answering." : "", amber: Boolean(s.awake) };
   if (view.awake && s.workspaces) view.workspaces = s.workspaces;
+  view.did = s.did ?? null; // it stays while phones are switched off: what they did is still worth reading then
 
   // One filled button: what the person is in the middle of comes first, then the topmost. A red Remove stands alone.
   const mine = rows.some((r) => r.button?.kind === "primary" || r.k === "name" || r.k === "rename");

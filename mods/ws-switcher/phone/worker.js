@@ -22,6 +22,8 @@ import { Reads } from "./reads.js";
 import { Lives } from "./live.js";
 import { Fits } from "./fit.js";
 import { Trial, isTrial } from "./trial.js";
+import { Decides } from "./decide.js";
+import { Did } from "./did.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
@@ -59,7 +61,9 @@ export class Worker {
     const socket = () => this.reads.engine.socket(), typing = () => this.trial.typing();
     this.trial = new Trial({ socket, file: this.book.file("engine.json"), left: () => [...this.reads.engine.terminals.values()].filter(isTrial).map((t) => t.id), log: this.d.log });
     const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
-    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), did: (x) => this.d.did?.(x), refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), did: (x) => { this.did.session(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
+    this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -75,9 +79,25 @@ export class Worker {
     this.outages = new Outages(this.d.now(), told);
     // A phone that was being added when the last worker ended never came in with its own key: it isn't one.
     try { if (this.book.phones().some((p) => !p.confirmed && !p.removed)) this.book.change((l) => l.filter((p) => p.confirmed || p.removed)); } catch {}
+    this.did.start();
+    this.decides.look();
+    this.nameMac();
     await this.listen("control", (s) => this.command(s));
     await this.see(); // first, so the page doesn't read for a moment that everything is off
     this.look();
+  }
+
+  // Which Mac this is, by the key its Remote Login shows: a phone names it in what it signs, and herdr-ws-spec looks here.
+  // From the same source as the code, and tried again at each see() until there is one.
+  nameMac() {
+    if (this.named) return;
+    this.named = true;
+    Promise.resolve(this.d.hostKey?.()).then((k) => {
+      const key = String(k ?? "").trim();
+      if (!key) { this.named = false; return; }
+      const file = this.book.file("hostkey"), was = (() => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } })();
+      if (was !== `${key}\n`) write(file, `${key}\n`);
+    }).catch((e) => { this.named = false; this.d.log("this Mac's key:", said(e)); });
   }
 
   // why: "off" is what a phone hears from now on; null: that nothing runs. Done once every size is given back.
@@ -86,6 +106,7 @@ export class Worker {
     const back = this.lives.stop();
     this.closeAll(why ?? "not-running", why);
     this.closeSocket("control");
+    this.did.stop();
     this.reads.stop();
     this.left.stop();
     this.d.awake?.set(false);
@@ -192,6 +213,8 @@ export class Worker {
 
   async see() {
     if (this.stopped) return;
+    this.nameMac();
+    this.decides.look();
     const r = await this.d.around();
     if (this.stopped) return;
     for (const k of ["tailscale", "remoteLogin", "plugged"]) if (r[k] !== null && r[k] !== undefined) this.things[k] = r[k];
@@ -294,7 +317,7 @@ export class Worker {
   }
 
   async hello(phone) {
-    const now = this.d.now();
+    const now = this.d.now(), was = Math.max(phone.last ?? 0, this.last.get(phone.id) ?? 0);
     if (!phone.confirmed) {
       const w = this.pending.get(phone.id);
       if (!w) throw Object.assign(new Error("too late"), { word: "removed" });
@@ -304,8 +327,9 @@ export class Worker {
       this.d.log(`${phone.id}: a phone was added`);
       this.d.notify("A phone was added", `“${phone.name}” can now use Herdr on this Mac. Not yours? Remove it in Settings, Phone.`, `phone-added-${phone.id}`);
     } else this.last.set(phone.id, now);
+    this.did.connected(phone, was, [...this.lines.get(phone.id) ?? []].filter((l) => l.hello && !l.over).length > 1);
     setImmediate(() => this.writeState());
-    return { v: 1, phone: phone.id, name: phone.name, can: this.gate.names(), herdr: await this.reads.engine.known() };
+    return { v: 1, now: this.d.now(), phone: phone.id, name: phone.name, can: this.gate.names(), herdr: await this.reads.engine.known() };
   }
   // When it last connected: kept in memory until the next look, one write for all.
   noteLast() {

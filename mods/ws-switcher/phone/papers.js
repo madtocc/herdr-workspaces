@@ -191,7 +191,7 @@ export class Papers {
     const k = {
       on: true, why: null, files, tried: Date.now(),
       specs: specs.filter((s) => text(s.id)).map((s) => ({ file: s.file, tree: s.worktree ?? null, by: s.proposed_by, at: ms(s.proposed_at), hand: whole(s.criteria?.handChecks), names: arr(s.decisions).map((d) => ({ id: String(d?.id ?? ""), own: d?.own === true })), r: specRecord(s, told) })),
-      decisions: decisions.filter((d) => text(d.id)).map((d) => ({ file: d.file, tree: d.worktree ?? null, by: d.proposed_by, at: ms(d.proposed_at), r: decisionRecord(d, told) })),
+      decisions: decisions.filter((d) => text(d.id)).map((d) => ({ file: d.file, tree: d.worktree ?? null, by: d.proposed_by, at: ms(d.proposed_at), r: decisionRecord(d) })),
     };
     return k;
   }
@@ -291,7 +291,7 @@ export class Papers {
     if (said.error) throw no("unreadable", "herdr-ws-spec can't read it");
     const reviews = (c) => ({ n: whole(c.n), reviews: arr(c.answers).map(review) }), names = (own) => arr(said.decisions).filter((d) => (d.own === true) === own).map((d) => this.named(String(d.id), now));
     return {
-      ...x.r, ...specFacts(said), text: t, criteria: arr(said.criteria).map(reviews), failures: arr(said.failures).map(reviews),
+      ...x.r, ...specFacts(said), ...byPhone(said), text: t, criteria: arr(said.criteria).map(reviews), failures: arr(said.failures).map(reviews),
       slices: arr(said.slices).map((s) => ({ id: short(s.id, 20), what: String(s.what ?? ""), after: arr(s.after).map((a) => short(a, 20)), criteria: arr(s.criteria).map(whole), state: stage(s, cols), agent: this.builder(s.row, now) })),
       questions: arr(said.open).map((q) => ({
         n: whole(q.n), text: String(q.text ?? ""), why: text(q.why), options: arr(q.options).map((o) => ({ letter: short(o.letter, 2), text: String(o.text ?? "") })), recommended: text(q.recommendedLetter),
@@ -304,7 +304,7 @@ export class Papers {
     const { x, now } = await this.find(ws, id, "decisions", by), { said, text: t } = await this.both(ws, x, by, "show", x.r.id, "--no-scan");
     if (said.error) throw no("unreadable", "herdr-ws-spec can't read it");
     const from = this.of(ws, now).specs.find((s) => s.names.some((n) => n.own && n.id.toLowerCase() === x.r.id.toLowerCase()));
-    return { ...x.r, text: t, told: arr(said.told).map(toldRow), replaces: this.named(text(said.replaces), now), replacedBy: this.named(text(said.replaced_by), now), spec: from ? { id: from.r.id, title: from.r.title, status: from.r.status } : null };
+    return { ...x.r, ...byPhone(said), text: t, told: arr(said.told).map(toldRow), replaces: this.named(text(said.replaces), now), replacedBy: this.named(text(said.replaced_by), now), spec: from ? { id: from.r.id, title: from.r.title, status: from.r.status } : null };
   }
 }
 
@@ -317,19 +317,23 @@ function before(promise, by) {
 // --- records ---
 
 const since = (x) => (x.status === "accepted" ? ms(x.accepted_at) : ms(x.proposed_at)) ?? ms(x.changed_at) ?? ms(x.proposed_at);
-// Changes were asked for since it was last proposed: it's with its agent, not with the person.
-const asked = (x, told, what) => x.status === "proposed" && told.some((t) => t.what === what && String(t.spec ?? t.id ?? "").toLowerCase() === String(x.id).toLowerCase() && (ms(t.at) ?? 0) >= (ms(x.proposed_at) ?? 0));
 const common = (x, of) => ({ id: String(x.id), title: short((!x.error && x.title) || x.slug || x.localId || x.id, 200), status: STATUS.includes(x.status) ? x.status : null, group: x.group in TITLES[of] ? x.group : "unreadable", since: since(x) });
 // What spec list and spec show say alike.
 const specFacts = (s) => ({ drawings: arr(s.diagrams).length });
 function specRecord(s, told) {
   return {
-    ...common(s, "spec"), asked: asked(s, told, "spec-changes"), open: whole(s.open), slices: { total: whole(s.slices?.total), done: whole(s.slices?.done) },
+    ...common(s, "spec"), asked: F.specChangesAsked(told, s), open: whole(s.open), unanswered: whole(s.unanswered), slices: { total: whole(s.slices?.total), done: whole(s.slices?.done) },
     criteria: { total: whole(s.criteria?.total), met: whole(s.criteria?.met), differs: whole(s.criteria?.differs) }, ...specFacts(s), agent: null,
   };
 }
-const decisionRecord = (d, told) => ({ ...common(d, "decision"), asked: asked(d, told, "changes"), agent: null });
+// asked: changes were asked for, so it's with its agent (specfacts.js changesAsked, which the command goes by).
+const decisionRecord = (d) => ({ ...common(d, "decision"), asked: d.asked === true, agent: null });
 const review = (r) => ({ verdict: VERDICTS.includes(r.verdict) ? r.verdict : null, said: text(r.said), by: short(F.answerWho(r), 80) || null, at: ms(r.at), pr: Number.isInteger(Number(r.pr)) && r.pr ? Number(r.pr) : null });
+// Which phone it was accepted from, and the requests and answers that came from one since it was last proposed.
+const byPhone = (s) => ({
+  accepted_from: s.accepted_from ? { name: short(s.accepted_from.name, 80), at: ms(s.accepted_from.at) } : null,
+  from: arr(s.from).map((f) => ({ do: short(f.do, 20), name: short(f.name, 80), at: ms(f.at), ...(f.count ? { count: whole(f.count) } : {}) })),
+});
 const toldRow = (t) => ({ what: short(t.what, 40), at: ms(t.at), said: text(t.said) });
 // Where a slice stands, from its row's column on the board (specfacts.js specBuildOf).
 function stage(s, { columns, start, finish }) {

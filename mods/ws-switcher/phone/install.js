@@ -19,7 +19,7 @@ export const LABEL = "dev.herdr.ws-phone";
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
   "arrange.js", "hiddenwsfacts.js", "windowfacts.js", "notif.js", "inboxfacts.js", // what a phone reads
-  "bin/herdr-ws-spec", "specfacts.js", "runonfacts.js", "autofacts.js", "knobs.js", "tellfacts.js", "withdrawfacts.js", "slicetable.js", "mapfacts.js", "maps/engine.js",
+  "bin/herdr-ws-spec", "signfacts.js", "specfacts.js", "runonfacts.js", "autofacts.js", "knobs.js", "tellfacts.js", "withdrawfacts.js", "slicetable.js", "mapfacts.js", "maps/engine.js",
 ];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 

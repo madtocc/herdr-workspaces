@@ -20,6 +20,7 @@
 //   card, its slices rows of its ## Slices table: slicetable.js)
 //   herdr-ws-spec spec withdraw <id> [--plan] | put-back <id> | settle <id> <decision> keep|out | code-check   (the person's: --me; an
 //   accepted spec taken off the table with the decisions nothing else rests on, and undone: ../withdrawfacts.js)
+//   herdr-ws-spec signed | signed --did <n> --phone <id>   (for Herdr's part for phones: an answer a phone signed, on stdin)
 //   herdr-ws-spec agent-block | titles <id>...
 //   herdr-ws-spec map engine status|install|uninstall | map list | map show <id> | map render|open <id> [--plain]
 //   herdr-ws-spec map render|open --spec <spec-id> [<diagram>]   (a spec's Archify diagram beside its spec.md)
@@ -29,6 +30,9 @@
 // The rules (reading files, ids, statuses, globs, rewrites) are in ../specfacts.js.
 
 import * as F from "../specfacts.js";
+// What a phone signs, and the phones on this Mac's list.
+import * as S from "../signfacts.js";
+import { parseList, onList } from "../phone/book.js";
 import { specsBuildStyle, withSpecsBuildStyle } from "../settingsfacts.js";
 // An automation file's front matter as the runner and the Automations screen read and write it (one rule).
 import { splitFront as autoFront, fieldValue as autoField, withFrontFields } from "../autofacts.js";
@@ -60,7 +64,7 @@ const MAX_TREES = 20;
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
-const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec", "decision", "close", "trash-card", "file", "none", "run", "started", "failed"]);
+const VALUE_FLAGS = new Set(["workspace", "at", "said", "pr", "why", "covers", "replaces", "keep", "drop", "accept", "terminal", "slug", "documents", "card", "seen", "except", "parent", "model", "effort", "on", "branch", "slice", "note", "spec", "decision", "close", "trash-card", "file", "none", "run", "started", "failed", "did", "phone"]);
 // Flags that may be given more than once, each value kept; any other value flag given twice is refused.
 const REPEATABLE = new Set(["covers", "except", "slice", "note", "decision", "close", "file"]);
 function parseArgs(argv) {
@@ -89,11 +93,17 @@ function parseArgs(argv) {
 }
 
 let JSON_OUT = false;
+let ME = false; // the person pressed it (--me)
+let PHONE = null; // an answer a phone signed, once its signature was checked (cmdSigned); no argument sets it
+class Refused extends Error { constructor(msg, json, why) { super(msg); Object.assign(this, { json, why }); } }
 function out(json, text) {
+  if (PHONE) { PHONE.said = json; return; }
   if (JSON_OUT) process.stdout.write(JSON.stringify(json) + "\n");
   else if (text != null && text !== "") process.stdout.write(String(text).replace(/\n?$/, "\n"));
 }
-function fail(msg, code = 1, json = null) {
+// why: a word for a phone (cmdSigned), where json has none.
+function fail(msg, code = 1, json = null, why = null) {
+  if (PHONE) throw new Refused(msg, json, why);
   // A refusal's own fields, with its sentence as "message" (what a view shows as it is).
   if (JSON_OUT) process.stdout.write(JSON.stringify(json ? { ...json, message: json.message ?? msg } : { ok: false, error: msg }) + "\n");
   else process.stderr.write(`herdr-ws-spec: ${msg}\n`);
@@ -120,8 +130,9 @@ const expand = (p) => {
 };
 const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d === "/" ? d : d + "/"));
 // Write through a temporary file, so a reader never sees half a file.
-// A symlink is written through to its target, and a file keeps its mode.
-function writeFile(p, text) {
+// A symlink is written through to its target, and a file keeps its mode. last: asked right before the new file takes the
+// old one's place; it answers null, or how to refuse, and then nothing was written.
+function writeFile(p, text, last = null) {
   let at = p;
   try { if (fs.lstatSync(p).isSymbolicLink()) at = fs.realpathSync(p); } catch {}
   fs.mkdirSync(path.dirname(at), { recursive: true });
@@ -131,18 +142,43 @@ function writeFile(p, text) {
   try {
     fs.writeFileSync(tmp, text);
     if (mode !== null) { try { fs.chmodSync(tmp, mode); } catch {} }
+    const no = last?.();
+    if (no) { fs.unlinkSync(tmp); no(); }
     fs.renameSync(tmp, at);
+    WROTE.add(at);
   } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
 }
-function appendLine(p, obj) {
+// One line at a file's end, never behind half a one that a power cut left there. own: the person's alone, never through a link.
+function appendLine(p, obj, { own = false } = {}) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.appendFileSync(p, JSON.stringify(obj) + "\n");
+  const { O_RDWR, O_APPEND, O_CREAT, O_NOFOLLOW } = fs.constants, fd = fs.openSync(p, O_RDWR | O_APPEND | O_CREAT | (own ? O_NOFOLLOW : 0), own ? 0o600 : 0o666);
+  try {
+    const { size } = fs.fstatSync(fd), last = Buffer.alloc(1);
+    if (size) fs.readSync(fd, last, 0, 1, size - 1);
+    fs.writeSync(fd, `${size && last[0] !== 10 ? "\n" : ""}${JSON.stringify(obj)}\n`);
+    if (own) fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+  WROTE.add(p);
+}
+// The files this run wrote. onDisk(): they, and others named, are on the disk before what follows, a power cut or not.
+const WROTE = new Set();
+function onDisk(more = []) {
+  const files = new Set([...WROTE, ...more].filter(Boolean)), sync = (p) => { const fd = fs.openSync(p, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } };
+  for (const p of files) { try { sync(p); } catch (e) { if (e?.code !== "ENOENT") throw e; } }
+  for (const d of new Set([...files].map((p) => path.dirname(p)))) { try { sync(d); } catch {} } // where a file was put in place
+  WROTE.clear();
 }
 
-function git(cwd, args, timeout = 8000) {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+function git(cwd, args, timeout = 8000, env = process.env) {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout, env, stdio: ["ignore", "pipe", "pipe"] });
   return { code: r.status ?? 1, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
 }
+// A commit's hooks may need what's on the person's PATH. A phone's answer runs with a bare one, because with hc on it this
+// would start Herdr's engine, so the fuller one is for the commit alone.
+const commitEnv = () => {
+  const { HERDR_WS_GIT_PATH: PATH, ...env } = process.env;
+  return PHONE && PATH ? { ...env, PATH } : env;
+};
 const gitOk = (cwd, args, t) => { const r = git(cwd, args, t); return r.code === 0 ? r.out : null; };
 
 // A folder's repo: its common git dir (shared by every worktree) and its checkout's top.
@@ -349,6 +385,7 @@ const readToldDone = (w) => F.parseJsonl(read(`${stateDir(w)}/told-done.jsonl`))
 
 // The decisions of one folder as Decisions. at: { home, repo, checkout, checkoutKey, branch, worktree,
 // merged }. wsHerdr: the workspace folder's .herdr.json decisions (by full id for repo decisions).
+const rawOf = new WeakMap(); // a decision's file as it was read
 function decisionsIn(folder, at, wsHerdr) {
   const out = [];
   const idsByName = new Map();
@@ -386,6 +423,7 @@ function decisionsIn(folder, at, wsHerdr) {
       herdrCovers: Boolean(entry?.covers?.length),
       ...(p.error ? { error: p.error } : {}),
     };
+    rawOf.set(d, f.text);
     out.push(d);
   }
   return out;
@@ -468,6 +506,8 @@ function collect(w, opts = {}) {
     d.seen = Boolean(e);
     d.kept = Boolean(e?.kept);
     d.group = F.groupOf(d, { anyHerdrCovers, against: Boolean(against[d.id]) });
+    const from = d.status === "accepted" ? acceptedFrom(w, e, d.id) : null;
+    if (from) d.accepted_from = from;
   }
   return { w, repos, wsFolder, decisions, herdrJsonError, seen, templates };
 }
@@ -492,17 +532,21 @@ function branchFacts(tree, dflt) {
   return facts;
 }
 
-// .seen.json brought up to date with what this look found (only Herdr's own state changes).
+// .seen.json brought up to date with what this look found (only Herdr's own state changes). Under the answers' lock, on
+// what .seen.json says then, and only for a file that's still as it was read: an answer may be half written. When someone
+// holds the lock, the next look does it.
 function noteSeen(w, c) {
   const at = now();
-  let changed = false;
-  const seen = { ...c.seen };
-  for (const d of c.decisions) {
-    if (d.error || !d.merged) continue;
-    const next = F.nextSeen(d, seen[d.id], at);
-    if (next) { seen[d.id] = next; changed = true; }
-  }
-  if (changed) { try { writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n"); } catch {} }
+  const due = (seen) => c.decisions.filter((d) => !d.error && d.merged && F.nextSeen(d, seen[d.id], at));
+  if (!due(c.seen).length) return;
+  try { fs.mkdirSync(stateDir(w), { recursive: true }); } catch {}
+  const free = lockAt(answersLock(w), stateDir(w), null, null);
+  if (!free) return;
+  try {
+    const seen = readSeen(w), list = due(seen).filter((d) => read(d.file) === rawOf.get(d));
+    for (const d of list) seen[d.id] = answeredAnew(seen[d.id], F.nextSeen(d, seen[d.id], at, new Date().toISOString()));
+    if (list.length) writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n", stillMine(w));
+  } catch {} finally { free(); }
 }
 
 // The Decision as JSON shows it.
@@ -697,16 +741,15 @@ function herdrHome(w, d, { covers = false } = {}) {
   if (covers && d.repo && w.block.keep === "out") return { file: `${w.block.dir}/.herdr.json`, key: d.id };
   return { file: `${path.dirname(d.file)}/.herdr.json`, key: d.localId };
 }
-function editHerdr(file, key, fn) {
+const editHerdr = (w, file, key, fn) => rewrite(w, file, () => {
   const text = read(file);
   const h = F.parseHerdrJson(text);
   if (h.error) fail(`${file} doesn't parse (${h.error}); fix it first. Nothing was written.`);
   const next = fn(h.decisions[key] ?? null);
   const all = { ...h.decisions };
   if (next == null) delete all[key]; else all[key] = next;
-  writeFile(file, F.herdrJsonText(all));
-  return file;
-}
+  return F.herdrJsonText(all);
+});
 
 // A commit of these files when the checkout is on a decision's own branch (decision/… or decisions/…)
 // or a spec's (spec/…): the decisions a spec proposes go on its branch, so its pull request brings them.
@@ -720,7 +763,7 @@ function commitIfBranch(checkout, files, verb, d) {
   const rel = files.filter(Boolean).map((f) => path.relative(real(checkout), real(f))).filter((r) => r && !r.startsWith("..") && !path.isAbsolute(r));
   if (!rel.length) return false;
   if (git(checkout, ["add", "--", ...rel], 15000).code !== 0) return false;
-  return git(checkout, ["commit", "-q", "-m", msg, "--", ...rel], 30000).code === 0;
+  return git(checkout, ["commit", "-q", "-m", msg, "--", ...rel], 30000, commitEnv()).code === 0;
 }
 // The checkout a file is in (its top), or null outside git.
 const checkoutOf = (file) => repoAt(path.dirname(file))?.top ?? null;
@@ -747,6 +790,10 @@ function noteOf(d) {
 
 function cmdList(w, c) {
   withSettles(w, c);
+  if (c.decisions.some((d) => d.status === "proposed")) {
+    const told = F.foldTold(readTold(w), readToldDone(w)), mtime = (d) => { try { return fs.statSync(d.file).mtimeMs; } catch { return null; } };
+    for (const d of c.decisions) if (!d.error && F.changesAsked(told, d, { seen: c.seen[d.id], sum: () => sumOf(rawOf.get(d)), mtime: () => mtime(d) })) d.asked = true;
+  }
   const json = {
     on: true, workspace: w.id, accept: w.block.accept, keep: w.block.keep,
     decisions: c.decisions.map(shape),
@@ -768,7 +815,7 @@ function reviewsOf(w, id) {
 }
 function toldOf(w, id) {
   return F.foldTold(readTold(w), readToldDone(w)).filter((t) => t.id === id)
-    .map(({ key, what, said, to, at, told_at, noted_at, card, nobody, pr, branch }) => ({ key, what, said: said ?? null, to: to ?? null, at, ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}), ...(pr != null ? { pr } : {}), ...(branch ? { branch } : {}) }));
+    .map(({ key, what, said, to, at, told_at, noted_at, card, nobody, pr, branch, from }) => ({ key, what, said: said ?? null, to: to ?? null, at, ...(from ? { from } : {}), ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}), ...(pr != null ? { pr } : {}), ...(branch ? { branch } : {}) }));
 }
 
 // Every spec with the decisions it names, from its file alone (collectSpecs reads quotes, cards and reviews too, which
@@ -802,7 +849,8 @@ function cmdShow(w, c, id, flags) {
   const reviews = reviewsOf(w, d.id);
   const cs = cards(w);
   const told = toldOf(w, d.id).map((t) => (t.card ? { ...t, cardFile: cs.find((k) => k.id === t.card)?.file ?? null } : t));
-  const json = { ...shape(d), reviews, builtOn: { cards: built, specs: builtSpecs }, told, notReviewed, text: F.bodyText(text), lines: text.split("\n").slice(0, 12) };
+  const from = answersFrom(w, d.id, d.proposed_at);
+  const json = { ...shape(d), ...(from.length ? { from } : {}), reviews, builtOn: { cards: built, specs: builtSpecs }, told, notReviewed, text: F.bodyText(text), lines: text.split("\n").slice(0, 12) };
   const L = [`${d.id}: ${d.title}`, `Status: ${d.error ? `can't be read (${d.error})` : d.statusText || d.status}${noteOf(d) && !d.error ? ` (${noteOf(d)})` : ""}`, `File: ${d.file}`];
   if (d.covers.length) L.push(`Covers: ${d.covers.join(", ")}`);
   if (d.proposedCovers.length) L.push(`Paths proposed: ${d.proposedCovers.map((p) => p.glob).join(", ")}`);
@@ -1001,28 +1049,98 @@ function lockSettings() {
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   lockAt(`${dir}/.settings.jsonc.lock`, dir, settingsFile(), "Another change to ~/.herdr/settings.jsonc is being written; nothing was written. Try again.");
 }
-function lockAt(lock, dir, file, busy) {
+// The locks this process took and still counts on, each with its own text in the file.
+const HELD = new Map();
+const holds = (lock) => HELD.has(lock) && read(lock) === HELD.get(lock);
+// Whether a lock was left behind (seen: its text; age in ms): its process is gone, it's over a minute old, or it says
+// nothing of a process 5 s after it was made (a full disk leaves an empty one).
+function leftBehind(seen, age) {
+  let pid = null;
+  try { pid = Number(JSON.parse(seen)?.pid) || null; } catch {}
+  if (age > 60000 || !pid) return age > 5000;
+  try { process.kill(pid, 0); return false; } catch (k) { return k?.code !== "EPERM"; }
+}
+// Answers what lets go of it before the program ends. busy null: one try, and null when it can't be had (no.code: when
+// that's because nothing can be written there).
+function lockAt(lock, dir, file, busy, no = {}) {
   const mine = JSON.stringify({ pid: process.pid, token: `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`, at: new Date().toISOString() }) + "\n";
-  for (let i = 0; i < 150; i++) {
+  const free = () => {
+    try { if (read(lock) === mine) fs.rmSync(lock, { force: true }); } catch {}
+    if (HELD.get(lock) === mine) HELD.delete(lock);
+    process.removeListener("exit", free);
+  };
+  for (let i = 0; i < (busy === null ? 1 : 150); i++) {
     try {
       fs.writeFileSync(lock, mine, { flag: "wx" });
-      process.on("exit", () => { try { if (read(lock) === mine) fs.rmSync(lock, { force: true }); } catch {} });
-      return;
+      HELD.set(lock, mine);
+      process.on("exit", free);
+      return free;
     } catch (e) {
+      if (e?.code !== "EEXIST" && busy === null) { no.code = e?.code ?? "EIO"; return null; }
       if (e?.code !== "EEXIST") fail(`Couldn't write in ${dir} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file });
-      // Left by a write that was killed (its pid is gone), or over a minute old: taken back at once.
+      // Left behind: taken back at once.
       const seen = read(lock);
       if (seen === null) continue;
-      let age = 0, pid = null;
+      let age = 0;
       try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      try { pid = Number(JSON.parse(seen)?.pid) || null; } catch {}
-      let alive = true;
-      if (pid) { try { process.kill(pid, 0); } catch (k) { alive = k?.code === "EPERM"; } }
-      if (age > 60000 || (pid && !alive)) { takeBack(lock, seen); continue; }
-      sleep(20);
+      if (leftBehind(seen, age)) { takeBack(lock, seen); continue; }
+      if (busy !== null) sleep(20);
     }
   }
+  if (busy === null) return null;
   fail(busy, 3, { ok: false, error: "busy", file });
+}
+// One answer to a workspace's specs and decisions at a time: accept, decline, reopen, ask, a round's answers, and spec
+// propose. Each takes the lock once it knows its file, and is refused when the file isn't what it read any more, so what
+// was written meanwhile (by an agent, from a phone, in another window) is never written over. A commit comes after it's
+// let go: a git hook may take half a minute. text null: whoever asks reads the file again itself.
+//
+// Herdr's own records (.specs.json, .seen.json) and .herdr.json are read whole and written back, so every such write has
+// this lock too (withAnswers), else it drops what an answer put there in between. A command that needs both takes the
+// tasks/ lock first, and whoever has this one waits for no other, so no two ever wait for each other.
+const answersLock = (w) => `${stateDir(w)}/.answers.lock`;
+function holdAnswers(w, file, text, id) {
+  const dir = stateDir(w);
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  const free = lockAt(answersLock(w), dir, file, "Another answer is being written; nothing was written. Try again.");
+  finishBegun(w); // first: what another one left half done
+  if (text !== null && read(file) !== text) itChanged(id)();
+  PHONE?.held(file, id);
+  return free;
+}
+const itChanged = (id) => () => fail(ME ? "It changed while you pressed. Look at it again." : `${id} changed meanwhile, so nothing was written. Read it again.`, 1, { ok: false, error: "changed", id });
+// For writeFile: the lock is still this process's (one that stood still for over a minute lost it), and the file is still
+// the one that was read.
+const unchanged = (w, file, text, id) => () => { PHONE?.still(); return PHONE?.gone() ?? (!holds(answersLock(w)) || read(file) !== text ? itChanged(id) : null); };
+// The answers' lock, waited for: what lets go of it. Throws once someone else had it for that long, or it can't be written.
+function waitForAnswers(w, ms = 10000) {
+  const dir = stateDir(w), no = {}, until = Date.now() + ms;
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  for (;;) {
+    const free = lockAt(answersLock(w), dir, null, null, no);
+    if (free) return free;
+    if (no.code) throw Object.assign(new Error(`${dir} can't be written (${no.code})`), { code: no.code });
+    if (Date.now() >= until) throw Object.assign(new Error("another answer is being written just now"), { code: "BUSY" });
+    sleep(20);
+  }
+}
+// fn with that lock: the one this process has, else one of its own.
+function withAnswers(w, fn) {
+  if (holds(answersLock(w))) return fn();
+  PHONE?.still();
+  const free = waitForAnswers(w);
+  try { return fn(); } finally { free(); }
+}
+// A shared record read, changed and written back under that lock; answers its file. fn reads it and makes the new text, or
+// null for none. This process may have stood still in between for so long (the Mac slept) that another one took its lock
+// and wrote: looked at right before the new text takes the old one's place, and then all of it is done again.
+class Lost extends Error {}
+const stillMine = (w) => () => (holds(answersLock(w)) ? null : () => { throw new Lost("another process has the lock"); });
+function rewrite(w, file, fn) {
+  for (;;) {
+    try { return withAnswers(w, () => { const text = fn(); if (text !== null) writeFile(file, text, stillMine(w)); return file; }); }
+    catch (e) { if (!(e instanceof Lost)) throw e; }
+  }
 }
 // A leftover lock taken back, one at a time: only the holder of a second create-new file (the takeover,
 // held for a moment, so stale by its age alone after 5 s) may remove the lock, and only while it is still
@@ -1069,12 +1187,9 @@ function lockTasks(w) {
       if (e?.code !== "EEXIST") fail(`Couldn't write in ${tasks} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e}); nothing was changed.`, 3, { ok: false, error: "write" });
       const seen = read(lock);
       if (seen === null) continue;
-      let age = 0, pid = null;
+      let age = 0;
       try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      try { pid = Number(JSON.parse(seen)?.pid) || null; } catch {}
-      let alive = true;
-      if (pid) { try { process.kill(pid, 0); } catch (k) { alive = k?.code === "EPERM"; } }
-      if (age > 60000 || (pid && !alive)) { takeBack(lock, seen); continue; }
+      if (leftBehind(seen, age)) { takeBack(lock, seen); continue; }
       sleep(50);
     }
   }
@@ -1625,6 +1740,7 @@ function cmdNew(w, c, pos, flags) {
       : `${old.id} is the workspace's, so its replacement is written in the workspace's own folder: pass --workspace-level`);
     replaces = old.localId;
   }
+  const free = waitForAnswers(w); // before anything is written
   fs.mkdirSync(dir, { recursive: true });
   // The next number, claimed with a lock file per number, so two agents writing at once take two.
   let localId, fileId, lock = null;
@@ -1663,7 +1779,7 @@ function cmdNew(w, c, pos, flags) {
     if (template) {
       writeFile(file, F.fromTemplate(template.text, { id: localId, title, at, replaces }));
       const hf = `${dir}/.herdr.json`;
-      editHerdr(hf, localId, (e) => ({ ...(e ?? {}), proposed_by: who.by, proposed_at: at, ...(card ? { card: card.id } : {}), ...(replaces ? { replaces } : {}),
+      editHerdr(w, hf, localId, (e) => ({ ...(e ?? {}), proposed_by: who.by, proposed_at: at, ...(card ? { card: card.id } : {}), ...(replaces ? { replaces } : {}),
         ...(flags.covers.length ? { covers: flags.covers.map((g) => ({ glob: g, state: "accepted", by: who.by, at })) } : {}) }));
       written.push(hf);
     } else {
@@ -1673,6 +1789,7 @@ function cmdNew(w, c, pos, flags) {
   // Herdr's own state: seen as proposed (a hand edit to accepted then reads as outside Herdr), and
   // the proposer's tab, which is this machine's and never goes in a repo.
   setSeen(w, fullId, { status: "proposed", first_at: at, ...(who.tab ? { proposed_tab: who.tab } : {}) });
+  free();
   const branch = checkout ? gitOk(checkout, ["rev-parse", "--abbrev-ref", "HEAD"], 3000) : null;
   const committed = commitIfBranch(checkout, written, "Propose", { id: fullId, title });
   // The id, then the file to fill in (the decision skill's next step).
@@ -1703,8 +1820,8 @@ function cmdCovers(w, c, pos, flags) {
     const list = flags["accept-all"] ? c.decisions.filter((d) => !d.error && d.proposedCovers.length) : [resolve(c, flags.accept === true ? pos[0] : flags.accept, flags.at)];
     if (!list.some((d) => d.proposedCovers.length)) { out({ ok: true, accepted: [] }, flags["accept-all"] ? "No paths are waiting." : `No paths are waiting for ${list[0].id}.`); return; }
     mayAccept(w, who, null, "covers");
-    const done = [];
-    for (const d of list) {
+    const wrote = [];
+    withAnswers(w, () => { for (const d of list) {
       if (!d.proposedCovers.length) continue;
       // Wherever its proposals are kept: its folder's .herdr.json and the workspace's by full id.
       const homes = [herdrHome(w, d), herdrHome(w, d, { covers: true })].filter((h, i, a) => a.findIndex((x) => x.file === h.file && x.key === h.key) === i);
@@ -1712,11 +1829,11 @@ function cmdCovers(w, c, pos, flags) {
       for (const h of homes) {
         const e = F.parseHerdrJson(read(h.file)).decisions[h.key];
         if (!e?.covers?.some((x) => x.state !== "accepted")) continue;
-        files.push(editHerdr(h.file, h.key, (x) => F.acceptCovers(x, { by: who.by, at })));
+        files.push(editHerdr(w, h.file, h.key, (x) => F.acceptCovers(x, { by: who.by, at })));
       }
-      const committed = commitIfBranch(checkoutOf(d.file), files, "Accept paths for", d);
-      done.push({ id: d.id, globs: d.proposedCovers.map((p) => p.glob), committed });
-    }
+      wrote.push([d, files]);
+    } });
+    const done = wrote.map(([d, files]) => ({ id: d.id, globs: d.proposedCovers.map((p) => p.glob), committed: commitIfBranch(checkoutOf(d.file), files, "Accept paths for", d) }));
     out({ ok: true, accepted: done }, done.map((x) => `Accepted ${x.globs.length} path${x.globs.length > 1 ? "s" : ""} for ${x.id}.`).join("\n"));
     return;
   }
@@ -1727,11 +1844,11 @@ function cmdCovers(w, c, pos, flags) {
     const d = resolve(c, id, flags.at);
     let dropped = 0;
     const files = [];
-    for (const h of [herdrHome(w, d), herdrHome(w, d, { covers: true })]) {
+    withAnswers(w, () => { for (const h of [herdrHome(w, d), herdrHome(w, d, { covers: true })]) {
       const e = F.parseHerdrJson(read(h.file)).decisions[h.key];
       if (!e?.covers?.some((x) => x.glob === glob)) continue;
-      files.push(editHerdr(h.file, h.key, (x) => { const r = F.dropCover(x, glob); dropped += r.dropped; return r.entry; }));
-    }
+      files.push(editHerdr(w, h.file, h.key, (x) => { const r = F.dropCover(x, glob); dropped += r.dropped; return r.entry; }));
+    } });
     if (!dropped) fail(`${d.id} has no path ${glob} in Herdr's file`);
     const committed = commitIfBranch(checkoutOf(d.file), files, "Drop a path from", d);
     out({ ok: true, id: d.id, dropped: glob, committed }, `Dropped ${glob} from ${d.id}.`);
@@ -1753,7 +1870,7 @@ function cmdCovers(w, c, pos, flags) {
   const already = covered.length ? ` ${d.id} covers ${covered.join(", ")} already.` : "";
   if (!fresh.length) { out({ ok: true, id: d.id, proposed: [], covered, file: null, committed: false }, already.trim()); return; }
   const h = herdrHome(w, d, { covers: true });
-  const file = editHerdr(h.file, h.key, (e) => F.proposeCovers(e, fresh, { why: flags.why, by: who.by, at }));
+  const file = editHerdr(w, h.file, h.key, (e) => F.proposeCovers(e, fresh, { why: flags.why, by: who.by, at }));
   const committed = commitIfBranch(checkoutOf(h.file), [file], "Propose paths for", d);
   const n = fresh.length;
   out({ ok: true, id: d.id, proposed: fresh, covered, file, committed },
@@ -1762,14 +1879,240 @@ function cmdCovers(w, c, pos, flags) {
 
 // ---- accept, decline, reopen, seen, ask, review, send-back
 
+// The line of this phone's answer that's there already: another command finished it while this one stood still. Looked at
+// right before one is written, so that its agent is told once.
+const toldBefore = (w, by) => (by ? F.parseJsonl(read(`${stateDir(w)}/told.jsonl`)).find((l) => l.n === by.n) ?? null : null);
 function toldLine(w, what, d, extra) {
   // To the millisecond: a key is one answer, and two asks can come within a second.
   const at = new Date().toISOString();
   const line = { key: `${d.id}|${what}|${at}`, id: d.id, title: d.title, what, said: extra.said ?? null, to: extra.to, terminal: extra.terminal,
-    tab: extra.tab ?? null, card: extra.card ?? null, proposed_at: extra.proposed_at ?? null, ...(extra.pr != null ? { pr: extra.pr } : {}), ...(extra.branch ? { branch: extra.branch } : {}), at };
+    tab: extra.tab ?? null, card: extra.card ?? null, proposed_at: extra.proposed_at ?? null, ...(extra.sum ? { sum: extra.sum } : {}), ...(extra.pr != null ? { pr: extra.pr } : {}), ...(extra.branch ? { branch: extra.branch } : {}), ...fromPhone(extra.by), at };
+  PHONE?.still();
+  const had = toldBefore(w, extra.by);
+  if (had) return { key: had.key };
   appendLine(`${stateDir(w)}/told.jsonl`, line);
+  step("told");
   return { key: line.key };
 }
+// ---- answers a phone signed
+//
+// A phone's accept, decline, request for changes or a round's answers comes in as the bytes it signed and the signature
+// (signfacts.js says what's in them). It counts only when a phone on this Mac's list signed them, for the text the file
+// has now, for this Mac and this workspace, and once. Then it's written by the same functions as the person's own press.
+//
+// decisions/signed.jsonl keeps each number for good, only added to: { n, state, at, phone, name, do, of, item, title,
+// count, file, was, to, sum, old, text, sig } as "begun" before anything is written, then { n, state: "in" }. "no": it was
+// refused (why). "void": it never came or wrote nothing, and can't count any more. "unsure": this was killed in the middle
+// and the file says something else since. text and sig are the signed bytes and the signature, so what was asked or noted is in it.
+//
+// It's a trace, not a wall: a program that runs as the person can write all of these files itself.
+
+const signedFile = (w) => `${stateDir(w)}/signed.jsonl`;
+const PHONES = `${HOME}/.herdr/phone`;
+const sumOf = (text) => S.textSum(Buffer.from(text, "utf8"));
+const secondsOf = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+function signedBy(w) {
+  const by = new Map();
+  for (const l of F.parseJsonl(read(signedFile(w)))) if (S.NUMBER.test(l.n)) by.set(l.n, { ...(by.get(l.n) ?? {}), ...l });
+  return by;
+}
+// On the disk before anything else is written.
+const noteSigned = (w, line) => appendLine(signedFile(w), line, { own: true });
+// A test ends the program at one of these places, or holds it there ("hold begun"). In the account's own home it never does.
+const DIE = process.env.HERDR_WS_DIE_AT && real(HOME) !== real(os.userInfo().homedir) ? process.env.HERDR_WS_DIE_AT : null;
+function step(name) { if (DIE === name || DIE === `hold ${name}`) { process.kill(process.pid, DIE === name ? "SIGKILL" : "SIGSTOP"); sleep(50); } }
+
+// Which phone an accept came from, while it's still that accept: { name, at }. entry: Herdr's own record of it.
+let signedSeen = null;
+const signedOnce = (w) => (signedSeen ??= signedBy(w));
+function acceptedFrom(w, entry, id) {
+  const r = entry?.signed ? signedOnce(w).get(entry.signed) : null;
+  return entry?.status === "accepted" && r?.state === "in" && r.do === "accept" && r.item === id ? { name: r.name, at: new Date(r.at).toISOString() } : null;
+}
+// The requests for changes and the answers that came from a phone since it was last proposed, the oldest first.
+function answersFrom(w, id, since) {
+  if (!fs.existsSync(signedFile(w))) return [];
+  return [...signedOnce(w).values()].filter((r) => r.state === "in" && ["changes", "answers"].includes(r.do) && r.item === id && r.at >= (Date.parse(since ?? "") || 0))
+    .map((r) => ({ do: r.do, name: r.name, at: new Date(r.at).toISOString(), ...(r.count ? { count: r.count } : {}) }));
+}
+// Herdr's record of a status that changed says nothing any more of the phone the one before came from.
+function answeredAnew(was, next, entry = {}) {
+  if (next && next.status !== was?.status && !("signed" in entry)) delete next.signed;
+  return next;
+}
+const fromPhone = (by) => (by ? { n: by.n, from: by.name } : {});
+
+// What an answer left half done when it was killed, or the Mac lost power: finished when its file has been written, else
+// it never counted. Whoever holds the lock does this first.
+function finishBegun(w) {
+  let open = [];
+  try { open = [...signedBy(w).values()].filter((r) => r.state === "begun"); } catch {}
+  for (const r of open) { try { finishOne(w, r); } catch {} }
+}
+function finishOne(w, r) {
+  const told = `${stateDir(w)}/told.jsonl`;
+  const signed = S.partsOf(S.unbase64(r.text)), own = signed?.ws === w.id && signed.item === r.item;
+  const end = (state) => { if (state === "in") onDisk([r.file, told, specStateFile(w), `${stateDir(w)}/.seen.json`]); noteSigned(w, { n: r.n, state }); };
+  if (own && F.parseJsonl(read(told)).some((l) => l.n === r.n)) return end("in"); // the last thing written
+  if (r.do === "changes") return end("void");
+  const text = read(r.file), name = path.basename(r.file), answers = signed?.answers ?? [];
+  if (text != null && sumOf(text) === r.was && r.was !== r.to) return end("void");
+  if (!own) return end("unsure"); // signed for another workspace, whose folder this is a copy of: that one finishes it
+  const by = { n: r.n, name: r.name }, p = text == null ? null : r.of === "spec" ? F.parseSpec(text) : F.parseDecision(name, text);
+  const stands = p && (r.do === "answers"
+    ? answers.length > 0 && answers.every((a) => p.open.some((q) => q.n === a.n && (q.answer?.letter ?? null) === a.letter && (q.answer?.note ?? null) === a.note))
+    : p.status === { accept: "accepted", decline: "declined" }[r.do]);
+  if (!stands) return end("unsure");
+  if (r.of === "spec") {
+    const s = { sp: { id: r.item, title: r.title, proposed_by: p.proposed_by } };
+    if (r.do !== "answers") specAnswered(w, r.do, s, { sum: r.sum, by });
+    else { const wt = specWaiting(s, readSpecState(w)); if (wt) specToldLine(w, "spec-answers", s.sp, { ...wt, ...answersTold(answers.map(({ n, letter, note }) => ({ n, letter, note }))), by }); }
+  } else {
+    const c = collect(w, { trees: true }), d = c.decisions.find((x) => real(x.file) === real(r.file)) ?? fromFile(w, c, real(r.file));
+    if (!d || d.error) return end("unsure");
+    const { seenBefore } = changeDecision(w, d, r.do, { by: "you", tab: null }, secondsOf(r.at), { n: r.n, resume: { old: r.old ?? null } });
+    const wt = waiting(d, r.do, seenBefore);
+    if (wt) toldLine(w, r.do, d, { ...wt, by });
+  }
+  end("in");
+}
+
+const refusedFor = (e) => {
+  const j = e.json ?? {}, more = {};
+  let why = e.why ?? { waiting: "waiting", missing: "missing", nobody: "nobody", changed: "changed", gone: "changed", busy: "busy" }[j.error] ?? "trouble";
+  if (j.error === "answer") why = { status: "status", "not-open": "question" }[j.why] ?? "text";
+  if (why === "waiting") more.waiting = j.ids ?? [];
+  if (why === "missing") more.missing = (j.missing ?? []).map((m) => String(m.why ?? ""));
+  return { why, ...more };
+};
+// What became of a press, from its record. told: the agent it was written down for, or null.
+function outcomeOf(w, r) {
+  if (r.state === "in") {
+    const t = F.parseJsonl(read(`${stateDir(w)}/told.jsonl`)).find((l) => l.n === r.n);
+    return { is: "in", n: r.n, at: r.at, do: r.do, of: r.of, item: r.item, title: r.title, ...(r.count ? { count: r.count } : {}), told: t?.terminal ? { to: t.to ?? null, terminal: t.terminal, at: t.proposed_at ?? null } : null };
+  }
+  if (r.state === "no") return { is: "no", why: r.why, ...(r.status ? { status: r.status } : {}), ...(r.waiting ? { waiting: r.waiting } : {}), ...(r.missing ? { missing: r.missing } : {}) };
+  return { is: r.state === "void" ? "never" : "unsure" };
+}
+function saySigned(o) {
+  PHONE = null;
+  out(o, o.is === "in" ? `${o.item}: ${o.do} counts.` : o.is === "no" ? `It doesn't count: ${o.why}.` : { never: "It never came, and can't count any more.", running: "It's still being written.", unsure: "It can't be told: look at the file." }[o.is]);
+}
+class Known extends Error { constructor(r) { super("known"); this.r = r; } }
+
+function cmdSigned(w, flags, on) {
+  if (flags.did !== undefined) return cmdSignedDid(w, flags);
+  const no = (why) => saySigned({ is: "no", why });
+  let o = null;
+  try { o = JSON.parse(fs.readFileSync(0, "utf8")); } catch {}
+  const text = S.unbase64(o?.text), sig = S.unbase64(o?.sig), p = text && sig ? S.partsOf(text) : null;
+  if (!p) return no(text && sig && S.otherVersion(text) ? "version" : "text");
+  // Written is what was signed, so a note is one line already.
+  if (p.answers?.some((a) => a.note !== null && F.noteLine(a.note) !== a.note)) return no("text");
+  let phone = null;
+  const theirs = () => { const l = parseList(fs.readFileSync(`${PHONES}/phones.json`, "utf8")).filter((x) => x.id === p.phone); return l.length === 1 && onList(l[0]) ? l[0] : null; };
+  try { phone = theirs(); } catch (e) { if (e?.code !== "ENOENT") return no("trouble"); }
+  if (!phone) return no("phone");
+  if (!S.verified(text, sig, phone.signKey)) return no("signature");
+  if (String(read(`${PHONES}/hostkey`) ?? "").trim().split(/\s+/)[1] !== p.mac) return no("mac");
+  if (p.ws !== w.id) return no("text");
+
+  // From here on it's a press of one of the person's phones: whatever becomes of it is kept under its number.
+  const about = { n: p.n, phone: phone.id, name: phone.name, do: p.do, of: p.of, item: p.item, text: o.text, sig: o.sig };
+  let status = null, title = null;
+  const known = () => { const r = signedBy(w).get(p.n); if (r && r.text !== o.text && r.state !== "void") throw new Refused("", null, "number"); return r ?? null; };
+  PHONE = {
+    n: p.n, name: phone.name, said: null, begun: 0,
+    // This process stood still for over a minute (the Mac slept, say), and another one took its lock: that one has finished
+    // this answer or written down that it never came, and the phone may have heard so. What it says counts.
+    still() {
+      if (!this.begun || (holds(answersLock(w)) && (fs.statSync(signedFile(w)).size === this.begun || known()?.state === "begun"))) return;
+      if (!holds(answersLock(w)) && lockSigned(w)) fail("", 1, null, "busy");
+      throw new Known(signedBy(w).get(p.n));
+    },
+    // The phone may have been taken off the list, or its key changed, in the middle.
+    gone() { let now = null; try { now = theirs(); } catch {} return now?.signKey === phone.signKey ? null : () => fail("the phone isn't on the list any more", 1, null, "phone"); },
+    // Under the lock: the file says now what the phone showed.
+    held(file, id) {
+      const b = fs.readFileSync(file), t = b.toString("utf8");
+      if (id !== p.item || !Buffer.from(t, "utf8").equals(b)) itChanged(id)();
+      if (p.do !== "answers") { if (S.textSum(b) !== p.text) itChanged(id)(); return; }
+      const { open } = F.parseSpec(t);
+      for (const a of p.answers) {
+        const q = open.filter((x) => x.n === a.n);
+        if (q.length !== 1 || S.questionSum({ ...q[0], recommended: q[0].recommendedLetter }) !== a.sum) fail(`question ${a.n} changed`, 1, null, "question");
+      }
+    },
+    // All rules are met, and nothing is written yet.
+    begin({ file, was = null, to = null, sum = undefined, old = null }) {
+      const r = known();
+      if (r) throw new Known(r);
+      this.gone()?.();
+      noteSigned(w, { ...about, state: "begun", at: Date.now(), title, ...(p.answers ? { count: p.answers.length } : {}), file, ...(was === null ? {} : { was: sumOf(was), to: sumOf(to) }), sum, ...(old ? { old: { prior: old.prior } } : {}) });
+      this.begun = fs.statSync(signedFile(w)).size;
+      step("begun");
+    },
+    end() { onDisk(); noteSigned(w, { n: p.n, state: "in" }); step("in"); },
+  };
+  try {
+    const r = known();
+    if (r && r.state !== "begun") throw new Known(r);
+    const age = Date.now() - p.at;
+    if (age > 300000 || age < -60000) fail("", 1, null, "clock");
+    if (!on) fail("", 1, null, "off");
+    // The person answers: what --me says of a press in Specs. guardMe isn't asked, because the signature shows more.
+    const press = { covers: [], me: true, at: flags.at };
+    if (p.of === "spec") {
+      const all = collectSpecs(w), s = all.specs.find((x) => x.sp.id === p.item);
+      if (!s) itChanged(p.item)();
+      ({ status, title } = s.sp);
+      if (p.do === "answers") cmdSpecAnswers(w, all, [p.item, ...p.answers.filter((a) => a.letter).map((a) => `${a.n}=${a.letter}`)], { ...press, note: p.answers.filter((a) => a.note).map((a) => `${a.n}=${a.note}`) });
+      else cmdSpecAnswer(w, all, p.do === "changes" ? "ask" : p.do, p.item, { ...press, said: p.said });
+    } else {
+      const c = collect(w, { trees: true }), d = c.decisions.some((x) => x.id === p.item) ? resolve(c, p.item, flags.at) : itChanged(p.item)();
+      ({ status, title } = d);
+      if (p.do === "changes") cmdAsk(w, c, p.item, { ...press, said: p.said });
+      else cmdStatusChange(w, c, p.do, p.item, press);
+    }
+    const { committed } = PHONE.said;
+    return saySigned({ ...outcomeOf(w, signedBy(w).get(p.n)), committed });
+  } catch (e) {
+    if (e instanceof Known) return saySigned(outcomeOf(w, e.r));
+    const said = e instanceof Refused ? refusedFor(e) : { why: "trouble" };
+    if (said.why === "status") said.status = status;
+    if (!(e instanceof Refused)) process.stderr.write(`herdr-ws-spec signed: ${e?.code ?? e?.name}\n`);
+    try {
+      const shut = holds(answersLock(w)) ? null : lockSigned(w);
+      // The same press may be under way, so nothing is said of its number. Once this one was begun, it may count already.
+      if (shut) return PHONE.begun ? saySigned({ is: shut === "busy" ? "running" : "unsure" }) : no(shut);
+      const r = signedBy(w).get(p.n) ?? null;
+      if (r && r.state !== "void" && r.text !== o.text) return no("number");
+      if (r && r.state !== "begun") return saySigned(outcomeOf(w, r));
+      if (e instanceof Refused || !r) noteSigned(w, { ...(r ? { n: p.n } : { ...about, title }), state: "no", at: Date.now(), ...said });
+      // Something went wrong on the way (a full disk, say): finished, or it never was.
+      else { finishOne(w, r); const x = signedBy(w).get(p.n); if (x.state !== "void") return saySigned(outcomeOf(w, x)); }
+      return saySigned({ is: "no", ...said });
+    } catch { return saySigned(signedBy(w).get(p.n)?.state === "begun" ? { is: "unsure" } : { is: "no", ...said }); }
+  }
+}
+// The answers' lock for what follows, waited for as an answer does. null, or why not: "busy", "trouble" (nothing can be written).
+function lockSigned(w) {
+  try { waitForAnswers(w, 3000); } catch (e) { return e?.code === "BUSY" ? "busy" : "trouble"; }
+  finishBegun(w);
+  return null;
+}
+// What became of a press, for a phone that lost its line. A number that never came is used up here, so that a press still
+// on its way can't count after the phone heard that it didn't.
+function cmdSignedDid(w, flags) {
+  const n = String(flags.did), phone = String(flags.phone);
+  if (!S.NUMBER.test(n) || !/^p[0-9a-f]{10}$/.test(phone)) fail("signed --did <n> --phone <id>", 2);
+  const shut = lockSigned(w), r = signedBy(w).get(n);
+  // An answer needs a line there first, so none counts while nothing can be written.
+  if (shut && (!r || r.state === "begun")) return saySigned(shut === "busy" ? { is: "running" } : r ? { is: "unsure" } : { is: "no", why: shut });
+  if (!r) noteSigned(w, { n, state: "void", at: Date.now(), phone });
+  return saySigned(!r || r.phone !== phone ? { is: "never" } : outcomeOf(w, r));
+}
+
 // The agent waiting on a decision: its proposer (or, for reopen, the agent that accepted it).
 // For reopen, the accept's own time and tab, kept in .seen.json (a file's accepted_at is a date only,
 // which would make an agent started that day look newer than its answer).
@@ -1782,11 +2125,11 @@ function waiting(d, what, seenEntry = null) {
   return { to: s.program, terminal: s.terminal, tab: d.proposed_tab, card: d.card, proposed_at: d.proposed_at };
 }
 
-function setSeen(w, id, entry) {
+const setSeen = (w, id, entry) => rewrite(w, `${stateDir(w)}/.seen.json`, () => {
   const seen = readSeen(w);
-  if (entry == null) delete seen[id]; else seen[id] = { ...(seen[id] ?? {}), ...entry };
-  writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n");
-}
+  if (entry == null) delete seen[id]; else seen[id] = answeredAnew(seen[id], { ...(seen[id] ?? {}), ...entry }, entry);
+  return JSON.stringify(seen, null, 2) + "\n";
+});
 
 // The decision d replaced, as d's own folder has it (on a decision's branch, that branch's copy, never main's), or null.
 function olderOf(d) {
@@ -1807,12 +2150,16 @@ function olderBack(d, older, seenBefore) {
 // back. Throws when it can't, with every decision file as it was. Returns { old, restored, files, seenBefore }.
 // spec: the withdrawn spec it goes with (an accepted one is declined at once, as Reopen then Decline would leave it),
 // kept in .seen.json so put-back knows nothing was done to it since. was: put-back's, how it was in force before.
-function changeDecision(w, d, verb, who, at, { spec = null, was = null } = {}) {
+// For a phone's answer, n: its number, kept with an accept; begin({ file, was, to, old }): called once all is worked out and nothing written;
+// resume: { old }, that same one, of an answer that was killed after its file was written: only what comes after is done.
+// All of it under the answers' lock, so that what's put back when it can't be done was nobody else's.
+const changeDecision = (w, ...a) => withAnswers(w, () => changeHeld(w, ...a));
+function changeHeld(w, d, verb, who, at, { spec = null, was = null, last = null, n = undefined, begin = () => {}, resume = null } = {}) {
   const want = { accept: "accepted", decline: "declined", reopen: "proposed" }[verb];
   const text = read(d.file);
   if (text == null) throw new Error(`${d.file} can't be read`);
-  const from = verb === "decline" && d.status === "accepted" ? F.rewriteStatus(text, "proposed", { at }) : text;
-  const next = was ? F.acceptedAgain(text, was) : from == null ? null : F.rewriteStatus(from, want, { by: who.by, at });
+  const from = resume ? text : verb === "decline" && d.status === "accepted" ? F.rewriteStatus(text, "proposed", { at }) : text;
+  const next = resume ? text : was ? F.acceptedAgain(text, was) : from == null ? null : F.rewriteStatus(from, want, { by: who.by, at });
   if (next == null) throw new Error(`${d.file} has no status line to change`);
   const files = [d.file];
   let old = null, oldNext = null, restored = null;
@@ -1823,25 +2170,26 @@ function changeDecision(w, d, verb, who, at, { spec = null, was = null } = {}) {
     if (was ? was.older === older.id && older.was.status === "accepted" : older.was.status !== "replaced") {
       oldNext = F.rewriteStatus(older.text, "replaced", { at, replacedBy: { id: d.localId, file: path.basename(d.file) } });
       if (oldNext != null) old = { id: older.id, file: older.file, prior: F.statusLineOf(older.text) };
-    }
+    } else if (resume?.old) old = { id: older.id, file: older.file, prior: resume.old.prior };
   }
   // Reopened or declined, a replacement gives the old one back: in force again, in the same commit.
   if ((verb === "reopen" || verb === "decline") && older) {
     const back = olderBack(d, older, seenBefore);
     if (back != null) { old = { id: older.id, file: older.file }; oldNext = back; restored = true; }
   }
-  const undo = [];
-  const put = (file, body) => { const had = read(file); writeFile(file, body); undo.push([file, had]); };
+  const undo = [], lock = HELD.get(answersLock(w));
+  const put = (file, body, last = null) => { PHONE?.still(); const had = read(file); writeFile(file, body, last); undo.push([file, had]); };
+  begin({ file: d.file, was: text, to: next, old });
   try {
-    put(d.file, next);
-    if (old && oldNext) { put(old.file, oldNext); files.push(old.file); }
+    if (!resume) { put(d.file, next, last); step("file"); }
+    if (old && oldNext) { put(old.file, oldNext); files.push(old.file); step("older"); }
     // Who accepted a file with no front matter is kept beside it.
     if (!d.front && (verb === "accept" || verb === "reopen" || d.accepted_by)) {
       const h = herdrHome(w, d);
       const had = read(h.file);
       if (!F.parseHerdrJson(had).error) {
         undo.push([h.file, had]);
-        files.push(editHerdr(h.file, h.key, (e) => {
+        files.push(editHerdr(w, h.file, h.key, (e) => {
           const x = { ...(e ?? {}) };
           delete x.accepted_by; delete x.accepted_at;
           if (verb === "accept") {
@@ -1855,13 +2203,17 @@ function changeDecision(w, d, verb, who, at, { spec = null, was = null } = {}) {
     }
     // The old one's status line as it was, to put it back on a reopen or decline.
     const prior = old?.prior != null ? { replaced_prior: { file: path.basename(old.file), line: old.prior } } : {};
-    const mark = { withdrawn_with: spec ?? undefined };
+    const mark = { withdrawn_with: spec ?? undefined, signed: verb === "accept" ? n : undefined };
+    step("beside");
     if (was) setSeen(w, d.id, { status: "accepted", kept: was.seen?.kept, origin: was.seen?.origin, ...prior, ...mark });
     else if (verb === "accept") setSeen(w, d.id, who.by === "you" ? { status: "accepted", seen_at: at, kept: true, origin: "herdr", ...prior, ...mark } : { status: "accepted", kept: false, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_tab: who.tab ?? undefined, ...prior, ...mark });
-    else setSeen(w, d.id, { status: want, kept: false, origin: undefined, ...mark });
+    else setSeen(w, d.id, { status: want, kept: false, origin: undefined, ...(verb === "reopen" ? { reopened_ts: new Date().toISOString() } : {}), ...mark });
     // Seen as replaced only where it is: a branch's copy leaves main's as it was.
     if (old && d.merged) setSeen(w, old.id, { status: restored ? "accepted" : "replaced" });
+    step("state");
   } catch (e) {
+    // Another command finished this one, or has taken the lock since and may be at it: what's written stands.
+    if (e instanceof Known || read(answersLock(w)) !== lock) throw e;
     for (const [file, had] of undo.reverse()) { try { if (had != null) writeFile(file, had); } catch {} }
     throw e;
   }
@@ -1875,21 +2227,24 @@ function cmdStatusChange(w, c, verb, id, flags) {
   const at = now();
   const want = { accept: "accepted", decline: "declined", reopen: "proposed" }[verb];
   if (verb === "accept") {
-    if (!["proposed", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]}, not proposed`);
+    if (!["proposed", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]}, not proposed`, 1, null, "status");
     mayAccept(w, who, d, "accept");
   }
   // Taking a decision out of force, or a proposal off the table, is the person's alone, in both modes.
   if ((verb === "decline" || verb === "reopen") && who.by !== "you") {
     fail(`Only the person ${verb === "decline" ? "declines" : "reopens"} a decision, in Specs. To change one, propose a replacement with herdr-ws-spec new and stop.`, 2, { ok: false, error: "refused", why: "person" });
   }
-  if (verb === "decline" && !["proposed", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]}, not proposed`);
+  if (verb === "decline" && !["proposed", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]}, not proposed`, 1, null, "status");
   if (verb === "reopen" && !["accepted", "declined", "deferred"].includes(d.status)) fail(`${d.id} is ${STATUS_WORD[d.status]} already`);
-  const { old, restored, files, seenBefore } = changeDecision(w, d, verb, who, at);
+  const free = holdAnswers(w, d.file, rawOf.get(d), d.id);
+  const { old, restored, files, seenBefore } = changeDecision(w, d, verb, who, at, { last: unchanged(w, d.file, rawOf.get(d), d.id), n: PHONE?.n, begin: (x) => PHONE?.begin(x) });
   let told = null;
   if (who.by === "you") {
     const wt = waiting(d, verb, seenBefore);
-    if (wt) told = toldLine(w, verb, d, wt);
+    if (wt) told = toldLine(w, verb, d, { ...wt, by: PHONE });
   }
+  PHONE?.end();
+  free();
   const verbWord = { accept: "Accept", decline: "Decline", reopen: "Reopen" }[verb];
   const committed = commitIfBranch(checkoutOf(d.file), files, verbWord, d);
   out({ ok: true, id: d.id, file: d.file, status: want, committed, ...(told ? { told } : {}) },
@@ -1905,10 +2260,15 @@ function cmdSeen(w, c, id, flags) {
 function cmdAsk(w, c, id, flags) {
   const d = resolve(c, id, flags.at);
   if (!flags.said || flags.said === true) fail('ask needs your sentence: --said "…"');
-  if (d.status !== "proposed") fail(`${d.id} is ${STATUS_WORD[d.status]}; ask for changes on a proposal`);
+  if (d.status !== "proposed") fail(`${d.id} is ${STATUS_WORD[d.status]}; ask for changes on a proposal`, 1, null, "status");
   const wt = waiting(d, "changes");
   if (!wt) fail(`nobody to ask: ${d.id} wasn't proposed by an agent with a terminal`, 1, { ok: false, id: d.id, error: "nobody" });
-  const told = toldLine(w, "changes", d, { ...wt, said: String(flags.said) });
+  const free = holdAnswers(w, d.file, rawOf.get(d), d.id);
+  PHONE?.begin({ file: d.file });
+  // sum: the text it was asked about (specfacts.js changesAsked).
+  const told = toldLine(w, "changes", d, { ...wt, said: String(flags.said), sum: sumOf(rawOf.get(d)), by: PHONE });
+  PHONE?.end();
+  free();
   out({ ok: true, id: d.id, file: d.file, status: d.status, committed: false, told }, `Asked ${wt.to} for changes to ${d.id}.`);
 }
 
@@ -2025,13 +2385,13 @@ const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return f
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const specStateFile = (w) => `${stateDir(w)}/.specs.json`;
 const readSpecState = (w) => { try { return JSON.parse(read(specStateFile(w)) ?? "{}") ?? {}; } catch { return {}; } };
-function setSpecState(w, id, entry) {
+const setSpecState = (w, id, entry) => rewrite(w, specStateFile(w), () => {
   const all = readSpecState(w);
-  const next = { ...(all[id] ?? {}), ...entry };
+  const next = answeredAnew(all[id], { ...(all[id] ?? {}), ...entry }, entry);
   for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
   all[id] = next;
-  writeFile(specStateFile(w), JSON.stringify(all, null, 2) + "\n");
-}
+  return JSON.stringify(all, null, 2) + "\n";
+});
 const prsState = () => { try { return JSON.parse(read(`${HOME}/.herdr/runner/prs.json`) ?? "{}")?.items ?? {}; } catch { return {}; } };
 
 // A file's text, or null when it isn't text (a PDF, bytes that aren't UTF-8, a NUL byte).
@@ -2284,7 +2644,7 @@ function collectSpecs(w, opts = {}) {
       // met: those with nothing left to check by hand; handChecks: met but waiting for one.
       criteria: { total: p.criteria.length, met: Object.entries(verdicts).filter(([n, v]) => v === "met" && !hand.includes(Number(n))).length, differs: Object.values(verdicts).filter((v) => v === "differs").length, handChecks: hand.length },
       quotes: { total: quotes.length, found: quotes.filter((q) => q.found === true).length, gone: quotes.filter((q) => q.found === false).length, unchecked: quotes.filter((q) => q.found === null).length },
-      open: p.open.length, agent, changed_at: changed,
+      open: p.open.length, unanswered: p.open.filter((q) => !q.answer).length, agent, changed_at: changed,
       changedAfterAccept: F.changedAfterAccept(p.status, st, e.text),
       wasAcceptedAt: p.status === "proposed" ? st.was_accepted_at ?? null : null,
       // What it can't be proposed or accepted without (specfacts.js specMissing, the rule spec check uses): Specs
@@ -2297,6 +2657,8 @@ function collectSpecs(w, opts = {}) {
     sp.diagrams = dg.diagrams;
     if (dg.problems.length) sp.diagramProblems = dg.problems;
     sp.origin = F.specOriginOf({ status: sp.status, accepted_by: sp.accepted_by, proposed_by: sp.proposed_by }, st, { committed: e.checkout === "main" && e.committed === true });
+    const from = sp.status === "accepted" && !sp.error ? acceptedFrom(w, st, sp.id) : null;
+    if (from) sp.accepted_from = from;
     if (e.alsoIn) sp.alsoIn = e.alsoIn;
     if (sp.withdrawn_at && st.withdrawn) sp.withdrawn = withdrawnFacts(e.id, st.withdrawn, decision, c.seen);
     sp.seen = Boolean(state[e.id]);
@@ -2318,17 +2680,19 @@ function collectSpecs(w, opts = {}) {
 }
 
 // .specs.json brought up to date with what this look found: status, and "outside" once a spec
-// turns accepted with nobody recorded.
+// turns accepted with nobody recorded. Under the answers' lock, as noteSeen.
 function noteSpecsSeen(w, all) {
   const at = now();
-  const state = readSpecState(w);
-  let changed = false;
-  for (const { sp } of all.specs) {
-    if (sp.error || !sp.merged) continue;
-    const next = F.nextSpecSeen(sp, state[sp.id], at);
-    if (next) { state[sp.id] = next; changed = true; }
-  }
-  if (changed) { try { writeFile(specStateFile(w), JSON.stringify(state, null, 2) + "\n"); } catch {} }
+  const due = (state) => all.specs.filter(({ sp }) => !sp.error && sp.merged && F.nextSpecSeen(sp, state[sp.id], at));
+  if (!due(all.state).length) return;
+  try { fs.mkdirSync(stateDir(w), { recursive: true }); } catch {}
+  const free = lockAt(answersLock(w), stateDir(w), null, null);
+  if (!free) return;
+  try {
+    const state = readSpecState(w), list = due(state).filter((s) => read(s.sp.file) === s.entry.text);
+    for (const { sp } of list) state[sp.id] = answeredAnew(state[sp.id], F.nextSpecSeen(sp, state[sp.id], at));
+    if (list.length) writeFile(specStateFile(w), JSON.stringify(state, null, 2) + "\n", stillMine(w));
+  } catch {} finally { free(); }
 }
 
 // One spec: its full id, or its slug when only one spec has it; --at picks it by file.
@@ -2422,7 +2786,7 @@ function commitOnSpecBranch(checkout, files, verb, d) {
   const rel = files.filter(Boolean).map((f) => path.relative(real(checkout), real(f))).filter((r) => r && !r.startsWith("..") && !path.isAbsolute(r));
   if (!rel.length) return false;
   if (git(checkout, ["add", "--", ...rel], 15000).code !== 0) return false;
-  return git(checkout, ["commit", "-q", "-m", msg, "--", ...rel], 30000).code === 0;
+  return git(checkout, ["commit", "-q", "-m", msg, "--", ...rel], 30000, commitEnv()).code === 0;
 }
 
 const SPEC_WORD = { shaping: "being shaped", proposed: "proposed", accepted: "accepted", declined: "declined" };
@@ -2459,9 +2823,9 @@ function cmdSpecList(w, all) {
 }
 
 function toldShape(t) {
-  const { key, what, said, to, terminal, at, told_at, noted_at, card, nobody, ended, answers } = t;
+  const { key, what, said, to, terminal, at, told_at, noted_at, card, nobody, ended, answers, from } = t;
   return { key, what, said: said ?? null, to: to ?? null, ...(terminal ? { terminal } : {}), at, ...(told_at ? { told_at } : {}), ...(noted_at ? { noted_at } : {}), ...(card ? { card } : {}), ...(nobody ? { nobody } : {}),
-    ...(ended === true ? { ended: true } : {}),
+    ...(ended === true ? { ended: true } : {}), ...(from ? { from } : {}),
     ...(Array.isArray(answers) ? { answers } : {}) };
 }
 
@@ -2511,8 +2875,9 @@ function cmdSpecShow(w, all, id, flags) {
   const fullBody = F.bodyText(s.entry.text);
   // With --slice the body leaves out Clarifications and the criteria (listed above, those of the slices only).
   const sliceBody = only ? F.slicesTableOnly(F.withoutSection(F.withoutSection(fullBody, "Clarifications"), "Acceptance criteria"), only) : fullBody;
+  const from = answersFrom(w, sp.id, sp.proposed_at);
   const json = {
-    ...sp, criteria, failures, ...(gone.length ? { failuresGone: gone } : {}), slices: s.slices.filter(keepSlice), open: p.open, openRound: p.openRound, clarifications: only ? null : p.clarifications, told,
+    ...sp, ...(from.length ? { from } : {}), criteria, failures, ...(gone.length ? { failuresGone: gone } : {}), slices: s.slices.filter(keepSlice), open: p.open, openRound: p.openRound, clarifications: only ? null : p.clarifications, told,
     text: brief ? null : sliceBody, lines: s.entry.text.split("\n").slice(0, 12), ...(only ? { only } : {}), ...(brief ? { brief: true } : {}),
   };
   const L = [`${sp.id}: ${sp.title}`, `Status: ${sp.error ? `can't be read (${sp.error})` : SPEC_WORD[sp.status]}${specNote(sp) && !sp.error ? ` (${specNote(sp)})` : ""}`, `File: ${sp.file}`];
@@ -2624,6 +2989,9 @@ function cmdSpecNew(w, all, pos, flags) {
       taken.add(slug); slug = F.freeSlug(slug, taken);
     }
   }
+  let free;
+  try { free = waitForAnswers(w); } // before anything is written
+  catch (e) { if (!madeTree || e?.code !== "BUSY") throw e; fail(`Another answer is being written, so the spec wasn't. Its worktree is there: run spec new again in ${madeTree}.`, 3, { ok: false, error: "busy", worktree: madeTree }); }
   fs.mkdirSync(base, { recursive: true });
   // The folder is the claim: two at once can't both make it.
   for (let i = 0; ; i++) {
@@ -2635,6 +3003,7 @@ function cmdSpecNew(w, all, pos, flags) {
   const documents = flags.documents && flags.documents !== true ? String(flags.documents).split(",").map((x) => x.trim()).filter(Boolean) : [];
   writeFile(file, F.specSkeleton({ title, by: who.by, documents, repo }));
   setSpecState(w, id, { status: "shaping", first_at: now(), proposed_at: new Date().toISOString(), proposed_tab: who.tab ?? undefined, card: card?.id ?? undefined });
+  free();
   const committed = commitOnSpecBranch(checkout, [file], "Start spec", { id, title });
   out({ id, file, branch: checkout ? branch : null, committed, ...(madeTree ? { worktree: madeTree } : {}) },
     madeTree ? `${id}\nWritten on its own branch ${branch}, in a new worktree: ${madeTree}\nEdit ${file} there; its pull request brings it to main.` : `${id}\n${file}`);
@@ -2659,13 +3028,15 @@ function cmdSpecPropose(w, all, id, flags) {
   if (s.sp.withdrawn_at) { fields.withdrawn_at = undefined; fields.accepted_by = null; fields.accepted_at = null; }
   const next = F.withSpecFront(s.entry.text, fields);
   if (next == null) fail(`${s.sp.file} has no front matter`, 2);
-  if (next !== s.entry.text) writeFile(s.sp.file, next);
   const card = cardOfTerminal(w, who.terminal, who.tab);
+  const free = holdAnswers(w, s.sp.file, s.entry.text, s.sp.id);
+  if (next !== s.entry.text) writeFile(s.sp.file, next, unchanged(w, s.sp.file, s.entry.text, s.sp.id));
   setSpecState(w, s.sp.id, {
     status: "proposed", proposed_at: new Date().toISOString(), withdrawn: undefined,
     ...(who.by !== "you" ? { proposed_tab: who.tab ?? undefined, ...(card ? { card: card.id } : {}) } : {}),
     ...(was === "accepted" ? { was_accepted_at: s.sp.accepted_at ?? now().slice(0, 10), accepted_ts: undefined, accepted_sum: undefined } : {}),
   });
+  free();
   const committed = next !== s.entry.text && commitOnSpecBranch(checkoutOf(s.sp.file), [s.sp.file], "Propose spec", s.sp);
   if (s.sp.withdrawn_at) dropped.push(...reading.map(endCheck).filter(Boolean));
   out({ ok: true, id: s.sp.id, file: s.sp.file, status: "proposed", problems: [], notChecked, notes, committed, ...(dropped.length ? { dropped } : {}) },
@@ -2683,9 +3054,24 @@ function specWaiting(s, state) {
 function specToldLine(w, what, sp, extra) {
   const at = new Date().toISOString();
   const line = { key: `${sp.id}|${what}|${at}`, spec: sp.id, id: sp.id, what, said: extra.said ?? null, title: sp.title, to: extra.to, terminal: extra.terminal,
-    tab: extra.tab ?? null, card: extra.card ?? null, proposed_at: extra.proposed_at ?? null, ...(extra.answers ? { answers: extra.answers } : {}), at };
+    tab: extra.tab ?? null, card: extra.card ?? null, proposed_at: extra.proposed_at ?? null, ...(extra.answers ? { answers: extra.answers } : {}), ...fromPhone(extra.by), at };
+  PHONE?.still();
+  const had = toldBefore(w, extra.by);
+  if (had) return { key: had.key };
   appendLine(`${stateDir(w)}/told.jsonl`, line);
+  step("told");
   return { key: line.key };
+}
+
+// What an accept or a decline leaves beside the spec's file: Herdr's own record, and the line for the agent that waits.
+// sum: the accepted text's own (specFingerprint).
+function specAnswered(w, verb, s, { sum, by = null }) {
+  const wt = specWaiting(s, readSpecState(w));
+  setSpecState(w, s.sp.id, verb === "accept"
+    ? { status: "accepted", seen_at: now(), kept: true, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_sum: sum, was_accepted_at: undefined, withdrawn: undefined, signed: by?.n }
+    : { status: "declined", origin: undefined, accepted_ts: undefined, accepted_sum: undefined, withdrawn: undefined, signed: undefined });
+  step("state");
+  return wt ? specToldLine(w, verb === "accept" ? "spec-accept" : "spec-decline", s.sp, { ...wt, by }) : null;
 }
 
 // accept, decline, ask: the person's answers, from Specs (--me). An agent is refused, in both accept modes.
@@ -2694,36 +3080,41 @@ function cmdSpecAnswer(w, all, verb, id, flags) {
   const s = resolveSpec(all, id, flags.at);
   const sp = s.sp;
   if (sp.error) fail(`${sp.id} can't be read: ${sp.error}`);
-  const state = readSpecState(w);
   if (verb === "ask") {
     if (!flags.said || flags.said === true) fail('ask needs your sentence: --said "…"');
-    if (sp.status === "declined") fail(`${sp.id} is declined; nothing to change`);
-    const wt = specWaiting(s, state);
+    if (sp.status === "declined") fail(`${sp.id} is declined; nothing to change`, 1, null, "status");
+    const wt = specWaiting(s, readSpecState(w));
     if (!wt) fail(`nobody to ask: ${sp.id} wasn't proposed by an agent with a terminal`, 1, { ok: false, id: sp.id, error: "nobody" });
-    const told = specToldLine(w, "spec-changes", sp, { ...wt, said: String(flags.said) });
+    const free = holdAnswers(w, sp.file, s.entry.text, sp.id);
+    PHONE?.begin({ file: sp.file });
+    const told = specToldLine(w, "spec-changes", sp, { ...wt, said: String(flags.said), by: PHONE });
+    PHONE?.end();
+    free();
     out({ ok: true, id: sp.id, file: sp.file, status: sp.status, committed: false, told }, `Asked ${wt.to} for changes to ${sp.id}.`);
     return;
   }
   let fields;
   if (verb === "accept") {
-    if (sp.status !== "proposed") fail(`${sp.id} is ${SPEC_WORD[sp.status]}, not proposed`);
+    if (sp.status !== "proposed") fail(`${sp.id} is ${SPEC_WORD[sp.status]}, not proposed`, 1, null, "status");
     // Nothing to build without slices and criteria: refused, as Specs keeps Accept off (spec check's rule).
     if (sp.missing?.length) fail(`${sp.missing.map((m) => m.why).join(" ")} Ask for changes first.`, 2, { ok: false, error: "missing", missing: sp.missing });
     if (sp.proposes.length) fail(`Accept or decline ${sp.proposes[0]} first: the slices build on it.`, 2, { ok: false, error: "waiting", ids: sp.proposes });
     fields = { status: "accepted", accepted_by: "you", accepted_at: now().slice(0, 10), withdrawn_at: undefined };
   } else {
-    if (!["proposed", "shaping"].includes(sp.status)) fail(`${sp.id} is ${SPEC_WORD[sp.status]}, not proposed`);
+    if (!["proposed", "shaping"].includes(sp.status)) fail(`${sp.id} is ${SPEC_WORD[sp.status]}, not proposed`, 1, null, "status");
     fields = { status: "declined", accepted_by: null, accepted_at: null, withdrawn_at: undefined };
   }
   const next = F.withSpecFront(s.entry.text, fields);
   if (next == null) fail(`${sp.file} has no front matter`);
-  writeFile(sp.file, next);
+  const free = holdAnswers(w, sp.file, s.entry.text, sp.id);
+  const sum = F.specFingerprint(next);
+  PHONE?.begin({ file: sp.file, was: s.entry.text, to: next, sum });
+  writeFile(sp.file, next, unchanged(w, sp.file, s.entry.text, sp.id));
+  step("file");
+  const told = specAnswered(w, verb, s, { sum, by: PHONE });
+  PHONE?.end();
+  free();
   const committed = commitOnSpecBranch(checkoutOf(sp.file), [sp.file], verb === "accept" ? "Accept spec" : "Decline spec", sp);
-  setSpecState(w, sp.id, verb === "accept"
-    ? { status: "accepted", seen_at: now(), kept: true, origin: "herdr", accepted_ts: new Date().toISOString(), accepted_sum: F.specFingerprint(next), was_accepted_at: undefined, withdrawn: undefined }
-    : { status: "declined", origin: undefined, accepted_ts: undefined, accepted_sum: undefined, withdrawn: undefined });
-  const wt = specWaiting(s, state);
-  const told = wt ? specToldLine(w, verb === "accept" ? "spec-accept" : "spec-decline", sp, wt) : null;
   out({ ok: true, id: sp.id, file: sp.file, status: fields.status, committed, ...(told ? { told } : {}) },
     `${sp.id} is ${fields.status}${committed ? " (committed on its branch)" : ""}.`);
 }
@@ -3023,16 +3414,18 @@ function cmdSpecWithdraw(w, all, id, flags) {
   const rec = { at: asked, ...(built ? { built } : {}), front: { accepted_by: s.parsed.accepted_by, accepted_at: s.parsed.accepted_at },
     was: { accepted_ts: st.accepted_ts, accepted_sum: st.accepted_sum, origin: st.origin },
     decisions: todo.rows.map((r) => ({ id: r.id, title: r.title, state: r.state, ...(r.state === "ask" ? { was: inForceNow(w, r.d) } : { why: r.whyAll }), ...(r.state === "check" ? { check: { at: asked } } : {}) })) };
-  try { setSpecState(w, sp.id, { withdrawn: rec }); }
-  catch (e) { no(`${sp.id} wasn't withdrawn: ${specStateFile(w)} couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" }); }
-  try { writeFile(sp.file, next); }
-  catch (e) {
-    try { setSpecState(w, sp.id, { withdrawn: st.withdrawn }); } catch {}
-    no(`${sp.id} wasn't withdrawn: its file couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" });
-  }
   const failed = [];
   const note = (entry) => { try { setSpecState(w, sp.id, entry); return null; } catch (e) { return e; } };
-  note({ status: "declined", origin: undefined, accepted_ts: undefined, accepted_sum: undefined });
+  // Under one lock, so that the record never says accepted of a file that's withdrawn because someone else had it there.
+  let what = specStateFile(w);
+  try {
+    withAnswers(w, () => {
+      setSpecState(w, sp.id, { withdrawn: rec });
+      what = "its file";
+      try { writeFile(sp.file, next); } catch (e) { note({ withdrawn: st.withdrawn }); throw e; }
+      note({ status: "declined", origin: undefined, accepted_ts: undefined, accepted_sum: undefined });
+    });
+  } catch (e) { no(`${sp.id} wasn't withdrawn: ${what} couldn't be written (${writeWhy(e)}). Nothing was changed.`, 3, { ok: false, error: "write" }); }
   for (const [i, r] of todo.rows.entries()) {
     if (r.state !== "ask") continue;
     try { takeOut(w, r.d, sp.id); rec.decisions[i].state = "out"; note({ withdrawn: rec }); }
@@ -3235,9 +3628,13 @@ function cmdSpecPutBack(w, all, id, flags) {
   }
   const front = rec?.front ?? { accepted_by: "you", accepted_at: now().slice(0, 10) };
   const next = F.withSpecFront(s.entry.text, { status: "accepted", accepted_by: front.accepted_by, accepted_at: front.accepted_at, withdrawn_at: undefined });
-  try { writeFile(sp.file, next); } catch (e) { fail(`${sp.title} couldn't be put back: its file couldn't be written (${writeWhy(e)}). Try again.`, 3, { ok: false, error: "write", back }); }
   const was = rec ? rec.was : { accepted_ts: new Date().toISOString(), accepted_sum: F.specFingerprint(next), origin: "herdr" };
-  setSpecState(w, sp.id, { status: "accepted", accepted_ts: was?.accepted_ts, accepted_sum: was?.accepted_sum, origin: was?.origin, withdrawn: undefined });
+  try {
+    withAnswers(w, () => {
+      writeFile(sp.file, next);
+      setSpecState(w, sp.id, { status: "accepted", accepted_ts: was?.accepted_ts, accepted_sum: was?.accepted_sum, origin: was?.origin, withdrawn: undefined });
+    });
+  } catch (e) { fail(`${sp.title} couldn't be put back: its file couldn't be written (${writeWhy(e)}). Try again.`, 3, { ok: false, error: "write", back }); }
   // The card, when it's still on the board: its own line, so the withdrawal's isn't the last word.
   const card = F.specCardOf(all.cards, sp.id), unsaid = card ? noteCard(card, W.backLine(sp.title)) : null;
   // An agent still reading for it: nobody waits for its answer now (the record it would go in is gone).
@@ -3276,12 +3673,12 @@ function cmdSpecDelete(w, all, id, flags) {
   const gone = { spec: sp.id, deleted: true, at: new Date().toISOString() };
   step("Its answers couldn't be put away", () => appendLine(`${stateDir(w)}/reviews.jsonl`, gone));
   if (told) step("What agents were told about it couldn't be put away", () => appendLine(`${stateDir(w)}/told.jsonl`, gone));
-  step("Its record couldn't be put away", () => { const st = readSpecState(w); if (sp.id in st) { delete st[sp.id]; writeFile(specStateFile(w), JSON.stringify(st, null, 2) + "\n"); } });
-  step("The marks of its withdrawal couldn't be taken off its decisions", () => {
+  step("Its record couldn't be put away", () => rewrite(w, specStateFile(w), () => { const st = readSpecState(w); if (!(sp.id in st)) return null; delete st[sp.id]; return JSON.stringify(st, null, 2) + "\n"; }));
+  step("The marks of its withdrawal couldn't be taken off its decisions", () => rewrite(w, `${stateDir(w)}/.seen.json`, () => {
     const seen = readSeen(w), its = Object.values(seen).filter((x) => String(x?.withdrawn_with ?? "").toLowerCase() === sp.id.toLowerCase());
     for (const x of its) delete x.withdrawn_with;
-    if (its.length) writeFile(`${stateDir(w)}/.seen.json`, JSON.stringify(seen, null, 2) + "\n");
-  });
+    return its.length ? JSON.stringify(seen, null, 2) + "\n" : null;
+  }));
   for (const d of sp.diagrams ?? []) for (const x of ["html", "key"]) step(`${d.name}'s page couldn't be removed`, () => fs.rmSync(`${renderedDir(w)}/${d.render}.${x}`, { force: true }));
   const marked = [];
   for (const k of all.cards.filter(mine)) {
@@ -3322,6 +3719,7 @@ function cmdSpecAnswers(w, all, pos, flags) {
   // Written over the text just read: a file that changed since (the agent writing) is read again first.
   const d = new Date(), pad = (n) => String(n).padStart(2, "0");
   const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const free = holdAnswers(w, sp.file, null, sp.id);
   const text = read(sp.file);
   if (text == null) fail(`${sp.file} can't be read; nothing written.`, 1, { ok: false, error: "unreadable", id: sp.id });
   if (text !== s.entry.text) {
@@ -3330,17 +3728,23 @@ function cmdSpecAnswers(w, all, pos, flags) {
   }
   const next = F.withAnswers(text, plan.answers, date);
   if (next == null) fail(`${sp.id}'s Open questions changed while it was read; nothing written. Look at them again.`, 1, { ok: false, error: "changed", id: sp.id });
-  if (next !== text) writeFile(sp.file, next);
+  PHONE?.begin({ file: sp.file, was: text, to: next });
+  if (next !== text) writeFile(sp.file, next, unchanged(w, sp.file, text, sp.id));
+  step("file");
   // The agent that proposed it, with a terminal: a pending line in told.jsonl, as Specs' other answers write it. The
   // CLI doesn't ask hc whether that agent is still there: the switcher's tick decides (typed when it's free; the gone
   // or ended outcome when it isn't), so Specs and the CLI can't disagree. --save (Specs' Save answers, the agent ended
   // as Specs saw it): the lines alone, nobody told and nothing in told.jsonl; Carry on with an agent… reads them.
   const save = flags.save === true;
   const wt = save ? null : specWaiting(s, readSpecState(w));
-  const told = wt ? specToldLine(w, "spec-answers", sp, { ...wt, answers: plan.answers, said: plan.answers.map((a) => `Q${a.n}${a.letter ? `=${a.letter}` : ""}${a.note ? `: ${a.note}` : ""}`).join("; ") }) : null;
+  const told = wt ? specToldLine(w, "spec-answers", sp, { ...wt, ...answersTold(plan.answers), by: PHONE }) : null;
+  PHONE?.end();
+  free();
   const tell = wt ? { to: `${wt.to} ${wt.terminal}` } : { nobody: save ? "they're saved for the agent that carries on" : "no agent is shaping it" };
   out({ ok: true, id: sp.id, file: sp.file, date, answers: plan.answers, ...(told ? { told } : { nobody: tell.nobody }) }, F.answerWords(sp.id, plan.answers, tell));
 }
+
+const answersTold = (answers) => ({ answers, said: answers.map((a) => `Q${a.n}${a.letter ? `=${a.letter}` : ""}${a.note ? `: ${a.note}` : ""}`).join("; ") });
 
 // spec cards <id> [--card ID] [--plan]: the spec's one card on the board (ADR: a spec is one board card, its slices are
 // rows of its `## Slices` table). The card, in criterion 1's order (specfacts.js specCardPlan): --card (or --parent),
@@ -4881,7 +5285,7 @@ function cmdSpec(w, pos, flags) {
 // How many words each command takes after its name (none listed: as many as given). One more is
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish. spec start and spec done take any
 // number of slices (one the spec hasn't is refused by name); spec review --batch takes the id and the file.
-const TAKES = { list: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
+const TAKES = { list: 0, signed: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
 const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1, "spec withdraw": 1, "spec put-back": 1, "spec delete": 1, "spec settle": 3, "spec code-check": 1, "spec found": 3 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
@@ -5091,6 +5495,10 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                when none is named): rendered into maps/.rendered/ by unmodified Archify when its
                                page is missing or older than the JSON (render: always), and opened. A diagram
                                Archify refuses exits 1 with Archify's words; the last page stays
+  signed                       for Herdr's part for phones: an answer that a phone on this Mac's list signed, as one JSON
+                               object on stdin ({ text, sig }, base64). Counts once, and only for the text it was signed
+                               for; --at names the file where an id is in more than one
+  signed --did <n> --phone <id>   what became of the press with that number. One that never came can't count any more
 
 Every command takes --workspace ID and --json. Agents: never pass --me.`;
 
@@ -5103,6 +5511,7 @@ function main() {
   const cmd = pos.shift();
   if (!cmd || cmd === "help" || flags.help) { process.stdout.write(HELP + "\n"); return; }
   guardMe(flags);
+  ME = Boolean(flags.me);
   const silent = cmd === "agent-block" || cmd === "titles" || (cmd === "check" && flags.pr !== undefined);
   const id = flags.workspace && flags.workspace !== true ? String(flags.workspace) : workspaceOf(process.cwd());
   if (!id || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) { if (silent) process.exit(0); fail("this folder isn't in a Herdr workspace; pass --workspace ID"); }
@@ -5113,6 +5522,7 @@ function main() {
   if (cmd === "set") return cmdSet(w, pos, flags);
   if (cmd === "off") return cmdOff(w, flags);
   const s = specsOn(w);
+  if (cmd === "signed") return cmdSigned(w, flags, s.on);
   if (!s.on) {
     if (silent) process.exit(0);
     // Off, in words a view can show as they are ("message"): a workspace.jsonc that doesn't parse is
@@ -5156,5 +5566,6 @@ try {
 }
 catch (e) {
   if (process.argv.includes("agent-block") || process.argv.includes("titles")) process.exit(0);
+  if (e?.code === "BUSY") fail("Another answer is being written just now. Try again.", 3, { ok: false, error: "busy" });
   fail(String(e?.message ?? e));
 }
