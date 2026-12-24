@@ -10,6 +10,11 @@ import { DIR as CONNECTORS_DIR } from "./connfacts.js";
 import { WORKS, costsPath, costsLock, damagedPath, parseCosts, serializeCosts, emptyCosts, NEW_FILE, counted } from "./costfacts.js";
 
 const TRIES = 3;
+// The two ways Herdr's readTextFile says that a file which is there isn't text (herdr-app mod_files.rs). Any other error may
+// pass, and says nothing about the file. The runner's own gives null instead, and reads any bytes.
+export const notText = (e) => /did not contain valid UTF-8|Text file exceeds 1 MiB/.test(String(e?.message ?? e));
+// A damaged file is copied aside, then the new one takes its place in one move: a stop anywhere leaves it or the mark.
+const SET_ASIDE = `umask 077; cp "$1" "$2" && printf %s "$3" >"$1.new" && mv "$1.new" "$1"`;
 // Exit 3: the agent's folder is gone, and with it what it cost.
 const TAKE = `[ -d "\${1%/*}" ] || exit 3\n${LOCK_SH}`;
 // The log's lines of one agent's reads from a time on, that one included: thousands of lines are kept, and few are new.
@@ -118,15 +123,13 @@ export class Costs {
     const now = this.clock();
     let text = null, got;
     try { text = await this.readTextFile(path); got = parseCosts(text); }
-    catch (e) {
-      // One that can be read, but not as text, is damaged. One that can't be read at all is left alone.
-      if ((await this.exec("test", ["-r", path])).code !== 0) throw e;
-      got = { corrupt: "not text" };
-    }
+    // Any other error is thrown: the run is kept and tried again, and the file is left alone.
+    catch (e) { if (!notText(e)) throw e; got = { corrupt: "not text" }; }
     if (got?.corrupt) {
-      await this.sh('mv "$1" "$2"', path, damagedPath(this.home(), a, now));
+      text = NEW_FILE(now);
+      await this.sh(SET_ASIDE, path, damagedPath(this.home(), a, now), text);
       this.log(`costs: ${a.ws}/${a.id}: its file was damaged (${got.corrupt}) and is set aside`);
-      text = null; got = { fresh: true, damaged: now };
+      got = { fresh: true, damaged: now };
     }
     if (text === null) { text = NEW_FILE(got?.damaged ?? null); await this.sh('umask 077; set -C; printf %s "$2" >"$1"', path, text); }
     // Another agent's of that name: this one starts at nothing.

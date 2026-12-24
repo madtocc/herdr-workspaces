@@ -47,7 +47,7 @@ export function claudeCost(stdout) {
 // account refused it, "model" when its model isn't there.
 export function spentOf({ provider, asked = null, r = null, error = null, kind = null }) {
   const claude = provider === "claude", none = { model: claude ? asked ?? provider : provider, usd: null };
-  if (error !== null) return /took longer|printed over/i.test(error) ? none : null;
+  if (error !== null) return /took longer|printed over|was stopped/i.test(error) ? none : null;
   const c = claude ? claudeCost(r?.stdout) : { usd: null, model: null };
   if (c.usd === null && (["access", "plan", "model"].includes(kind) || [126, 127].includes(r?.code))) return null;
   return { model: c.model ?? none.model, usd: c.usd, ...(claude && !asked && c.model ? { usual: c.model } : {}) };
@@ -160,10 +160,14 @@ export function money(usd) {
 }
 // A sum as it's shown: a dash when none of its runs has a cost, which isn't $0.
 export const amount = (s) => (s.n > 0 && s.none === s.n ? "—" : money(s.usd));
+// A kind of work that runs now on a program that gives no cost: with no run that has one, its sum is a dash, never $0.
+const noPrice = (v, w) => (v.runs[w] && v.runs[w].provider !== "claude" ? v.runs[w].provider : null);
+const unpriced = (v) => ["sorting", "writing"].some((w) => noPrice(v, w));
+const shown = (s, mute) => (mute && s.n === s.none ? "—" : amount(s));
 const andList = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l.at(-1)}`);
 // "96 times, about $0.03 each"
-export function timesWords(s, mute = {}) {
-  if (!s.n) return "None yet";
+export function timesWords(s, mute = {}, on = null) {
+  if (!s.n) return on ? `None yet. ${PROVIDER_NAMES[on] ?? on} gives no cost` : "None yet";
   const times = `${commas(s.n)} ${s.n === 1 ? "time" : "times"}`, by = Object.keys(mute).filter((k) => mute[k] > 0).map((k) => PROVIDER_NAMES[k]), whole = s.n - s.none;
   const why = by.length && Object.values(mute).reduce((x, y) => x + y, 0) === s.none ? `${andList(by)} ${by.length === 1 ? "gives" : "give"} no cost` : null;
   if (!whole) return why ? `${times}. ${why}` : `${times}, without a cost`;
@@ -198,7 +202,7 @@ const clock = (t) => { const d = new Date(t), two = (n) => String(n).padStart(2,
 
 const thisMonth = (v, t) => t !== null && dayKey(t).slice(0, 7) === v.day.slice(0, 7);
 // Whether this month's sum leaves something out: runs without a cost, some that couldn't be saved, or a file set aside.
-export const partly = (v) => v.month.none > 0 || v.broken || thisMonth(v, v.damaged) || thisMonth(v, v.unsaved?.at ?? null);
+export const partly = (v) => unpriced(v) || v.month.none > 0 || v.broken || thisMonth(v, v.damaged) || thisMonth(v, v.unsaved?.at ?? null);
 // Whether the page has anything to say of it.
 export const hasCost = (v) => Boolean(v && (v.all.n || v.damaged || v.broken || v.unsaved));
 // The page's top line: { main, rest }, or null before anything was counted.
@@ -206,7 +210,7 @@ export function topWords(v) {
   if (!hasCost(v)) return null;
   if (!v.all.n) return { main: "", rest: "Some of its cost is missing" };
   const first = !v.damaged && v.since !== null && dayKey(v.since) === v.day && v.all.n === v.today.n;
-  return { main: amount(v.today), rest: `today${first ? ", its first" : ` · ${amount(v.month)} in ${monthName(v.day)}`}${partly(v) ? ", partly counted" : ""}` };
+  return { main: shown(v.today, unpriced(v)), rest: `today${first ? ", its first" : ` · ${shown(v.month, unpriced(v))} in ${monthName(v.day)}`}${partly(v) ? ", partly counted" : ""}` };
 }
 const NAMES = { reading: "Reading", sorting: "Sorting", writing: "Writing", research: "Research" };
 export const workName = (w) => NAMES[w];
@@ -225,7 +229,7 @@ export function noteWords(v) {
     else out.push(`${sum} since ${dateWords(day, v.day)}${less}.`);
   }
   if (v.unsaved) out.push(`Some of the cost is missing: ${runs(v.unsaved.n)} couldn't be saved, the last one ${dateWords(dayKey(v.unsaved.at), v.day) === "today" ? "today" : `on ${dateWords(dayKey(v.unsaved.at), v.day)}`} at ${clock(v.unsaved.at)}.`);
-  if (v.all.n) out.push("At list price: it counts toward your Claude plan and isn't billed apart.");
+  if (v.all.n > v.all.none) out.push("At list price: it counts toward your Claude plan and isn't billed apart.");
   return out;
 }
 
@@ -269,8 +273,8 @@ export function costRows(v, { assistant = false, sources = [] } = {}) {
     writing: assistant ? "Replies, and answers in the chat" : "Answers and drafts in the chat", research: assistant ? "What it looks up by itself" : "From when it was your assistant" };
   const rows = WORKS.filter((w) => w !== "research" || assistant || v.works.research.month.n).map((w) => {
     const x = v.works[w], own = w !== "research" || assistant;
-    return { work: w, name: workName(w), what: what[w], times: timesWords(x.month, x.mute), on: w === "reading" ? (read.length || x.month.n ? "Haiku" : "No model") : !own ? "" : runsOnWords(v.runs[w]), effort: own && v.runs[w]?.effort ? `${v.runs[w].effort} effort` : "",
-      change: own && w !== "reading" && SUPPORTED_PROVIDERS.includes(v.runs[w]?.provider), today: amount(x.today), month: amount(x.month) };
+    return { work: w, name: workName(w), what: what[w], times: timesWords(x.month, x.mute, noPrice(v, w)), on: w === "reading" ? (read.length || x.month.n ? "Haiku" : "No model") : !own ? "" : runsOnWords(v.runs[w]), effort: own && v.runs[w]?.effort ? `${v.runs[w].effort} effort` : "",
+      change: own && w !== "reading" && SUPPORTED_PROVIDERS.includes(v.runs[w]?.provider), today: shown(x.today, noPrice(v, w)), month: shown(x.month, noPrice(v, w)) };
   });
-  return { rows, last: { name: partly(v) ? "Counted" : "Together", today: amount(v.today), month: amount(v.month) } };
+  return { rows, last: { name: partly(v) ? "Counted" : "Together", today: shown(v.today, unpriced(v)), month: shown(v.month, unpriced(v)) } };
 }

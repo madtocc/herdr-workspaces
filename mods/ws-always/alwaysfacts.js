@@ -1754,14 +1754,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
   const dueToday = all.filter((f) => f.status === "open" && !f.handled && f.due && dayKey(Date.parse(f.due)) === today);
   const moved = all.filter((f) => Number(f.updated ?? 0) > since);
   const resolved = moved.filter((f) => f.status === "resolved");
-  const failing = failingSources(a, st, now), checkOf = (s) => st?.checks?.[s.id];
+  const failing = failingSources(a, st, now), { unread, unsorted } = failingBy(a, st, now), checkOf = (s) => st?.checks?.[s.id];
   const partly = a?.paused ? [] : arr(a?.sources).filter((s) => !failing.includes(s) && missingOf(checkOf(s)).length && sourceWatched(a, s.id, now));
-  const gaps = [...failing.map((s) => s.title), ...partly.map((s) => `${missingWords(s, checkOf(s))} (${s.title})`)];
+  const gaps = [...unread.map((s) => s.title), ...partly.map((s) => `${missingWords(s, checkOf(s))} (${s.title})`)];
   const newGap = failing.length > 0 || partly.some((s) => missingOf(checkOf(s)).some((g) => !g.part || Number(g.since ?? 0) > since));
   const watched = a?.paused ? [] : arr(a?.sources).filter((s) => sourceWatched(a, s.id, now)), behind = watched.filter((s) => isBehind(checkOf(s)));
   const passed = watched.flatMap((s) => skippedOf(s, checkOf(s), now).filter((x) => Number(x.at) > since).map((x) => `${x.text} (${s.title})`));
   const dueLine = dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${localIso(Date.parse(f.due)).slice(11, 16)})`).join("; ")}.` : null;
+  const held = failing.filter((s) => unsorted?.ids.includes(s.id)).map((s) => s.title);
   const cover = [gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
+    held.length ? `${CANT_SORT} from ${held.join("; ")}, so this says nothing about ${held.length === 1 ? "it" : "them"}.` : null,
     passed.length ? `Not read, after a long break: ${passed.join("; ")}.` : null,
     behind.length ? `Still catching up: ${behind.map((s) => s.title).join("; ")}. The newest messages come with the next checks.` : null].filter(Boolean);
   const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,

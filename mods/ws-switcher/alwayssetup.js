@@ -168,7 +168,9 @@ export class AlwaysSetup {
       return { agent: a.id, changed: changed.length };
     }
     const next = SF.committed(a, s, built, { approve: approveSource, watch: a.watches?.[0] ?? newWatch({ instruction: "" }), now: this.now() });
+    const was = store.engine(a, "sorting");
     await store.editAgent(ws, a.id, () => next);
+    if (running) await store.retryIfSortingChanged(next, was);
     // Saved: the rest only tidies up, and nothing waits on it.
     const path = SF.setupPath(store.home(), a);
     await store.writeTextFile(path, SF.serializeSetup(SF.afterCommit(next, s)), await store.read(path)).catch(() => {});

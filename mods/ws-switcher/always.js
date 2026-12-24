@@ -66,6 +66,8 @@ import {
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
+import * as SF from "./setupfacts.js";
+import { notText } from "./costs.js";
 import { isAssistant, projection, taskItems, rowsOf, connsPath } from "./assistfacts.js";
 import { parseConns } from "./usesfacts.js";
 import { AssistFiles } from "./assistfiles.js";
@@ -191,14 +193,29 @@ export class AlwaysStore {
   // What it costs, for its page: made again with every look, so a new day and a new month show without a run.
   async costOf(a, live, now) {
     const path = costsPath(this.home(), a), engine = (w, x = a) => this.engine(x, w), run = this.runner();
-    let text = null, bad = false;
-    try { text = await this.readTextFile(path); } catch { bad = true; }
-    if (this.costs.get(path)?.text !== text || bad) this.costs.set(path, { text, got: bad ? { corrupt: "not text" } : parseCosts(text) });
+    // A read that fails in passing keeps what was read last, and never says damaged.
+    let text = null, bad = false, missed = false;
+    try { text = await this.readTextFile(path); } catch (e) { if (notText(e)) bad = true; else missed = true; }
+    if (!missed && (this.costs.get(path)?.text !== text || bad)) this.costs.set(path, { text, got: bad ? { corrupt: "not text" } : parseCosts(text) });
     // What this window couldn't save is said from here when the state couldn't be written either.
     const st = live == null ? null : parseState(live), told = st && !st.corrupt && belongsTo(a, st) ? unsavedOf(st) : null;
-    return costView(this.costs.get(path).got, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, { ...engine(w), def: engine(w, { ...a, work: null }) }])) });
+    const on = await this.asRun(a);
+    return costView(this.costs.get(path)?.got ?? null, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, { ...engine(w, on), def: engine(w, { ...on, work: null }) }])) });
   }
   engine(a, work) { return this.runner()?.engine?.(a, work) ?? engineOf(a, [], work); }
+  // The agent as what it runs on is told: one that doesn't run yet has Details' pick in its setup until Start, and its
+  // setup's chat runs on that (alwayssetup answer).
+  async asRun(a) {
+    if (runsChecks(a)) return a;
+    const { file, setup } = await this.setup.load(a, []).catch(() => ({ file: null }));
+    return SF.setupBelongs(a, file) && setup.draft ? { ...a, ...setup.draft.engine } : a;
+  }
+  // Messages that waited because the last model wasn't there are read again now, not after the next pause between checks.
+  async retryIfSortingChanged(a, was) {
+    const is = this.engine(a, "sorting");
+    if (["provider", "model", "account"].every((k) => is[k] === was[k])) return;
+    await this.editFindings(a, (st) => ({ ok: true, state: retrySorting(st) })).catch((e) => console.log(`always-on: ${String(e?.message ?? e)}`));
+  }
   // A source's pin (alwaysfacts pinSource): its program's path and its scripts' contents, or why it can't be pinned.
   scriptHash(src) { return pinSource(this.exec, src); }
   agentDir(a) { return `${this.root()}/${a.ws}/${a.id}`; }
@@ -529,12 +546,10 @@ export class AlwaysStore {
         });
       // Its next run of that kind has it. No approval and no waiting change of its setup is touched.
       case "work-model": {
-        const a0 = await this.agentOf(ws, ask.agent), was = this.engine(a0, "sorting"), on = this.engine(a0, ask.work).provider;
+        const a0 = await this.agentOf(ws, ask.agent), was = this.engine(a0, "sorting"), on = this.engine(await this.asRun(a0), ask.work).provider;
         if (on !== ask.provider) throw new Error("What it runs on changed since this was shown: look again");
         const out = await this.editAgent(ws, ask.agent, (a) => withPick(a, ask.work, { provider: on, model: ask.model ?? null, effort: ask.effort ?? null }, { levels: levelsOf(on) }));
-        const a = await this.agentOf(ws, ask.agent);
-        // Messages that waited because the last model wasn't there are read again now, not after the next pause between checks.
-        if (this.engine(a, "sorting").model !== was.model) await this.editFindings(a, (st) => ({ ok: true, state: retrySorting(st) })).catch((e) => console.log(`always-on: ${String(e?.message ?? e)}`));
+        await this.retryIfSortingChanged(await this.agentOf(ws, ask.agent), was);
         return out;
       }
       case "limit": {
