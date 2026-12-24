@@ -2443,7 +2443,7 @@ export default class Specs extends View {
         buttons.push(openFile());
     }
     out.push(...strips.flatMap((x) => [x, div().h(14)]));
-    out.push(this.head(t, d.title, subLine(d, { from: show?.from }), buttons));
+    out.push(this.head(t, d.title, subLine(d, { from: s?.from }), buttons));
     out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
 
     // It stays after all, or the agent that read for it is still there.
