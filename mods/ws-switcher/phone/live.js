@@ -166,12 +166,14 @@ class Live {
 
   // --- to the phone ---
 
-  // Whether the next byte may go. false: this just ended the line. undefined: not known at this moment.
+  // Whether the next byte may go. false: this just ended the line. undefined: not known at this moment. With the engine gone
+  // its list is empty, which says nothing of the session: still not a byte more goes, and what waits is thrown away as for a
+  // no, but the word is the one after which the phone comes back by itself.
   allowed() {
     if (this.over) return false;
     const at = this.all.gate.sessionAt(this.session, this.made, this.at), may = at === undefined ? undefined : Boolean(at); // also the end of one that's over
     if (at) this.at = at;
-    if (may === false) this.leave("not-there");
+    if (may === false) this.leave(this.all.gate.running() ? "not-there" : "not-running", true);
     return may;
   }
   out(kind, payload) { this.pass(() => this.line.send(kind, payload)); }
@@ -186,7 +188,7 @@ class Live {
   }
   // What came while it wasn't known whether the workspace is on, in its order, as soon as it is.
   async let() {
-    if (!await this.sure()) return this.leave("not-there");
+    if (!await this.sure()) return this.leave("not-there", true);
     while (this.held.length && !this.over) {
       const may = this.allowed();
       if (may === undefined) return this.let();
@@ -319,8 +321,19 @@ class Live {
   deafen() { this.deaf = this.marks.last; }
   // How it stands at this moment, for whoever is about to type: the engine's word, what's in front, and what its agent
   // asks (null for a plain terminal). That last, because it may change at any time.
-  async stand() {
-    if (!this.asked) { const [is, front] = await Promise.all([this.wire.get(this.session), this.front.look()]); return { is, front, now: null }; }
+  // prompt: also whether a plain terminal's shell stands at its prompt, when the engine still names another program: it
+  // stands there alone twice, and edits a line at the second look, which is the one that counts.
+  async stand(prompt = false) {
+    if (!this.asked) {
+      const ask = () => Promise.all([this.wire.get(this.session), this.front.look()]);
+      let [is, front] = await ask();
+      if (prompt && front?.shell && is.front !== null && is.front !== front.group) {
+        const [now, edits] = await Promise.all([ask(), this.front.edits()]);
+        [is, front] = now;
+        if (front) front.prompt = front.shell && edits;
+      }
+      return { is, front, now: null };
+    }
     const front = await this.front.look(), now = await this.asked.look();
     return { is: now.is, front, now };
   }
@@ -375,10 +388,11 @@ class Live {
     // One the engine doesn't know of: only `ps` sees it end.
     if (this.agent !== null && this.named === null && !this.changed) this.front.look().then((f) => { if (f && !f.agent && !this.over && !this.changed) { this.changed = true; this.say({ event: "program", app: null }); } }, () => {});
   }
-  // word: what the phone hears, null when its line is over already. Its size is given back before the connection goes.
-  leave(word) {
+  // word: what the phone hears, null when its line is over already. cut: nothing that still waits for it may go. Its size is
+  // given back before the connection goes.
+  leave(word, cut = false) {
     if (this.over) return this.left;
-    if (word && word !== "not-there" && !this.early && !this.alone) this.go(true); // its last screen
+    if (word && !cut && !this.early && !this.alone) this.go(true); // its last screen
     if (this.over) return this.left; // it was switched off just now
     this.over = true;
     if (this.listed) this.all.tell(this.phone, "left", this);
@@ -390,7 +404,7 @@ class Live {
     this.early = null;
     this.all.every.delete(this);
     if (this.all.by.get(this.line) === this) this.all.by.delete(this.line);
-    if (!word || this.alone) {} else if (word === "not-there") this.line.cut(word); else this.line.end(word);
+    if (!word || this.alone) {} else if (cut) this.line.cut(word); else this.line.end(word);
     // A message that's behind its text is finished first, and it's seen how it, an answer or Interrupt ended (tell.js).
     this.left = (async () => { try { await this.enter; await this.all.fits.release(this); await this.proof; } finally { this.wire?.close(); } })().catch(() => {});
     this.all.leaving.add(this.left);

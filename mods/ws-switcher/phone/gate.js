@@ -117,7 +117,7 @@ export class Gate {
     for (let i = 0; i < 3; i++) {
       if (c.kind === "session") {
         await this.settle();
-        if (!this.running()) { line.end("not-running"); return null; }
+        if (!this.running()) { line.cut("not-running"); return null; } // what waits of a session may be switched off by now
       }
       const now = this.look();
       let ok = null, word = null, on = [];
@@ -133,6 +133,7 @@ export class Gate {
       if (c.kind === "session") {
         // It may have been switched off, moved or ended meanwhile. What was done is done, and isn't done again.
         for (let n = 0; n < 5 && this.may(args.session, args.made) === undefined; n++) await this.settle();
+        if (!this.running()) { line.cut("not-running"); return null; } // then the list is empty, and that isn't "not there"
         if (!this.may(args.session, args.made)) return said("not_there");
       } else if (c.kind !== "none") {
         // What was on when it began and isn't any more may be in it, by name.

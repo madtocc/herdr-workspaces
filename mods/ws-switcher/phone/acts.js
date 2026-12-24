@@ -67,9 +67,10 @@ export class Numbers {
 
 // Why something with this mark can't go in at this moment, or null. is: how the engine says the session stands, asked just
 // now, and front: what `ps` said is in front of it at the same time. live: live.js. agent(live, mark, is): what a call asks
-// of an agent's session (null: it may); without it nothing is typed there. Nothing may wait between this and the write.
-export function whyNot(live, mark, is, front, agent = null) {
-  const other = gone(live, is, front);
+// of an agent's session (null: it may); without it nothing is typed there. key: a press's bytes (gone(), below). Nothing may
+// wait between this and the write.
+export function whyNot(live, mark, is, front, agent = null, key = null) {
+  const other = gone(live, is, front, key);
   if (other !== null) return other;
   if (live.agent !== null && !agent) return WHY.typing;
   if (live.refused !== null) return WHY.behind;
@@ -89,12 +90,19 @@ export const old = (live, mark) => { const m = live.marks.get(mark), age = m ? l
 const another = (live, is) => !is.live || is.pid !== live.pid || is.made !== live.made || is.agent !== live.named || live.changed;
 // The same for an agent that may have ended just now: the engine still names it for up to half a second.
 export const ended = (live, is) => another(live, is) || (is.front !== null && !alive(is.front));
-// Whether it's another one, by `ps` too, or typing is stopped.
-export function gone(live, is, front) {
+// Ctrl C as the one byte it is, with nothing behind it.
+const stopsIt = (key) => key.length === 1 && key[0] === 0x03;
+// Whether it's another one, by `ps` too, or typing is stopped. key: the bytes of a press, and only of a press. The engine is
+// up to half a second behind, so in a plain terminal, with no agent in front, two of them needn't wait for it: Ctrl C, which
+// says yes to nothing and has to stop a loop of short programs, and any key while the session's own shell stands at its
+// prompt (front.prompt, live.js stand()). Into a program that has just begun nothing else goes: it may be an agent that
+// neither knows yet.
+export function gone(live, is, front, key = null) {
   if (another(live, is)) return WHY.program;
   if (live.agent === null && front?.agent) { live.began(front.agent); return WHY.program; } // the engine doesn't know it yet, or not at all
   // The engine names no program when it can't read one (a root shell's, say): then there's nothing to compare.
-  if (!front || (is.front !== null && front.group !== is.front)) return WHY.program;
+  const sure = live.agent === null && key !== null && (stopsIt(key) || front?.prompt === true);
+  if (!front || (is.front !== null && front.group !== is.front && !sure)) return WHY.program;
   // For up to half a second it still names an agent that has just ended.
   if (live.agent !== null && ((live.named === null && front.agent !== live.agent) || !alive(is.front ?? front.group))) return WHY.program;
   return live.all.typing().ok ? null : WHY.typing;
@@ -155,10 +163,10 @@ export async function press(live, n, mark, bytes) {
   // only while the question is the mark's: for another agent, or in a question that opened just now, the same signs may be an
   // Esc and digits.
   const said = live.asked ? textOf(bytes) ?? "" : "", wheel = WHEEL.test(said);
-  const T = await live.typist(), mouse = wheel && takesWheel(await live.snapshot().catch(() => Buffer.alloc(0))), { is, front, now } = await live.stand();
+  const T = await live.typist(), mouse = wheel && takesWheel(await live.snapshot().catch(() => Buffer.alloc(0))), { is, front, now } = await live.stand(!stopsIt(bytes));
   if (barred(live)) return;
   const turns = Boolean(now) && mouse && TURNS.test(said), free = turns || (Boolean(now) && stops(live, now, bytes));
-  const why = whyNot(live, mark, is, front, (_live, m) => (turns ? moved(live.marks.get(m).asked, now) : free ? null : meant(live, m, now)));
+  const why = whyNot(live, mark, is, front, (_live, m) => (turns ? moved(live.marks.get(m).asked, now) : free ? null : meant(live, m, now)), bytes);
   if (why !== null) return live.refuse(n, why);
   if (now && !free && ((wheel && !mouse) || !goesIn(now.q, bytes))) return live.refuse(n, WHY.question);
   const may = live.allowed();
