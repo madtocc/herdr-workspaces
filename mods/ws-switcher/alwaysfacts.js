@@ -8,8 +8,7 @@
 // (belongsTo(), acceptDelivery()). Its project is a label only: hiding a project changes nothing here.
 //
 // Private data, never in a checkout or a vault: ~/.herdr/always-on/<ws id>/agents.json (the workspace's agents and
-// retired ids) and ~/.herdr/always-on/<ws id>/<agent id>/state.json (live) or demo.json (the bundled sample's
-// replay, so the demo never touches live progress). A file that doesn't parse is marked corrupt: it shows
+// retired ids) and ~/.herdr/always-on/<ws id>/<agent id>/state.json. A file that doesn't parse is marked corrupt: it shows
 // nothing, runs no check and can't be written back (serializeState() throws); the caller keeps it aside
 // (corruptAside()) before it starts again.
 //
@@ -118,11 +117,10 @@ export function newAgent({ ws, name, preset = null, provider = null, model = nul
   return { v: VERSION, id: aid, gen: gen ?? newGen(now), ws, name: nm.slice(0, 80), preset: eng.preset, provider: eng.provider, model: eng.model, effort: eng.effort, account: eng.account, project, created: now, mode: "setup", paused: false, watches: [] };
 }
 export const agentKey = (a) => `${a?.ws}/${a?.id}`;
-// An agent's modes: "setup" (new: its sample demo, sources added and approved, nothing checked), then "trial" (Start
+// An agent's modes: "setup" (new: what it does and reads is still being set up, nothing checked), then "trial" (Start
 // trial: checks run, nothing reaches Needs you or a notice) and "live". Only trial and live run checks. Once started,
 // its own report is what it shows, kept even when its last source is removed.
 export const runsChecks = (a) => a?.mode === "trial" || a?.mode === "live";
-export const showsDemo = (a) => !runsChecks(a);
 // What Start trial still needs: an approved source, and a cutoff its words name but don't resolve. [] when ready.
 export function startGaps(a, { approved = [] } = {}) {
   const gaps = [];
@@ -180,8 +178,8 @@ export function serializeAgentsFile(file) {
 
 // --- state ---
 
-export const statePath = (home, a, { demo = false } = {}) => `${home}/${ROOT}/${a.ws}/${a.id}/${demo ? "demo" : "state"}.json`;
-export const emptyState = () => ({ v: VERSION, gen: null, cursors: {}, seen: {}, findings: {}, checks: {}, turns: { day: null, used: 0 }, replay: -1 });
+export const statePath = (home, a) => `${home}/${ROOT}/${a.ws}/${a.id}/state.json`;
+export const emptyState = () => ({ v: VERSION, gen: null, cursors: {}, seen: {}, findings: {}, checks: {}, turns: { day: null, used: 0 } });
 export const stateFor = (a) => ({ ...emptyState(), gen: a?.gen ?? null });
 export const belongsTo = (a, st) => Boolean(a && st && !st.corrupt && st.gen && st.gen === a.gen);
 export const acceptDelivery = (a, d) => Boolean(a && d && d.agent === a.id && d.gen === a.gen && (d.ws == null || d.ws === a.ws));
@@ -327,7 +325,7 @@ const evKey = (e) => `${e.source}/${e.id}@${e.revision}`;
 // The review's ops on the state: findings made or updated, a resolution only with new evidence, a person's
 // handling and snooze kept. The page's observations count as seen and the cursor moves to `next`, together.
 // mode "trial": what it makes or raises is marked trial (shown as "would alert", never in Needs you or a notice);
-// "live" (or the demo, no mode): a finding given new evidence or raised now is live, and a trial one stays as it was.
+// "live" (or no mode): a finding given new evidence or raised now is live, and a trial one stays as it was.
 export function applyReview(st, { source, page, ops = [], now, check = true, mode = null }) {
   const findings = { ...st.findings };
   const t = typeof now === "number" ? now : Date.parse(now);
@@ -387,96 +385,6 @@ export function raiseDue(st, now, { dueWithin = DUE_WITHIN_MIN, until = null, mo
   return { state: raised.length ? { ...st, findings } : st, raised };
 }
 
-// --- the bundled sample: a two-promise thread, replayed with its recorded review (S1; S2's review is a model's) ---
-
-const DEMO_THREAD = `# Demo thread
-
-A fictional thread for Herdr's always-on agent sample.
-
-**teammate** · 08:58
-Can you send me the demo build when it's ready?
-
-**teammate** · 09:06
-Build 5 is ready.
-
-**me** · 09:08
-I will ask for the tester list by noon.
-
-**teammate** · 10:24
-Here's the tester list, all twelve names.
-`;
-export const SAMPLE = {
-  id: "sample",
-  title: "Demo thread",
-  folder: "sample",
-  until: "2026-12-25T17:00:00-03:00",
-  instruction: "Watch the demo thread until Friday at 17:00. Tell me if I owe someone a reply or if a promise is due in the next two hours. Keep the other updates for my recap.",
-  files: { "sample/demo-thread.md": DEMO_THREAD },
-  steps: [
-    {
-      at: "2026-12-21T09:00:00-03:00",
-      page: { version: 1, items: [
-        { id: "m41", thread: "demo-7", revision: 1, at: "2026-12-21T08:58:00-03:00", author: "teammate", text: "Can you send me the demo build when it's ready?", path: "sample/demo-thread.md", line: 5 },
-      ], next: "41", more: false },
-      review: { findings: [
-        { key: "demo-build", kind: "request", title: "Send the demo build", who: "teammate", status: "open", alert: "alert",
-          reason: "A teammate asked you for the demo build.", next: "Reply with the build, or say when it will be ready.", evidence: ["m41"] },
-      ] },
-    },
-    {
-      at: "2026-12-21T09:10:00-03:00",
-      page: { version: 1, items: [
-        { id: "m42", thread: "demo-7", revision: 1, at: "2026-12-21T09:06:00-03:00", author: "teammate", text: "Build 5 is ready.", path: "sample/demo-thread.md", line: 8 },
-        { id: "m43", thread: "demo-7", revision: 1, at: "2026-12-21T09:08:00-03:00", author: "me", text: "I will ask for the tester list by noon.", path: "sample/demo-thread.md", line: 11 },
-      ], next: "43", more: false },
-      review: { findings: [
-        { key: "demo-build", status: "resolved", alert: "recap", reason: "Build 5 was confirmed ready.", evidence: ["m42"] },
-        { key: "tester-list", kind: "promise", title: "Ask for the tester list by noon", who: "me", status: "open", alert: "track",
-          due: "2026-12-21T12:00:00-03:00", reason: "You promised to ask for the tester list by noon.", next: "Ask for the tester list.", evidence: ["m43"] },
-      ] },
-    },
-    { at: "2026-12-21T10:00:00-03:00", page: { version: 1, items: [], next: "43", more: false }, review: { findings: [] } },
-    {
-      at: "2026-12-21T10:30:00-03:00",
-      page: { version: 1, items: [
-        { id: "m44", thread: "demo-7", revision: 1, at: "2026-12-21T10:24:00-03:00", author: "teammate", text: "Here's the tester list, all twelve names.", path: "sample/demo-thread.md", line: 14 },
-      ], next: "44", more: false },
-      review: { findings: [
-        { key: "tester-list", status: "resolved", alert: "recap", reason: "The tester list arrived.", evidence: ["m44"] },
-      ] },
-    },
-  ],
-};
-
-// One step of the sample, as a check would run it: validate the page, skip what was seen (no turn), apply the
-// recorded review, raise deadlines at the step's time, save the cursor with the result. A step already
-// replayed only dedupes: it never moves the cursor back. Returns { ok, error, state, turns, finished, raised }.
-export function replayStep(st, sample, i, { agent, dueWithin = DUE_WITHIN_MIN } = {}) {
-  if (!st || st.corrupt) return { ok: false, error: "the saved report is damaged: it was kept aside and nothing ran", state: st, turns: 0, finished: true };
-  if (!belongsTo(agent, st)) return { ok: false, error: "this report belongs to another agent", state: st, turns: 0, finished: true };
-  const step = sample?.steps?.[i];
-  if (!step) return { ok: false, error: "no such sample step", state: st, turns: 0, finished: true };
-  const source = sample.id, folders = [sample.folder];
-  const v = validatePage(step.page, { cursor: st.cursors?.[source] ?? null, folders });
-  if (!v.ok) return { ok: false, error: v.error, state: st, turns: 0, finished: true };
-  const fresh = freshItems(st, source, step.page);
-  const now = Date.parse(step.at);
-  const behind = i <= (st.replay ?? -1);
-  let next = st, turns = 0;
-  if (fresh.length) {
-    const obs = fresh.map((it) => observation(source, it));
-    const r = validateReview(step.review, obs, st);
-    if (!r.ok) return { ok: false, error: r.error, state: st, turns: 1, finished: true };
-    next = applyReview(st, { source, page: { ...step.page, items: fresh, next: behind ? st.cursors?.[source] ?? null : step.page.next }, ops: r.ops, now });
-    turns = 1;
-  } else if (!behind) {
-    next = { ...st, cursors: { ...st.cursors, [source]: step.page.next }, checks: { ...st.checks, [source]: { ...(st.checks?.[source] ?? {}), lastOk: now } } };
-  }
-  const due = raiseDue(next, now, { dueWithin });
-  next = { ...due.state, replay: Math.max(st.replay ?? -1, i) };
-  return { ok: true, state: next, turns, finished: true, raised: due.raised };
-}
-
 // --- what the person sees ---
 
 export const openFindings = (st) => (st && !st.corrupt ? Object.values(st.findings ?? {}).filter((f) => f.status === "open") : []);
@@ -509,12 +417,12 @@ export function isActive(f, { now = Date.now(), agent = null } = {}) {
 const lastRef = (f) => f.evidence?.[f.evidence.length - 1]?.ref ?? null;
 const firstRef = (f) => f.evidence?.[0]?.ref ?? null;
 
-export function needsYouItems(a, st, { demo = false, now = Date.now() } = {}) {
+export function needsYouItems(a, st, { now = Date.now() } = {}) {
   if (!belongsTo(a, st)) return [];
-  return Object.values(st.findings).filter((f) => isActive(f, { now, agent: demo ? null : a }) && !f.trial).map((f) => ({
+  return Object.values(st.findings).filter((f) => isActive(f, { now, agent: a }) && !f.trial).map((f) => ({
     key: `${KEY_PREFIX}${a.ws}/${a.id}/${f.id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: f.id,
     title: f.title, reason: f.raisedAt != null && f.due ? dueReason(f, now) : f.reason, next: f.next, at: f.raisedAt ?? f.updated,
-    ref: f.raisedAt != null ? lastRef(f) : firstRef(f), due: f.due, demo: demo || undefined, text: `${a.name} — ${f.title}`,
+    ref: f.raisedAt != null ? lastRef(f) : firstRef(f), due: f.due, text: `${a.name} — ${f.title}`,
   }));
 }
 export function dueReason(f, now) {
@@ -526,10 +434,10 @@ export function dueReason(f, now) {
 }
 
 // The report: active first, then what's tracked (open, not active), then resolved, newest first.
-export function reportOf(a, st, { now = Date.now(), demo = false } = {}) {
+export function reportOf(a, st, { now = Date.now() } = {}) {
   if (!belongsTo(a, st)) return { active: [], tracked: [], resolved: [], lastOk: null };
   const all = Object.values(st.findings).sort((x, y) => (y.updated ?? 0) - (x.updated ?? 0));
-  const on = (f) => isActive(f, { now, agent: demo ? null : a });
+  const on = (f) => isActive(f, { now, agent: a });
   return {
     active: all.filter(on),
     tracked: all.filter((f) => f.status === "open" && !on(f)),
@@ -552,15 +460,11 @@ const shortFinding = (f, now) => {
 };
 // setup: how its setup stands (setupfacts setupBrief): being drafted, or a running agent's change waiting for Save.
 // tasks: the assistant's, { items, count }: what needs the person comes from its tasks, not from the report's findings.
-export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null, tasks = null } = {}) {
-  // The demo is what it shows until the agent has a source of its own; then its live report.
-  const demoOk = Boolean(demo && belongsTo(a, demo)) && showsDemo(a);
-  const st = demoOk ? demo : live && belongsTo(a, live) ? live : null;
-  const stepAt = demoOk && demo.replay >= 0 ? SAMPLE.steps[demo.replay]?.at ?? null : null;
-  const t = stepAt ? Date.parse(stepAt) : now;
-  const rep = st ? reportOf(a, st, { now, demo: demoOk }) : { active: [], tracked: [], resolved: [], lastOk: null };
-  const cut = (l) => l.slice(0, PROJECT_MAX).map((f) => shortFinding(f, t));
-  const row = { ...agentRow(a, st, { now, demo: demoOk, checking: Boolean(live && belongsTo(a, live) && Object.values(live.checks ?? {}).some((c) => c.checking && now - c.checking < 15 * 60e3)) }),
+export function projectAgent(a, { live = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null, tasks = null } = {}) {
+  const st = live && belongsTo(a, live) ? live : null;
+  const rep = st ? reportOf(a, st, { now }) : { active: [], tracked: [], resolved: [], lastOk: null };
+  const cut = (l) => l.slice(0, PROJECT_MAX).map((f) => shortFinding(f, now));
+  const row = { ...agentRow(a, st, { now, checking: Boolean(live && belongsTo(a, live) && Object.values(live.checks ?? {}).some((c) => c.checking && now - c.checking < 15 * 60e3)) }),
     // A source with a warning, or one waiting for approval: the row says it needs a look.
     // The watch's own state when none is active: paused, stopped or expired (the row and header say so).
     watch: arr(a.watches).some((w) => watchState(w, now) === "active") ? null : arr(a.watches).map((w) => watchState(w, now))[0] ?? null,
@@ -572,7 +476,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
     return w && isApproved(s, hashes[s.id] ?? "none") && nextAttempt(w, lc[s.id] ?? {}, now) != null;
   });
-  row.label = rowLabel(row, { demo: demoOk && demo.replay >= 0, unapproved: arr(a.sources).some((s) => !isApproved(s, hashes[s.id] ?? "none")), scheduled, setup: setup?.state ?? null });
+  row.label = rowLabel(row, { unapproved: arr(a.sources).some((s) => !isApproved(s, hashes[s.id] ?? "none")), scheduled, setup: setup?.state ?? null });
   if (setup) row.name = setup.name;
   return {
     id: a.id, gen: a.gen, ws: a.ws, name: setup?.name ?? a.name, setup, preset: a.preset ?? null, provider: a.provider ?? null, model: a.model ?? null, effort: a.effort ?? null,
@@ -581,13 +485,11 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     row,
     // A morning or evening summary no watch's hours hold any more: it would never come (the screen says so).
     stranded: strandedSummaries(a),
-    items: st || tasks ? [...(tasks ? tasks.items : needsYouItems(a, st, { demo: demoOk, now })), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
+    items: st || tasks ? [...(tasks ? tasks.items : needsYouItems(a, st, { now })), ...gapItems(a, st, now)].slice(0, PROJECT_MAX) : [],
     away: st ? awayRecap(a, st, st.visitAt ?? null, { now }) : null,
     alerts: { desktop: a.alerts?.desktop !== false, preview: a.alerts?.preview === true },
     summaries: { morning: a.summaries?.morning ?? null, evening: a.summaries?.evening ?? null },
-    demoOn: demoOk,
     report: { active: cut(rep.active), tracked: cut(rep.tracked), resolved: cut(rep.resolved), counts: { active: rep.active.length, tracked: rep.tracked.length, resolved: rep.resolved.length }, lastOk: rep.lastOk },
-    demo: demo ? (demo.corrupt ? { damaged: demo.corrupt } : demoOk ? { step: demo.replay, at: stepAt, steps: SAMPLE.steps.length } : { other: true }) : null,
     dailyTurns: Number(a.dailyTurns) || DAILY_TURNS,
     turnsUsed: live && belongsTo(a, live) ? turnsToday(live, now) : 0,
     turnsNormal: live && belongsTo(a, live) ? normalTurns(live, now) : null,
@@ -639,25 +541,25 @@ export const checkLockPath = (home, a) => `${home}/${ROOT}/${a.ws}/${a.id}/.chec
 
 // The Agents row: paused, checking, needs attention (an active item), else waiting for its next check.
 // mode: the agent's (setup, trial, live); trialCount: what its trial would alert now (never counted as needing you).
-export function agentRow(a, st, { now = Date.now(), checking = false, demo = false } = {}) {
+export function agentRow(a, st, { now = Date.now(), checking = false } = {}) {
   const own = belongsTo(a, st);
-  const active = own ? Object.values(st.findings).filter((f) => isActive(f, { now, agent: demo ? null : a })) : [];
+  const active = own ? Object.values(st.findings).filter((f) => isActive(f, { now, agent: a })) : [];
   const count = active.filter((f) => !f.trial).length, trialCount = active.filter((f) => f.trial).length;
   const status = a.paused ? "paused" : checking ? "checking" : count ? "attention" : "waiting";
   return { name: a.name, count, status, mode: runsChecks(a) ? a.mode : "setup", trialCount };
 }
 // The words under an agent's name (its Agents row and its screen's header), most pressing first:
 // row: agentRow's, with the projection's watch ("paused" | "stopped" | "expired" | null) and look (a source warning);
-// demo: its sample demo has started; unapproved: a source waits for approval; scheduled: a next check is set.
+// unapproved: a source waits for approval; scheduled: a next check is set.
 // setup: how the setup being drafted stands ("ready" | "asks" | "setup" | null).
-export function rowLabel(row, { demo = false, unapproved = false, scheduled = false, setup = null } = {}) {
+export function rowLabel(row, { unapproved = false, scheduled = false, setup = null } = {}) {
   const r = row ?? {};
   if (r.status === "paused" || r.watch === "paused") return "Paused";
   if (r.watch === "stopped") return "Stopped";
   if (r.watch === "expired") return "Expired";
   if (r.status === "checking") return "Checking…";
   if (r.count > 0) return `${r.count} needs you`;
-  if (r.mode !== "trial" && r.mode !== "live") return demo ? "Sample demo" : setup === "ready" ? "Ready to approve" : setup === "asks" ? "Asks you something" : unapproved ? "Setup · needs approval" : "Setup";
+  if (r.mode !== "trial" && r.mode !== "live") return setup === "ready" ? "Ready to approve" : setup === "asks" ? "Asks you something" : unapproved ? "Setup · needs approval" : "Setup";
   if (r.look) return "Needs a look: a source";
   if (r.mode === "trial") return r.trialCount > 0 ? `Trial · ${r.trialCount} would alert` : "Trial · waiting";
   return scheduled ? "Waiting for next check" : "No check scheduled";

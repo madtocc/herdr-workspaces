@@ -168,7 +168,7 @@ export function alwaysSection(items, { names = {}, colorOf = () => null } = {}) 
     key: it.key, workspace: it.for, wsName: obj(names)[it.for] ?? "", wsColor: colorOf(it.for), at: it.at ?? null, kind: "always-on",
     agent: it.agent, agentName: it.agentName, findingId: it.findingId, title: it.title, reason: it.reason, next: it.next, due: it.due ?? null,
     ...(it.task ? { task: it.task, home: it.ws, by: it.by || undefined } : {}),
-    demo: it.demo ? true : undefined, ref: it.ref ?? null, text: `${it.agentName} — ${it.title}${it.demo ? " (sample demo)" : ""}`,
+    ref: it.ref ?? null, text: `${it.agentName} — ${it.title}`,
   }));
 }
 
@@ -317,7 +317,7 @@ export function scoped(sections, ids, all = false) {
 // fields (no bell row, no colours).
 const PUBLIC = {
   blocked: ["workspace", "kind", "name", "status", "summary", "terminal", "runId", "global", "place", "detail"],
-  agents: ["workspace", "agent", "agentName", "findingId", "task", "home", "title", "by", "reason", "next", "due", "demo"],
+  agents: ["workspace", "agent", "agentName", "findingId", "task", "home", "title", "by", "reason", "next", "due"],
   allow: ["workspace", "name", "part", "global", "detail"],
   specs: ["workspace", "id", "kind", "title", "reason", "count"],
   review: ["workspace", "id", "title", "file", "toTryUnchecked", "toTryTotal", "toTryItems"],

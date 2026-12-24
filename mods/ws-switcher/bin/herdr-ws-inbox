@@ -17,7 +17,7 @@
 //   specs and decisions: `herdr-ws-spec list --json` and `spec list --json` (Specs off, or the command
 //     missing: none)
 //   cards in Review: each workspace's tasks/*.md in the board's finish column, with ## To try
-//   always-on agents: ~/.herdr/always-on/<workspace>/agents.json and each agent's state.json and demo.json (a damaged
+//   always-on agents: ~/.herdr/always-on/<workspace>/agents.json and each agent's state.json (a damaged
 //     file shows nothing and says so in a note); the assistant's tasks from its tasks.json
 // A row dismissed in the bell (~/.herdr/notifications.json) is left out, as the bell leaves it out; a run's red
 // update (failed, no outcome, didn't start, didn't run) counts while it's unread there.
@@ -267,7 +267,7 @@ function main() {
   else process.stdout.write(I.inboxText({ scope, workspaces: ids, sections: kept, names, notes }) + "\n");
 }
 
-// A workspace's always-on agents' active findings, live and sample demo (alwaysfacts.js); damaged files only a note.
+// A workspace's always-on agents' active findings (alwaysfacts.js); damaged files only a note.
 // The assistant: its tasks that need you, and which agents they are of (tasks.json). null while there's none.
 function assistantNow(notes) {
   const who = parseAssistant(read(assistantPath(HOME)));
@@ -285,13 +285,11 @@ function alwaysItems(ws, notes, mine) {
   const out = [];
   for (const a of file.agents) {
     const own = Boolean(mine) && mine.a.ws === ws && mine.a.id === a.id;
-    for (const demo of [false, true]) {
-      const text = read(statePath(HOME, a, { demo }));
-      if (text == null) continue;
-      const st = parseState(text);
-      if (st.corrupt) { notes.push(`${a.name}'s ${demo ? "demo" : "saved"} report is damaged (${st.corrupt}): left out.`); continue; }
-      if (belongsTo(a, st)) out.push(...(own ? [] : needsYouItems(a, st, { demo })), ...(demo ? [] : gapItems(a, st)));
-    }
+    const text = read(statePath(HOME, a));
+    if (text == null) continue;
+    const st = parseState(text);
+    if (st.corrupt) { notes.push(`${a.name}'s saved report is damaged (${st.corrupt}): left out.`); continue; }
+    if (belongsTo(a, st)) out.push(...(own ? [] : needsYouItems(a, st)), ...gapItems(a, st));
   }
   return out;
 }

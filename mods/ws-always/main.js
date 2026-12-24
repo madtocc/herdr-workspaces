@@ -3,9 +3,9 @@
 // { ws, agent | "new" }: its Agents row, a Needs you row and "ws-switcher.show/agent/<ws>/<agent>" open it.
 //
 // The page is setuppage.js: the conversation, and beside it the setup it fills in and changes. This file finds the agent,
-// keeps what it's asked for, and lends the page its report (While you were away, what needs the person, the sample demo),
-// the engine picker, each kind of source's form (their Save drafts there) and Remove. An agent that runs, or whose demo is
-// on, opens on Report; one that isn't started on its setup; or wherever the ask said: shared "workspaces.always.intent",
+// keeps what it's asked for, and lends the page its report (While you were away, what needs the person),
+// the engine picker, each kind of source's form (their Save drafts there) and Remove. An agent that runs
+// opens on Report; one that isn't started on its setup; or wherever the ask said: shared "workspaces.always.intent",
 // from the Agents row's menu, or "ws-switcher.show/agent/<ws>/<agent>/setup/<kind | approve-<source>>": that kind's source
 // form open, or exactly what each read runs.
 //
@@ -19,7 +19,7 @@ import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textare
 import { shared, setShared, theme, props, checking, home, appHome, readTextFile, writeTextFile, exec, run, knownAgents, pickFolder, pickFiles, openOverlay } from "herdr";
 import { listDraw } from "./alwayslistfacts.js";
 import {
-  SAMPLE, STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk,
+  STORE_KEY, ASK_KEY, ANSWER_KEY, OPEN_KEY, pushAsk,
   chatPath, parseChat, chatBelongs, localIso, awayRecap, statePath, parseState, gapName, talkWords,
   SUPPORTED_PROVIDERS, PROVIDER_NAMES, ACCOUNT_PROVIDERS, DEFAULT_HOURS, DEFAULT_CADENCE,
   usageEstimate, estimateLines, othersMonthly, SLACK_STARTS, daysOf, GITHUB_REPOS_MAX, GMAIL_LABELS_MAX, CALENDARS_MAX, RANGE_DAYS, RANGE_DAYS_MAX, calendarRangeOf, calendarWindow, calendarRangeWords,
@@ -226,9 +226,9 @@ export default class Agent extends View {
   signInTrouble(text) { return signInTrouble(text); }
   // Why nothing can review on an engine (null: something can).
   unsupported(ws, eng) { const r = resolved(ws, eng); return SUPPORTED_PROVIDERS.includes(r.provider) ? null : `${eng.preset} runs ${r.provider}. ${NO_HEADLESS}: pick one of them.`; }
-  // Where a finding or an answer comes from: a link on an approved site, a file of its source, or the sample's own.
+  // Where a finding or an answer comes from: a link on an approved site, or a file of its source.
   openRef(a, source, ref, cx) {
-    this.send(ref?.url ? { action: "open-ref", ws: a.ws, agent: a.id, url: ref.url } : source === SAMPLE.id || !source ? { action: "sample", ws: a.ws, agent: a.id, path: ref?.path, line: ref?.line }
+    this.send(ref?.url ? { action: "open-ref", ws: a.ws, agent: a.id, url: ref.url }
       : { action: "open-ref", ws: a.ws, agent: a.id, source, path: ref?.path, line: ref?.line }, "ref", cx);
   }
   ask(fields) { return ask(fields); }
@@ -270,7 +270,7 @@ export default class Agent extends View {
       if (o && it && it.ws === o.ws && it.agent === o.agent && Date.now() - Number(it.at ?? 0) < 10000) {
         setShared(INTENT_KEY, null);
         if (it.tab === "setup" || it.tab === "report") this.show(it.tab);
-        if (it.remove && a0) { this.show("setup"); this.page.details = true; this.form = { kind: "remove", files: null }; this.send({ action: "removal", ws: a0.ws, agent: a0.id }, "removal", cx); }
+        if (it.remove && a0) { this.show("setup"); this.askRemove(a0, cx); }
         // "show/agent/<ws>/<agent>/setup/<kind | approve-<source>>": that kind's form, or exactly what each read runs (its
         // one press approves them).
         if (it.add && a0 && !it.remove) { this.show("setup"); this.page.add(a0, it.add, cx); }
@@ -309,23 +309,25 @@ export default class Agent extends View {
         // Read once: taken out of the answers as they are now (others' answers stay).
         const left = { ...(shared(ANSWER_KEY) ?? {}) }; delete left[this.pending.id]; setShared(ANSWER_KEY, left);
         this.pending = null;
-        // Its answer belongs to the agent it was asked for: shown elsewhere now, only a new demo still moves on.
-        if (asked !== `${o?.ws}/${o?.agent}` && what !== "demo-agent") { cx.notify(); return; }
+        // Its answer belongs to the agent it was asked for: another one is shown now, so it's dropped.
+        if (asked !== `${o?.ws}/${o?.agent}`) { cx.notify(); return; }
         if (what.startsWith("task-")) { this.tasks.answered(what, a, cx); return; }
-        if (!a.ok) this.note = { text: a.error || "That didn't work", tone: "blocked" };
-        // Try built-in demo: its agent opens on its report, at 09:00.
-        else if (what === "demo-agent" && a.agent) { setShared(INTENT_KEY, { ws: o?.ws, agent: a.agent, tab: "report", at: Date.now() }); setShared(OPEN_KEY, { ws: o?.ws, agent: a.agent, at: Date.now() }); }
+        // Refused, or what it would delete couldn't be read: said where the press was. Refused, it's read again.
+        if (!a.ok && (what === "remove" || what === "removal") && this.form?.kind === "remove") this.form = { ...this.form, files: null, asked: what === "removal", why: a.error || "That didn't work" };
+        else if (!a.ok) this.note = { text: a.error || "That didn't work", tone: "blocked" };
         else if (what === "build") { this.closeForm(); this.note = { text: a.copied ? "The task is on the clipboard: paste it into an agent. What it writes waits here for your approval." : `Opened ${a.preset ?? "an agent"} in a new tab. What it writes waits here for your approval.`, tone: "muted" }; }
         else if (what === "rename" && this.renameIn) { this.renameIn.release(); this.renameIn = null; }
         else if (what === "removal" && this.form?.kind === "remove") this.form = { ...this.form, files: a.files ?? [] };
         else if (what === "remove") { this.closeForm(); setShared(OPEN_KEY, { ws: o?.ws, agent: "new", at: Date.now() }); }
         cx.notify();
       } else if (Date.now() - this.pending.at > (this.pending.wait ?? ASK_WAIT_MS)) {
+        if (this.pending.what === "removal" && this.form?.kind === "remove") this.form = { ...this.form, asked: false };
         this.pending = null;
         this.note = { text: switcherHere() ? "No answer from the sidebar: try again" : "Show the sidebar to do this", tone: "blocked" };
         cx.notify();
       }
     }
+    if (this.form?.kind === "remove" && !this.form.asked) this.readRemoval(cx);
     this.page.tick(cx);
     if (this.showing()) { this.tasks.tick(cx, this.agentOf(o)); this.spaces.tick(cx, this.agentOf(o)); this.write.tick(cx, this.agentOf(o)); this.learned.tick(cx, this.agentOf(o)); this.uses.tick(cx, this.agentOf(o)); }
     else { if (this.spaces.key) this.spaces.tick(cx, null); this.write.tick(cx, null); this.learned.tick(cx, null); } // another screen: what's still in a box is saved
@@ -393,21 +395,13 @@ export default class Agent extends View {
     return this.page.render(t, def, a, shell, ui);
   }
 
-  // Report: While you were away, then the report (or the sample demo's, with its next step).
+  // Report: While you were away, then the report.
   reportSide(t, a, ui) {
     if (this.isAssistant(a)) return this.tasks.draw(t, a, ui);
-    const { main, btn, link, busy } = ui, demo = a.demo, live = a.mode === "trial" || a.mode === "live", out = [];
-    const step = (id, label, step, filled) => (filled ? main : btn)(id, label, filled, (cx) => this.send({ action: "demo", ws: a.ws, agent: a.id, step }, "demo", cx), { off: busy });
-    if (!live && demo?.damaged) return [div().id("always-damaged").text_size(12.5).text_color(t.blocked).child(`The demo's saved report is damaged (${demo.damaged}). Nothing reads it or writes over it.`),
-      h_flex().mt(12).child(step("always-demo-again", "Keep it aside and start the demo again", "start", true))];
+    const out = [];
     const next = Math.min(...(a.sources ?? []).map((s) => s.next ?? Infinity));
-    if (live) out.push(div().id("always-sub").mb(14).text_size(12).text_color(t.muted).child([a.row?.status === "checking" ? "Checking…" : Number.isFinite(next) ? `Next check ${when(next)}` : "No check is scheduled", `${a.turnsUsed ?? 0} of ${a.dailyTurns} reviews used today`, a.mode === "trial" ? "in a trial, nothing alerts you" : null].filter(Boolean).join(" · ")));
+    out.push(div().id("always-sub").mb(14).text_size(12).text_color(t.muted).child([a.row?.status === "checking" ? "Checking…" : Number.isFinite(next) ? `Next check ${when(next)}` : "No check is scheduled", `${a.turnsUsed ?? 0} of ${a.dailyTurns} reviews used today`, a.mode === "trial" ? "in a trial, nothing alerts you" : null].filter(Boolean).join(" · ")));
     out.push(...this.awaySection(t, a, ui), ...this.report(t, a, ui));
-    if (!live) {
-      const nextStep = SAMPLE.steps[demo.step + 1];
-      out.push(h_flex().mt(18).gap(10).items_center().flex_wrap().child(nextStep ? step("always-demo-next", `Advance the demo to ${hhmm(nextStep.at)}`, "next", true) : step("always-demo-restart", "Replay the demo from 09:00", "start", false))
-        .child(div().text_size(11.5).text_color(t.muted).child(busy ? "Checking…" : `Demo check ${demo.step + 1} of ${demo.steps}, on made-up messages`)));
-    }
     return out;
   }
   // Part of a long list, and the way to the rest: one render draws only so much (it has 50 ms).
@@ -465,7 +459,7 @@ export default class Agent extends View {
   awayTurn(a, page, cx) {
     const since = this.away?.since ?? null, key = this.awayFor;
     cx.spawn(async (cx) => {
-      const text = await readTextFile(statePath(home(), a, { demo: Boolean(a.demoOn) })).catch(() => null);
+      const text = await readTextFile(statePath(home(), a)).catch(() => null);
       if (this.awayFor !== key) return;
       const r = text == null ? null : awayRecap(a, parseState(text), since, { page, size: AWAY_ROWS });
       if (r) { this.away = { ...r, since }; cx.notify(); }
@@ -595,24 +589,27 @@ export default class Agent extends View {
     return draw ? this[draw](t, a, { btn, link, busy, field: this.fieldIn(t), send }) : null;
   }
 
-  // Remove agent…, and what it would delete before it does.
-  agentPart(out, t, a, { btn, link, busy }) {
-    const f = this.form, send = (fields, what, cx) => this.send({ ws: a.ws, agent: a.id, ...fields }, what, cx);
-    const line = (id, text) => div().id(id).mt(3).text_size(12.2).text_color(t.muted).child(text);
-    out.push(div().h(14));
-    if (f?.kind === "remove") {
-      const files = f.files ?? null;
-      out.push(v_flex().id("always-remove").p(12).rounded(8).bg(t.raised)
-        .child(div().text_size(12.5).font_medium().child(`Remove ${a.name}?`))
-        .child(line("always-remove-what", files == null ? "Reading what it would delete…" : files.length ? `It deletes its local history: ${files.length} file${files.length === 1 ? "" : "s"} (${files.slice(0, 6).join(", ")}${files.length > 6 ? ", …" : ""}). Its name can be used again; nothing of this one comes back.` : "It has no local history yet. Its name can be used again."))
-        .when(this.isAssistant(a), (el) => el.child(div().id("always-remove-assistant").mt(6).text_size(12.5).text_color(t.foreground).child(leaveWords(this.asst))))
-        .child(h_flex().mt(10).gap(8)
-          .child(btn("always-remove-go", "Remove agent", true, (cx) => send({ action: "remove", files }, "remove", cx), { off: busy || files == null }))
-          .child(btn("always-remove-close", "Cancel", false, (cx) => this.closeForm(cx)))));
-    } else {
-      out.push(h_flex().gap(14)
-        .child(link("always-remove-open", "Remove agent…", (cx) => { this.closeForm(); this.form = { kind: "remove", files: null }; send({ action: "removal" }, "removal", cx); cx.notify(); })));
-    }
+  // Remove agent…: at the end of Details, and under the empty setup's words while nothing is set up.
+  removeLink(a, { link }) { return h_flex().child(link("always-remove-open", "Remove agent…", (cx) => this.askRemove(a, cx))); }
+  askRemove(a, cx) { this.closeForm(); this.form = { kind: "remove", of: { ws: a.ws, agent: a.id }, files: null, asked: false, why: null }; this.readRemoval(cx); cx.notify(); }
+  // What it would delete, asked for once nothing else is on its way.
+  readRemoval(cx) {
+    if (this.pending) return;
+    this.send({ action: "removal", ...this.form.of }, "removal", cx);
+    if (this.pending) this.form = { ...this.form, asked: true };
+  }
+  // The question, with what it would delete, in place of Setup's foot: in sight whatever is set up, and however long that is.
+  removeFoot(t, a, { btn, busy }) {
+    const { files, why } = this.form;
+    const what = files == null ? (why && !busy ? null : "Reading what it would delete…") : files.length ? `It deletes its local history: ${files.length} file${files.length === 1 ? "" : "s"} (${files.slice(0, 6).join(", ")}${files.length > 6 ? ", …" : ""}). Its name can be used again; nothing of this one comes back.` : "It has no local history yet. Its name can be used again.";
+    return v_flex().id("always-remove").flex_none().px(24).py(14).gap(4).border_t(1).border_color(t.border)
+      .child(div().text_size(12.5).font_medium().child(`Remove ${a.name}?`))
+      .when(Boolean(why), (el) => el.child(div().id("always-remove-why").text_size(12.2).text_color(t.blocked).child(why)))
+      .when(Boolean(what), (el) => el.child(div().id("always-remove-what").text_size(12.2).text_color(t.muted).child(what)))
+      .when(this.isAssistant(a), (el) => el.child(div().id("always-remove-assistant").mt(2).text_size(12.5).text_color(t.foreground).child(leaveWords(this.asst))))
+      .child(h_flex().mt(6).gap(8)
+        .child(btn("always-remove-go", "Remove agent", true, (cx) => this.send({ action: "remove", ws: a.ws, agent: a.id, files }, "remove", cx), { off: busy || files == null }))
+        .child(btn("always-remove-close", "Cancel", false, (cx) => this.closeForm(cx))));
   }
 
   // The form of a connected service's source: new (src null) or a source's Edit.
@@ -1286,7 +1283,7 @@ export default class Agent extends View {
     const rep = a.report ?? { active: [], tracked: [], resolved: [] };
     const out = [];
     const refLink = (id, ref, at, src = null, by = null) => {
-      const label = ref?.url ? linkWords(ref.url, by, (a.sources ?? []).find((s) => s.id === src)) : ref?.path && src && src !== SAMPLE.id ? `${ref.path}${ref.line ? `:${ref.line}` : ""}` : SAMPLE.title;
+      const label = ref?.url ? linkWords(ref.url, by, (a.sources ?? []).find((s) => s.id === src)) : ref?.path ? `${ref.path}${ref.line ? `:${ref.line}` : ""}` : "Source";
       return ref?.url || ref?.path ? link(id, `${label} · ${hhmm(at)}`, (cx) => this.openRef(a, src, ref, cx)) : div().id(id).text_size(12.5).text_color(t.muted).child(`${label} · ${hhmm(at)}`);
     };
     const head = (id, text, first) => div().id(id).mt(first ? 0 : 22).mb(2).text_size(12).text_color(t.muted).child(text);

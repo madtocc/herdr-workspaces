@@ -1053,7 +1053,7 @@ export default class Workspaces extends View {
       else if (c.startsWith("automation/")) this.openAutomation(c);
       else if (c.startsWith("show/")) this.showScreen(c, cx);
       else if (c.startsWith("history-at/")) this.historyAt(c, cx);
-      // Always-on agents' actions (always.js command()): create, demo-start, demo-next, rename.
+      // Always-on agents' actions (always.js command()): create, rename, ask.
       else if (c.startsWith("always/")) await this.always.command(c, (ws) => presetsFor(ws)[0]?.name ?? "claude");
       else if (c === "settings" || c.startsWith("settings/")) openSettings(c.slice("settings/".length), cx);
       else if (file) this.openWsFile(file.which, file.id, cx);
