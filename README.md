@@ -305,8 +305,7 @@ The bell keeps its own two groups and its count as they were.
 A named agent that watches what you choose all day and tells you only what needs you. **New always-on agent** in
 the Agents list opens a chat. Say it the way you would to a person ("Watch my DM with Avery and #launch, and reviews
 waiting for me in acme/store. Tell me right away when Avery needs something, keep the rest for a 17:30 recap"), and
-the setup fills in beside it: what it does, its instructions, what it reads. Everything there can be edited by hand
-too. **Try built-in demo** shows how one works on made-up messages, one check at a time.
+the setup fills in beside it: what it does, its instructions, what it reads. Everything there can be edited by hand too.
 
 - **It asks what it can't know.** Two people called Sam, two channels that match, or two Slack accounts, come back as a
   question with the names to press; it never picks for you. With no account to read a service through, it says why and

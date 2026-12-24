@@ -621,7 +621,7 @@ export default class Inbox extends View {
     const label = (s, n) => h_flex().id(`inbox-sec-${s.key}`).h(28).flex_none().px(16).pt(10).pb(4).items_center().justify_between()
       .text_size(10.5).font_semibold().text_color(t.dim).child(s.title.toUpperCase()).child(String(n));
     const where = (it, sec) => {
-      const own = sec === "agents" ? `${it.agentName}${it.demo ? " · Sample demo" : ""}` : sec === "specs" ? (it.kind === "decision" ? "Specs · Decisions" : "Specs") : sec === "review" ? "Board · Review"
+      const own = sec === "agents" ? it.agentName : sec === "specs" ? (it.kind === "decision" ? "Specs · Decisions" : "Specs") : sec === "review" ? "Board · Review"
         : sec === "prs" ? `Board · ${it.card ?? ""}` : it.bell?.place ?? "";
       return [all ? it.wsName || (it.global ? "Every workspace" : "") : "", own].filter(Boolean).join(" · ");
     };

@@ -33,7 +33,7 @@
 // answers in its own words (buttonWords). A question about the day is only said to be one (`about_the_day`): the answer turn,
 // which has the report, answers it and can change nothing here.
 import {
-  ROOT, VERSION, INSTRUCTION_MAX, INSTRUCTION_LONG, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS, SAMPLE,
+  ROOT, VERSION, INSTRUCTION_MAX, INSTRUCTION_LONG, DEFAULT_HOURS, DEFAULT_CADENCE, DUE_WITHIN_MIN, DAILY_TURNS,
   runsChecks, renameSecretInAgents, withEngine, summaryFits, resolveUntil, localIso, CHAT_TEXT_MAX, CHAT_CONTEXT_BYTES, CHAT_CONTEXT_TURNS, sourceMeta, sourceIdentity, calendarRangeOf, calendarRangeWords, RANGE_DAYS_MAX, suggestionsOf,
   talksWords, whoWords, daysBack, SLACK_STARTS, andWords, talkKind, isChannel, dmWith, kindsOf, dmsOf,
 } from "./alwaysfacts.js";
@@ -78,9 +78,8 @@ const engineIn = (a) => ({ preset: a?.preset ?? null, provider: a?.provider ?? n
 // The saved setup of an agent, in the drafted setup's fields.
 export function savedDraft(a) {
   const w = arr(a?.watches)[0] ?? {};
-  const bare = str(w.instruction) === SAMPLE.instruction && !arr(a?.sources).length; // the bundled sample's own words aren't anyone's instructions
-  return { name: str(a?.name) || NEW_NAME, named: Boolean(str(a?.name)) && a.name !== NEW_NAME, instruction: bare ? "" : str(w.instruction), hours: { ...DEFAULT_HOURS, ...(obj(w.hours) ?? {}) }, cadence: Number(w.cadence) || DEFAULT_CADENCE,
-    dueWithin: Number(w.alert?.dueWithin) || DUE_WITHIN_MIN, dailyTurns: Number.isFinite(a?.dailyTurns) ? a.dailyTurns : DAILY_TURNS, until: bare ? null : w.until ?? null,
+  return { name: str(a?.name) || NEW_NAME, named: Boolean(str(a?.name)) && a.name !== NEW_NAME, instruction: str(w.instruction), hours: { ...DEFAULT_HOURS, ...(obj(w.hours) ?? {}) }, cadence: Number(w.cadence) || DEFAULT_CADENCE,
+    dueWithin: Number(w.alert?.dueWithin) || DUE_WITHIN_MIN, dailyTurns: Number.isFinite(a?.dailyTurns) ? a.dailyTurns : DAILY_TURNS, until: w.until ?? null,
     summaries: { morning: a?.summaries?.morning ?? null, evening: a?.summaries?.evening ?? null },
     alerts: { desktop: a?.alerts?.desktop !== false, preview: a?.alerts?.preview === true }, engine: engineIn(a) };
 }

@@ -24,7 +24,7 @@ import {
   validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
   SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, approvalChange, watchState, inHours, isDue,
   turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordBehind, recordSkipped, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
-  pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks, showsDemo,
+  pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
   localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
@@ -665,14 +665,14 @@ export class AlwaysRunner {
     let req = null;
     await this.editChat(a, (c) => { req = nextRequest(c, now); if (req?.kind === "setup" && !this.onSetup) req = null; return req ? startAnswer(c, req.id, now) : c; });
     if (!req) return null;
-    const live = !showsDemo(a);
-    let st = parseState((await this.read(statePath(this.home(), a, { demo: !live }))) ?? "");
+    const live = runsChecks(a);
+    let st = parseState((await this.read(statePath(this.home(), a))) ?? "");
     let file = null;
     if (live) ({ st, file } = await this.report(a, st, { texts: true }));
     const mine = live && (await this.files.is(a));
     if (mine && takes(req)) { await answerChat(this, a, req, { st, file }, now); return req.id; }
     if (req.kind === "setup") {
-      if (!(await this.onSetup(a, mine ? { ...req, alone: true } : req, { report: live || (!st.corrupt && belongsTo(a, st)) }))) return req.id;
+      if (!(await this.onSetup(a, mine ? { ...req, alone: true } : req, { report: live }))) return req.id;
       req = { ...req, kind: "ask" };
       if (mine) { await answerChat(this, a, req, { st, file }, now); return req.id; }
     }

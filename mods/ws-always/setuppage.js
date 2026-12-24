@@ -1,5 +1,5 @@
 // An always-on agent's page (setupfacts.js, a copy of ws-switcher's, has the setup's rules): the conversation on the left; on
-// the right the setup it fills in, with one press at the foot. An agent that runs, or whose sample demo is on, has two tabs
+// the right the setup it fills in, with one press at the foot. An agent that runs has two tabs
 // there: Report, where it opens, and Setup. What's changed on a running agent is marked in Setup and waits for Save or
 // Discard; its checks go on with what's saved. Too narrow for both sides, the conversation is a tab of its own.
 // main.js lends it the report, the engine picker, the source pickers and the links (host).
@@ -104,9 +104,8 @@ export class SetupPage {
   }
   agent() { return this.host.agentOf(this.o); }
   // --- its tabs ---
-  // Whether it has a report to show: it runs, or its sample demo is on (or damaged).
-  demoOn(a) { return !runsChecks(a) && Boolean(a.demo?.damaged || (a.demo?.step != null && a.demo.step >= 0)); }
-  reports(a) { return runsChecks(a) || this.demoOn(a); }
+  // Whether it has a report to show: it runs.
+  reports(a) { return runsChecks(a); }
   narrow() { return this.width > 0 && this.width < NARROW; }
   tabsOf(a) { return [...(this.narrow() ? ["chat"] : []), ...(this.reports(a) ? ["report"] : []), "setup"]; }
   // What the right side shows (the whole page, when it's narrow). "chat" picked while it was narrow is the last side tab here.
@@ -580,7 +579,7 @@ export class SetupPage {
     });
     if (srcs.length) out.push(head("setup-usage-head", "Plan usage, estimated"), h.estimate(t, "setup-usage", usageEstimate({ hours: d.hours, cadence: d.cadence, sources: srcs.map((x) => x.src), dailyTurns: d.dailyTurns, othersMonthly: othersMonthly(shared(STORE_KEY), `${a.ws}/${a.id}`) })));
     if (a.mode === "live") out.push(head("setup-mode-head", "Live"), line("setup-mode", div().flex_1().min_w(0).text_size(12.5).child("It alerts you. Back to trial keeps its report and goes on checking, and nothing alerts you."), link("setup-trial", "Back to trial", (cx) => h.send({ action: "mode", mode: "trial", ws: a.ws, agent: a.id }, "mode", cx))));
-    h.agentPart(out, t, a, { btn, link, busy: Boolean(h.pending) });
+    out.push(div().h(14), h.removeLink(a, { link }));
     return out;
   }
 
@@ -667,7 +666,7 @@ export class SetupPage {
     const send = (fields, cx) => h.send({ ws: a.ws, agent: a.id, ...fields }, "run", cx);
     const watch = (a?.watchStates ?? [])[0] ?? null, off = runs && (a.paused || watch?.state === "paused" || watch?.state === "stopped"), srcs = a?.sources ?? [];
     const state = !a ? null : runs ? (a.paused || watch?.state === "paused" ? "Paused" : watch?.state === "stopped" ? "Stopped" : watch?.state === "expired" ? "Ended" : a.mode === "live" ? "Live" : "Trial")
-      : this.demoOn(a) && a.demo.at ? `Sample demo at ${h.hhmm(a.demo.at)}` : "Not started";
+      : "Not started";
     const noCheck = off ? "It's paused. Resume it first." : watch?.state === "expired" ? "It has ended. Change when it ends in Setup, under Details." : !srcs.some((s) => s.view.approved) ? "Nothing it reads is approved." : null;
     return h_flex().id("setup-title").h(52).px(20).gap(10).flex_none().items_center().border_b(1).border_color(t.border)
       .child(h.renameIn ? h_flex().id("always-rename").w(this.narrow() ? 160 : 260).h(30).px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).child(Input.new(h.renameIn).w_full().text_size(14).text_color(t.foreground))
@@ -675,7 +674,6 @@ export class SetupPage {
       .when(Boolean(h.renameIn), (el) => el.child(btn("always-rename-save", "Save", false, (cx) => h.rename(a, cx), { off: busy })))
       .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(h.isAssistant(a) ? [state === "Live" ? null : state, h.lookedWords(a).split(". ")[0].replace(/\.$/, "")].filter(Boolean).join(" · ") || state : state)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
       .child(div().flex_1())
-      .when(!a, (el) => el.child(btn("always-demo-agent", "Try built-in demo", false, (cx) => h.send({ action: "demo-agent", ws: def.id }, "demo-agent", cx), { off: busy || Boolean(this.sent) })))
       .when(runs, (el) => el.child(btn("always-check-now", "Check now", false, (cx) => send({ action: "check-now" }, cx), { off: busy || Boolean(noCheck), why: noCheck }))
         // Resume starts whichever is held: the agent, or (paused before setup by chat) its watch.
         .child(off ? btn("always-resume", "Resume", false, (cx) => send({ action: "pause", paused: false, watch: watch?.id }, cx), { off: busy })
@@ -697,10 +695,14 @@ export class SetupPage {
     const q = this.question(o.ws), view = a ? this.view(a) : narrow ? "chat" : "setup", tabs = Boolean(a) && this.tabsOf(a).length > 1;
     ui = { ...ui, main: btn, btn: (id, label, _main, go, o) => btn(id, label, false, go, o) }; // one filled button on the page: the setup's press
     const scroll = (id, handle, kids) => v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(handle).child(v_flex().w_full().max_w(728).px(24).pt(18).pb(24).children(kids));
+    // Nothing set up yet: an agent can be removed from here all the same.
+    const empty = first || !a || !Object.keys(this.boxes).length, removing = Boolean(a) && h.form?.kind === "remove";
+    const nothing = v_flex().id("setup-empty").flex_1().items_center().justify_center().px(40).child(v_flex().max_w(300).gap(12).child(div().text_size(12.5).text_color(t.muted).child(runs ? "Reading its setup…" : EMPTY))
+      .when(Boolean(a && this.setup) && !removing, (el) => el.child(h.removeLink(a, ui))));
     const side = view === "chat" ? [this.chat(t, o, a, this.chatW(), q, ui)]
       : view === "report" ? [scroll("always-scroll", h.scroll, h.reportSide(t, a, ui))]
-        : first || !a || !Object.keys(this.boxes).length ? [v_flex().id("setup-empty").flex_1().items_center().justify_center().px(40).child(div().max_w(300).text_size(12.5).text_color(t.muted).child(runs ? "Reading its setup…" : EMPTY))]
-          : [scroll("setup-scroll", this.rightScroll, this.right(t, a, q, ui)), runs ? this.saveFoot(t, a, { btn, link: ui.link }) : this.foot(t, a, { btn })];
+        : [empty ? nothing : scroll("setup-scroll", this.rightScroll, this.right(t, a, q, ui)),
+          ...(removing ? [h.removeFoot(t, a, { btn, busy: Boolean(h.pending) })] : empty ? [] : [runs ? this.saveFoot(t, a, { btn, link: ui.link }) : this.foot(t, a, { btn })])];
     return shell.child(this.title(t, def, a, ui)).when(Boolean(ui.noteEl), (el) => el.child(ui.noteEl)).child(h_flex().id("setup-body").flex_1().min_h(0).items_stretch()
       .on_size_change((size, cx) => { const z = Number(settings()?.zoom) || 1, w = Math.round(size.width / z), h = Math.round(size.height / z); if (w !== this.width || h !== this.height) { this.width = w; this.height = h; cx.notify(); } })
       .when(!narrow, (el) => el.child(this.chat(t, o, a, this.chatW(), q, ui)))

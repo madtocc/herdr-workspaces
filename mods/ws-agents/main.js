@@ -2543,7 +2543,7 @@ export default class Agents extends View {
 
   // The shown workspace's always-on agents (ws-switcher's store), a row each whether or not anything runs, under a
   // folding "Always-on" heading like the groups below it: its icon tinted by what it's doing, its name, what it's doing
-  // (alwaysfacts rowLabel: Setup, Sample demo, Trial, N needs you, Paused, …), then on hover ⋯ (the right-click menu's),
+  // (alwaysfacts rowLabel: Setup, Trial, N needs you, Paused, …), then on hover ⋯ (the right-click menu's),
   // and its state at the far right. A click opens its screen (ws-always) through the switcher; the row it shows is lit.
   // With none (and its file readable) nothing at all is drawn here: New always-on agent is the header's icon.
   alwaysRows(t, ws) {
