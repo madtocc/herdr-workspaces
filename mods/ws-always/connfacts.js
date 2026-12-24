@@ -857,6 +857,7 @@ export const END_WORDS = {
 //               calls: { names, content } (the tool calls those runs made, or GitHub's gh calls), model? (the read runs'),
 //               run? (what the content runs used, as Claude reported it: runUseOf), results, more?, why? }
 //   scheduled { v: 1, kind: "scheduled", at, ws, agent, source, connection, service, runs, run?, calls, results, outcome: ok | quiet | stopped, code }
+//               again: true on the assistant's one message read again when Start opens (assistant/again.mjs), not a check
 // How much of usage.jsonl is kept and read back. Every scheduled check writes a line and a lookup three to five: a month of
 // the spec's own cadence (a check every 10 minutes, 09:00 to 18:00 on 22 weekdays is 1,188 a source) is a few thousand lines
 // for a few sources, so "This month" must see all that the file holds. Past USAGE_BYTES the file drops its oldest lines down
@@ -892,7 +893,7 @@ export function usageWords(r) {
   const svc = serviceOf(r.service)?.name ?? r.service;
   const acct = r.account ? `${r.account} ${svc}` : svc;
   if (r.kind === "scheduled") {
-    return { who: label(r.agentName ?? r.agent, 60) || "Always-on agent", account: acct, scope: label(r.sourceTitle ?? r.source, 60) || "a source", decision: "Scheduled read",
+    return { who: label(r.agentName ?? r.agent, 60) || "Always-on agent", account: acct, scope: label(r.sourceTitle ?? r.source, 60) || "a source", decision: r.again ? "Read again for Start" : "Scheduled read",
       outcome: r.outcome === "stopped" ? `Stopped (exit ${r.code ?? "?"})` : r.outcome === "quiet" ? "Nothing new" : `${r.results} ${r.results === 1 ? "result" : "results"}`,
       calls: r.service === "github" ? `${r.calls} GitHub ${r.calls === 1 ? "call" : "calls"} through gh, no model`
         : `${r.runs ?? 0} read ${(r.runs ?? 0) === 1 ? "run" : "runs"}${r.run?.model ? ` on ${label(r.run.model, 40)}` : ""} · ${r.calls} tool ${r.calls === 1 ? "call" : "calls"} · ${runUse(r.run) || "use unknown (not measured)"}` };
@@ -960,7 +961,7 @@ export function usageSummary(rows, since = 0) {
     const o = out[r.service];
     if (r.kind === "scheduled") {
       const b = r.outcome === "quiet" ? o.quiet : r.outcome === "ok" ? o.data : o.stopped; b.n++; b.calls += r.calls; b.runs += r.runs ?? 0;
-      seen(o, b, r);
+      if (!r.again) seen(o, b, r); // one message says nothing about what a check takes
       continue;
     }
     const runs = (r.runs?.content ?? 0) + (r.runs?.names ?? 0), calls = (r.calls?.content ?? 0) + (r.calls?.names ?? 0);

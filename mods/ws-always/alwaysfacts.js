@@ -287,8 +287,8 @@ export function freshItems(st, source, page) {
   const seen = obj(st?.seen?.[source]) ?? {};
   return arr(page?.items).filter((it) => !(Number(seen[it.id] ?? 0) >= it.revision));
 }
-// A bounded, cleaned observation for a review (and for the evidence kept).
-export const observation = (source, it) => ({ source, id: it.id, thread: clip(it.thread, 128), revision: it.revision, at: it.at, author: clip(it.author, 80), text: clip(it.text), ref: refOf(it) });
+// A bounded, cleaned observation for a review (and for the evidence kept). max: of its text.
+export const observation = (source, it, max = TEXT_MAX) => ({ source, id: it.id, thread: clip(it.thread, 128), revision: it.revision, at: it.at, author: clip(it.author, 80), text: clip(it.text, max), ref: refOf(it) });
 
 // --- reviews ---
 
@@ -551,7 +551,8 @@ const shortFinding = (f, now) => {
     ref: pick?.ref ?? null, refAt: pick?.at ?? null, refBy: pick?.author ?? null, firstRef: first?.ref ?? null, firstAt: first?.at ?? null, firstBy: first?.author ?? null, updated: f.updated ?? null };
 };
 // setup: how its setup stands (setupfacts setupBrief): being drafted, or a running agent's change waiting for Save.
-export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null } = {}) {
+// tasks: the assistant's, { items, count }: what needs the person comes from its tasks, not from the report's findings.
+export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.now(), hashes = {}, readers = null, setup = null, tasks = null } = {}) {
   // The demo is what it shows until the agent has a source of its own; then its live report.
   const demoOk = Boolean(demo && belongsTo(a, demo)) && showsDemo(a);
   const st = demoOk ? demo : live && belongsTo(a, live) ? live : null;
@@ -565,6 +566,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     watch: arr(a.watches).some((w) => watchState(w, now) === "active") ? null : arr(a.watches).map((w) => watchState(w, now))[0] ?? null,
     // A failure counts only while it's a coverage gap (not paused, a watch on it active).
     look: arr(a.sources).some((s) => (live && belongsTo(a, live) && failingSources(a, live, now).includes(s)) || !isApproved(s, hashes[s.id] ?? "none")) || Boolean(live?.corrupt) };
+  if (tasks) Object.assign(row, { count: tasks.count, trialCount: 0, status: ["paused", "checking"].includes(row.status) ? row.status : tasks.count ? "attention" : "waiting" });
   const lc = live && belongsTo(a, live) ? live.checks ?? {} : {};
   const scheduled = !a.paused && runsChecks(a) && arr(a.sources).some((s) => {
     const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
@@ -579,7 +581,7 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     row,
     // A morning or evening summary no watch's hours hold any more: it would never come (the screen says so).
     stranded: strandedSummaries(a),
-    items: st ? [...needsYouItems(a, st, { demo: demoOk, now }), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
+    items: st || tasks ? [...(tasks ? tasks.items : needsYouItems(a, st, { demo: demoOk, now })), ...(demoOk ? [] : gapItems(a, st, now))].slice(0, PROJECT_MAX) : [],
     away: st ? awayRecap(a, st, st.visitAt ?? null, { now }) : null,
     alerts: { desktop: a.alerts?.desktop !== false, preview: a.alerts?.preview === true },
     summaries: { morning: a.summaries?.morning ?? null, evening: a.summaries?.evening ?? null },
@@ -588,12 +590,13 @@ export function projectAgent(a, { live = null, demo = null } = {}, { now = Date.
     demo: demo ? (demo.corrupt ? { damaged: demo.corrupt } : demoOk ? { step: demo.replay, at: stepAt, steps: SAMPLE.steps.length } : { other: true }) : null,
     dailyTurns: Number(a.dailyTurns) || DAILY_TURNS,
     turnsUsed: live && belongsTo(a, live) ? turnsToday(live, now) : 0,
+    turnsNormal: live && belongsTo(a, live) ? normalTurns(live, now) : null,
     sources: arr(a.sources).map((s) => {
       const c = live && belongsTo(a, live) ? live.checks?.[s.id] ?? {} : {};
       const w = arr(a.watches).find((x) => arr(x.sources).includes(s.id));
       const checking = c.checking && now - c.checking < SOURCE_TIMEOUT_MS * PAGES_MAX + REVIEW_TIMEOUT_MS * PAGES_MAX ? c.checking : null;
       return { id: s.id, title: s.title, meta: sourceMeta(s.meta), view: approvalView(s, hashes[s.id] ?? "none", readers), lastOk: c.lastOk ?? null, lastAttempt: c.lastAttempt ?? null,
-        lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, waiting: c.waiting ?? null, checking,
+        lastError: c.lastError ?? null, errorKind: c.errorKind ?? null, ...(c.errorOwn ? { errorOwn: true, errorUntil: c.errorUntil ?? null } : {}), waiting: c.waiting ?? null, checking,
         missing: missingOf(c), limit: limitOf(c), behind: isBehind(c), skipped: skippedOf(s, c, now).map((x) => x.text),
         gap: Boolean(c.lastError) && !a.paused && sourceWatched(a, s.id, now),
         next: a.paused || !runsChecks(a) || !w || !isApproved(s, hashes[s.id] ?? "none") ? null : nextAttempt(w, c, now) };
@@ -1148,6 +1151,9 @@ export function sourceIdentity(src, scriptHash = "none") {
 // a source edited onto another account (or another team or person) starts from its own baseline and never inherits
 // the previous one's position or seen items. null for every other source (its position is as it always was).
 export const positionOwner = (src) => (src?.meta?.connection ? `${src.meta.connection}/${src.meta.team ?? ""}/${src.meta.me ?? ""}` : null);
+// The state as that position's owner sees it: another account's cursor and seen items are left behind.
+export const ownPosition = (st, sid, owner) => (owner && (st.owners?.[sid] ?? null) !== owner
+  ? { ...st, cursors: { ...st.cursors, [sid]: null }, seen: { ...st.seen, [sid]: {} }, baseline: { ...(st.baseline ?? {}), [sid]: true }, owners: { ...(st.owners ?? {}), [sid]: owner } } : st);
 export const isApproved = (src, scriptHash = "none") => pinUsable(scriptHash) && Boolean(src?.approval?.identity) && src.approval.identity === sourceIdentity(src, scriptHash);
 export const approveSource = (src, scriptHash = "none", now = Date.now()) => ({ ...src, approval: { identity: sourceIdentity(src, scriptHash), at: now } });
 // Why a source approved before doesn't count as approved now: "reader" when all that changed since is one of Herdr's own
@@ -1270,7 +1276,17 @@ export function resolveUntil(text, now = Date.now()) {
 // --- turns: automatic model work per agent per local day ---
 
 export const turnsToday = (st, now = Date.now()) => (st?.turns?.day === dayKey(now) ? Number(st.turns.used) || 0 : 0);
-export const useTurns = (st, n, now = Date.now()) => ({ ...st, turns: { day: dayKey(now), used: turnsToday(st, now) + n } });
+export const useTurns = (st, n, now = Date.now()) => { const days = daysBefore(st, now); return { ...st, turns: { day: dayKey(now), used: turnsToday(st, now) + n, ...(Object.keys(days).length ? { days } : {}) } }; };
+// What the last seven days it did something used: { [day]: turns }, today left out.
+function daysBefore(st, now) {
+  const t = obj(st?.turns) ?? {}, all = { ...(obj(t.days) ?? {}), ...(t.day && Number(t.used) > 0 ? { [t.day]: Number(t.used) } : {}) };
+  return Object.fromEntries(Object.entries(all).filter(([d, n]) => d !== dayKey(now) && Number(n) > 0).sort(([x], [y]) => (x < y ? 1 : -1)).slice(0, 7));
+}
+// What a normal day uses: the middle one of those days, or null while there's none.
+export function normalTurns(st, now = Date.now()) {
+  const l = Object.values(daysBefore(st, now)).map(Number).sort((x, y) => x - y);
+  return l.length ? l[Math.floor(l.length / 2)] : null;
+}
 export const turnsLeft = (a, st, now = Date.now()) => Math.max(0, (Number(a?.dailyTurns) || DAILY_TURNS) - turnsToday(st, now));
 
 // --- a check's outcome on a source, the cursor untouched unless it was saved with a result ---
@@ -1278,8 +1294,9 @@ export const turnsLeft = (a, st, now = Date.now()) => Math.max(0, (Number(a?.dai
 export function recordAttempt(st, source, now) {
   return { ...st, checks: { ...st.checks, [source]: { ...(st.checks?.[source] ?? {}), lastAttempt: now } } };
 }
-export function recordFailure(st, source, { error, kind = "failed", now }) {
-  const c = st.checks?.[source] ?? {};
+// own: what failed is the agent's own turn (its account, its plan), not the source's reading; until: when its limit resets.
+export function recordFailure(st, source, { error, kind = "failed", now, own = false, until = null }) {
+  const { errorOwn: _o, errorUntil: _u, ...c0 } = st.checks?.[source] ?? {}, c = { ...c0, ...(own ? { errorOwn: true } : {}), ...(until ? { errorUntil: until } : {}) };
   return { ...st, checks: { ...st.checks, [source]: { ...c, lastAttempt: now, lastError: clip(error, 200), errorKind: kind, errorAt: now, firstErrorAt: c.firstErrorAt ?? now, failures: (Number(c.failures) || 0) + 1 } } };
 }
 export function recordWaiting(st, source, { why, now }) {
@@ -1302,7 +1319,7 @@ export function recordSkipped(st, source, skipped, now) {
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
   const c = { ...(st.checks?.[source] ?? {}), lastAttempt: now, lastOk: now, failures: 0 };
-  delete c.lastError; delete c.errorKind; delete c.errorAt; delete c.firstErrorAt; delete c.waiting; delete c.waitingAt;
+  delete c.lastError; delete c.errorKind; delete c.errorAt; delete c.firstErrorAt; delete c.errorOwn; delete c.errorUntil; delete c.waiting; delete c.waitingAt;
   return { ...st, checks: { ...st.checks, [source]: c } };
 }
 
@@ -1783,7 +1800,7 @@ export function summaryWhen(a, kind, now = Date.now()) {
 // The summary: what needs you, what's due today, what changed and resolved since the last one, and coverage (the sources
 // that couldn't be read, and what the others couldn't cover). changed: false when nothing moved since the last one (then
 // nothing interrupts: it's noted quietly); a gap in part of a conversation counts as a move only when it's new, since a
-// busy one always has some. What a long break passed over is said once.
+// busy one always has some. What a long break passed over is said once. cover: the lines about coverage; gap: whether one is new; dueLine: what's due today.
 export function daySummary(a, st, kind, now = Date.now()) {
   const since = Number(st?.summaries?.lastAt ?? 0);
   const all = Object.values(st?.findings ?? {});
@@ -1798,14 +1815,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
   const newGap = failing.length > 0 || partly.some((s) => missingOf(checkOf(s)).some((g) => !g.part || Number(g.since ?? 0) > since));
   const watched = a?.paused ? [] : arr(a?.sources).filter((s) => sourceWatched(a, s.id, now)), behind = watched.filter((s) => isBehind(checkOf(s)));
   const passed = watched.flatMap((s) => skippedOf(s, checkOf(s), now).filter((x) => Number(x.at) > since).map((x) => `${x.text} (${s.title})`));
-  const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
-    open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
-    dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${String(f.due).slice(11, 16)})`).join("; ")}.` : null,
-    resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
-    gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
+  const dueLine = dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${localIso(Date.parse(f.due)).slice(11, 16)})`).join("; ")}.` : null;
+  const cover = [gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
     passed.length ? `Not read, after a long break: ${passed.join("; ")}.` : null,
     behind.length ? `Still catching up: ${behind.map((s) => s.title).join("; ")}. The newest messages come with the next checks.` : null].filter(Boolean);
-  return { kind, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
+  const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,
+    open.length ? `Needs you: ${open.map((f) => f.title).join("; ")}.` : "Nothing needs you.",
+    dueLine,
+    resolved.length ? `Resolved: ${resolved.map((f) => f.title).join("; ")}.` : null,
+    ...cover].filter(Boolean);
+  return { kind, dueLine, cover, gap: newGap || passed.length > 0, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
 }
 export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
 

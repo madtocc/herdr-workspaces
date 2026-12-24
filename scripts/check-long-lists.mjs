@@ -435,6 +435,17 @@ function alwaysCase(name, draw, ceiling, timed, left) {
 const turnsCases = (m) => [...alwaysCase("the conversation, 200 messages", (x) => m.turnsDraw(x), m.TURNS_CEILING, m.TURNS_TIMED, "earlier"),
   ...alwaysCase("the conversation beside a report, 200 messages", (x) => m.turnsDraw(x, true), m.REPORT_TURNS_CEILING, m.TURNS_TIMED, "earlier")];
 const pickerCases = (m) => alwaysCase("200 channels or people", m.listDraw, m.LIST_CEILING, m.LIST_TIMED, "more");
+// The assistant's tasks (ws-always taskpage.js): 200 over its groups, then every "N more" pressed to its end; none is skipped.
+function taskCases(m) {
+  const groups = (n) => Object.fromEntries(["needs", "suggested", "working", "done"].map((k) => [k, rows(n, k)]));
+  const draw = (all, opened) => { const shown = m.tasksShown(opened); return m.tasksDraw(Object.fromEntries(Object.entries(all).map(([k, l]) => [k, { count: l.length, rows: l.slice(0, shown[k] ?? m.TASKS_FIRST) }])), opened); };
+  const count = (d) => Object.values(d).reduce((n, g) => n + g.rows.length, 0);
+  const walk = (all, key) => { const out = [], seen = new Set(); let end = 0, d = draw(all, null); for (let i = 0; i < N && d[key].more; i++) { end = Math.min(all[key].length, end + m.TASKS_OPEN); d = draw(all, { key, end }); d[key].rows.forEach((r) => seen.add(r.id)); out.push(count(d)); } return { out, seen }; };
+  const one = { ...groups(0), needs: rows(N, "needs") }, each = groups(N);
+  return [{ name: "200 tasks in one group", ceiling: m.TASKS_CEILING, timed: m.TASKS_TIMED, custom: true, draw: () => [count(draw(one, null)), ...walk(one, "needs").out] },
+    { name: "200 tasks in each group", ceiling: m.TASKS_CEILING, timed: m.TASKS_TIMED, custom: true, draw: () => [count(draw(each, null)), ...Object.keys(each).flatMap((k) => walk(each, k).out)] },
+    must("the rest of a group", m.TASKS_CEILING, m.TASKS_TIMED, () => (draw(one, null).needs.rows.length === 10 && draw(one, null).needs.more === N - 10 && walk(one, "needs").seen.size === N ? [] : ["a group's first 10, or the way to its others, is wrong"]))];
+}
 // Files (ws-files): the tree (one list, depth first) and the filter's flat list of matches.
 function filesCases(m) {
   const tree = (n) => Array.from({ length: n }, (_, i) => ({ path: `src/f${i}.js`, depth: 1 }));
@@ -538,6 +549,9 @@ const SCREENS = [
   { screen: "an always-on agent's pickers (ws-always)", mod: "ws-always", own: true, file: "alwayslistfacts.js", uses: ["listDraw"], cases: pickerCases,
     guards: guardsOf([[/hits = listDraw\(v\.hits\)/, "a picker isn't cut by listDraw(v.hits)"], [/children\(hits\.rows\.map\(/, "a picker's rows aren't drawn from listDraw's"], [/const people = listDraw\(uhits\)/, "the people aren't cut by listDraw(uhits)"], [/children\(people\.rows\.map\(/, "the people aren't drawn from listDraw's rows"]],
       [[/\b(v\.hits|uhits)\.(forEach|map)\(/, "a picker's list is drawn whole"]]) },
+  { screen: "the assistant's tasks (ws-always)", mod: "ws-always", page: "taskpage.js", own: true, file: "alwayslistfacts.js", uses: ["tasksDraw", "tasksShown", "listDraw"], cases: taskCases,
+    guards: guardsOf([[/const g = tasksDraw\(all, this\.opened\)/, "the groups aren't cut by tasksDraw(all, this.opened)"], [/g\.rows\.forEach\(\(x, i\) =>/, "the tasks aren't drawn from tasksDraw's rows"]],
+      [[/Object\.values\(this\.file\.tasks\)\.(forEach|map)\(/, "every task is drawn"]]) },
   { screen: "Open file (ws-open)", mod: "ws-open", own: true, file: "openlistfacts.js", uses: ["OPEN_SHOW", "stripOf"], cases: openCases,
     guards: guardsOf([[/const strip = stripOf\(lines,/, "the strip isn't stripOf(lines, …)"], [/children\(strip\.drawn\.map\(/, "the lines aren't drawn from stripOf's drawn ones"]], [[/children\(lines\.map\(/, "every line is drawn (lines.map(…))"]]) },
 ];

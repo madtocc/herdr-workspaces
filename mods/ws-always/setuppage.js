@@ -10,11 +10,13 @@
 // A box the person is typing in keeps their text whatever is saved meanwhile; it's saved shortly after they stop.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { shared, setShared, settings, home, readTextFile, writeTextFile } from "herdr";
+import { shared, setShared, settings, home, readTextFile, writeTextFile, openOverlay } from "herdr";
 import { STORE_KEY, ANSWER_KEY, OPEN_KEY, agentsPath, parseAgentsFile, chatInDir, chatBelongs, runsChecks, approvalView, usageEstimate, othersMonthly, CHAT_TEXT_MAX, INSTRUCTION_MAX, gapName } from "./alwaysfacts.js";
 import { STORE_KEY as CONNECTORS_KEY, ANSWER_KEY as CONNECTORS_ANSWER_KEY, CLAUDE_CONNECTORS_URL, GH_LOGIN_COMMAND, viaLabel, toolWords, PICKS } from "./connfacts.js";
 import { turnsDraw } from "./alwayslistfacts.js";
 import * as SF from "./setupfacts.js";
+import { assistantDialog } from "./assistsetup.js";
+import { NEEDS_ME, needsMe, needsList } from "./assistneeds.js";
 
 const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3;
 // The lines of the instructions drawn (the conversation's messages: alwayslistfacts.js turnsDraw).
@@ -74,7 +76,7 @@ export class SetupPage {
     cx.timer.after(120, () => this.say?.focus());
   }
   // The message box, made again when what it's for changes (its hint is given once).
-  hint() { const a = this.agent(); return this.o.agent === "new" ? "Watch…" : a && this.reports(a) ? "Ask about the day, or change how it works" : "Answer, or change anything"; }
+  hint() { const a = this.agent(); return this.o.agent === "new" ? "Watch…" : a && this.reports(a) ? (this.host.isAssistant?.(a) ? "Ask something, or add a task" : "Ask about the day, or change how it works") : "Answer, or change anything"; }
   makeSay(value) {
     this.say?.release();
     this.said = this.hint();
@@ -309,6 +311,10 @@ export class SetupPage {
     if (from) out.push(small("setup-earlier", `${from} earlier messages`));
     drawn.rows.forEach((m, i) => {
       const id = `setup-turn-${i}`, last = i === turns.length - from - 1, before = turns[from + i - 1];
+      if (m.kind === "summary" && m.own) { // the assistant's: morning and evening
+        out.push(v_flex().id(id).gap(6).child(small(`${id}-when`, h.when(m.at))).child(its(`${id}-text`, m.text)).when(Boolean(m.inbox), (el) => el.child(needsList(t, id, m.inbox, { small }))));
+        return;
+      }
       if (m.kind === "summary") { out.push(paras(v_flex().id(id).max_w(w - 40).text_size(12).text_color(t.muted), `${h.when(m.at)} · ${m.text}`)); return; }
       if (m.role === "me") {
         if (rep && m.at - (before?.at ?? 0) > 30 * 60e3) out.push(small(`${id}-when`, h.when(m.at)));
@@ -322,12 +328,15 @@ export class SetupPage {
       }
       const note = m.note ?? ((this.setup?.over ?? []).includes(m.id.replace(/-a$/, "")) ? "You were editing the instructions, so its version of them wasn't used." : null);
       out.push(v_flex().id(id).gap(6).child(its(`${id}-text`, m.text, m.error ? t.blocked : t.foreground))
+        .when(Boolean(m.inbox), (el) => el.child(needsList(t, id, m.inbox, { small })))
         .when(Boolean(note), (el) => el.child(small(`${id}-note`, note)))
         // Where an answer about the day comes from: only references checked against the saved evidence; and what it couldn't see.
         .when(Boolean(m.refs?.length), (el) => el.child(h_flex().gap(10).flex_wrap().children(m.refs.map((r, j) => link(`${id}-ref-${j}`, `${h.who(r.author) ?? "Source"} · ${h.hhmm(r.at)}`, (cx) => h.openRef(a, r.source, r.ref, cx))))))
         .children((m.gaps ?? []).map((g, j) => div().id(`${id}-gap-${j}`).text_size(11.5).text_color(t.blocked).child(`Not covered: ${g.text}`)))
         .when(Boolean(m.draft && h.drafts?.[m.id]), (el) => el.child(this.draftBox(t, a, m, id, found[m.finding], { btn })))
         .when(Boolean(m.error) && h.signInTrouble(m.text), (el) => el.child(h_flex().child(link(`${id}-accounts`, "Open Accounts", () => h.openAccounts()))))
+        // Put away in the chat: its card has the line that would keep the like away.
+        .when(typeof m.link === "string" && m.link.startsWith("task/") && this.host.tasks.canTeach(m.link.slice(5)), (el) => el.child(h_flex().child(link(`${id}-teach`, "Ignore messages like it from now on…", (cx) => { this.host.show("report"); this.host.tasks.open(m.link.slice(5), a); cx.notify(); }))))
         .when(m.link === "connectors", (el) => el.child(h_flex().child(link(`${id}-connectors`, "Open Connectors", () => this.host.openConnectors(o.ws)))))
         .when(Boolean(m.error) && last && !waits.length, (el) => el.child(h_flex().child(link(`${id}-again`, "Try again", (cx) => this.tell("retry", m.id.replace(/-a$/, ""), cx))))));
     });
@@ -354,6 +363,7 @@ export class SetupPage {
         .when(Boolean(this.err.say), (el) => el.child(div().id("setup-say-err").text_size(12).text_color(t.blocked).child(this.err.say)))
         .when(!this.err.say && text.length > CHAT_TEXT_MAX, (el) => el.child(div().id("setup-say-long").text_size(12).text_color(t.blocked).child(LONG)))
         .when(Boolean(h.about && found[h.about]), (el) => el.child(h_flex().id("setup-about").gap(8).items_center().child(div().id("setup-about-what").min_w(0).truncate().text_size(12).text_color(t.muted).child(`About: ${found[h.about]}`)).child(link("setup-about-x", "Not about this", (cx) => { h.about = null; cx.notify(); }))))
+        .when(rep && Boolean(h.isAssistant?.(a)), (el) => el.child(needsMe(t, Boolean(this.sent) || waits.length > 0, (cx) => this.send(cx, NEEDS_ME))))
         .when(Boolean(this.say), (el) => el.child(div().h(64).child(Textarea.new(this.say).size_full().p(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground)))));
   }
 
@@ -474,7 +484,7 @@ export class SetupPage {
     const ch = this.waits(a), was = ch ? SF.savedDraft(this.raw) : null, g = green(t);
     const head = (id, text) => div().id(id).mt(20).mb(8).text_size(12).text_color(t.muted).child(text);
     const bad = (id, text) => div().id(id).mt(6).text_size(12).text_color(t.blocked).child(text);
-    const does = SF.doesWords(s), text = this.val("instruction"), wide = Math.max(30, Math.floor((Math.min(this.rightW(), 728) - 72) / 7.2));
+    const asst = this.host.isAssistant(a), does = SF.doesWords(s, asst ? { morning: this.host.spaces.file?.by.morning !== false } : null), text = this.val("instruction"), wide = Math.max(30, Math.floor((Math.min(this.rightW(), 728) - 72) / 7.2));
     const lines = text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / wide)), 0);
     const tall = Math.max(120, lines * 21 + 26), marks = Boolean(ch?.fields.includes("instruction")) && !this.editing && !this.dirty.instruction && !this.err.instruction;
     const said = ch ? SF.doesParts(s, was) : [], quiet = ch ? ch.fields.filter((k) => !["instruction", "cadence", "hours", "until"].includes(k)) : [];
@@ -489,7 +499,7 @@ export class SetupPage {
         : div().id("setup-does").text_size(14).font_semibold().child(does.does),
       div().id("setup-then").mt(3).text_size(12.5).text_color(t.muted).child(does.then),
       ...quiet.map((k) => h_flex().id(`setup-now-${k}`).mt(3).flex_wrap().text_size(12.5).child(`${SF.fieldName(k)}: `).child(div().text_color(g).child(words(k, d))).child(div().text_color(t.muted).child(` (was ${words(k, was)})`))),
-      ...(a.stranded ?? []).filter(() => !ch?.fields.some((k) => k === "hours" || k === "summaries")).map((x) => div().id(`setup-stranded-${x.kind}`).mt(3).text_size(12.5).text_color(t.working).child(`The ${x.kind} recap at ${x.time} is outside its hours, so it never comes. Change it under Details.`)),
+      ...(a.stranded ?? []).filter(() => !ch?.fields.some((k) => k === "hours" || k === "summaries")).map((x) => div().id(`setup-stranded-${x.kind}`).mt(3).text_size(12.5).text_color(t.working).child(`The ${x.kind} ${!asst ? "recap" : x.kind === "morning" ? "message" : "summary"} at ${x.time} is outside its hours, so it never comes. Change it under Details.`)),
       head("setup-instr-head", "Instructions"),
       marks ? this.marked(t, was.instruction, d.instruction) : div().id("setup-instr").h(tall).child(Textarea.new(this.boxes.instruction).size_full().p(10).rounded(8).border_1().border_color(this.err.instruction ? t.blocked : t.input).bg(t.background).text_size(13).text_color(t.foreground))];
     if (marks) out.push(div().id("setup-marks").mt(4).text_size(11.5).text_color(t.muted).child("Green lines are new, struck ones go when you save. Click to edit."));
@@ -509,10 +519,15 @@ export class SetupPage {
     if (!form) out.push(this.adding ? h_flex().id("setup-add-kinds").mt(10).gap(8).flex_wrap().items_center().children([["slack", "Slack"], ["github", "GitHub"], ["googlecalendar", "Google Calendar"], ["gmail", "Gmail"], ["markdown", "Markdown file"], ["custom", "Custom command"], ["build", "Build with an agent"]]
       .map(([k, label]) => btn(`setup-add-${k}`, label, false, (cx) => this.add(a, k, cx))))
       : h_flex().mt(10).child(link("setup-add", "Add something to read", (cx) => { this.adding = true; cx.notify(); })));
+    if (this.host.isAssistant(a)) out.push(...this.host.write.draw(t, a, ui), ...this.host.uses.draw(t, a, ui), ...this.host.spaces.draw(t, a, ui), ...this.host.learned.draw(t, a, ui));
     out.push(h_flex().id("setup-details").mt(18).gap(8).items_center().cursor_pointer().on_click((_e, cx) => { this.details = !this.details; cx.notify(); })
       .child(div().w(12).text_size(12).text_color(t.muted).child(this.details ? "▾" : "▸")).child(div().text_size(13).font_medium().child("Details"))
       .when(!this.details, (el) => el.child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child("schedule, model and account, daily limit, notices, exactly what runs, plan usage"))));
     if (this.details) out.push(...this.detailsPart(t, a, ui));
+    // One of the agents that run can be the assistant: made and stopped here, or from its menu in Agents.
+    const mine = this.host.isAssistant(a);
+    if (mine || runsChecks(a)) out.push(h_flex().id("setup-assistant").mt(18).gap(10).items_center().flex_wrap().child(link("setup-assistant-go", mine ? "Stop being the assistant…" : "Make it your assistant…", () => openOverlay(assistantDialog(a, mine))))
+      .child(div().flex_1().min_w(180).text_size(12).text_color(t.muted).child(mine ? "It goes back to its report." : "It keeps your tasks, and starts one of your agents on one when you press Start.")));
     return out;
   }
   // Another window saved the same thing first: what's there now, and which one stays.
@@ -529,7 +544,7 @@ export class SetupPage {
   }
 
   detailsPart(t, a, { btn, link }) {
-    const s = this.setup, d = s.draft, h = this.host, f = h.form, conns = this.conns(a.ws);
+    const s = this.setup, d = s.draft, h = this.host, f = h.form, conns = this.conns(a.ws), asst = h.isAssistant(a);
     const head = (id, text) => div().id(id).mt(16).mb(6).text_size(12).text_color(t.muted).child(text);
     const box = (k, w) => h_flex().id(`setup-box-${k}`).w(w).h(28).px(8).flex_none().items_center().rounded(6).border_1().border_color(this.err[BOXES[k][0]] ? t.blocked : t.input).bg(t.background).child(Input.new(this.boxes[k]).w_full().text_size(12.5).text_color(t.foreground));
     const w = (text) => div().flex_none().text_size(12.5).child(text), line = (id, ...kids) => h_flex().id(id).mt(6).gap(8).items_center().flex_wrap().children(kids);
@@ -538,7 +553,8 @@ export class SetupPage {
     const out = [head("setup-when-head", "Schedule"),
       line("setup-when", w("From"), box("from", 64), w("to"), box("to", 64), h.chips(t, [chip("setup-weekdays", "Weekdays", d.hours.days !== "every", (cx) => this.set("hours", { ...d.hours, days: "weekdays" }, cx)), chip("setup-everyday", "Every day", d.hours.days === "every", (cx) => this.set("hours", { ...d.hours, days: "every" }, cx))])),
       line("setup-every", w("Check every"), box("cadence", 56), w("minutes"), w("until"), box("until", 150)), ...errs("hours", "cadence", "until"),
-      line("setup-recaps", w("Morning recap at"), box("morning", 64), w("Evening recap at"), box("evening", 64)), ...errs("summaries")];
+      line("setup-recaps", w(asst ? "Morning message at" : "Morning recap at"), box("morning", 64), w(asst ? "Evening summary at" : "Evening recap at"), box("evening", 64)), ...errs("summaries")];
+    if (asst && !d.summaries.morning) out.push(div().id("setup-morning-note").mt(4).text_size(12).text_color(t.muted).child(`With no time, the morning message comes when its hours begin, at ${d.hours.from}.`));
     out.push(head("setup-engine-head", "Model and account"));
     if (f?.kind === "engine") out.push(v_flex().id("setup-engine-edit").p(12).rounded(8).bg(t.raised).children(h.enginePicker(t, a.ws, f.eng, "setup-eng", { link }))
       .child(h_flex().mt(12).gap(8).child(btn("setup-engine-save", "Use this", false, (cx) => this.edit({ op: "field", field: "engine", value: f.eng, was: d.engine }, cx, () => h.closeForm(cx)))).child(btn("setup-engine-close", "Cancel", false, (cx) => h.closeForm(cx)))));
@@ -657,7 +673,7 @@ export class SetupPage {
       .child(h.renameIn ? h_flex().id("always-rename").w(this.narrow() ? 160 : 260).h(30).px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).child(Input.new(h.renameIn).w_full().text_size(14).text_color(t.foreground))
         : div().id("setup-name").min_w(0).truncate().text_size(15).font_semibold().child(a ? name : "New always-on agent"))
       .when(Boolean(h.renameIn), (el) => el.child(btn("always-rename-save", "Save", false, (cx) => h.rename(a, cx), { off: busy })))
-      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(state)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
+      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(h.isAssistant(a) ? [state === "Live" ? null : state, h.lookedWords(a).split(". ")[0].replace(/\.$/, "")].filter(Boolean).join(" · ") || state : state)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
       .child(div().flex_1())
       .when(!a, (el) => el.child(btn("always-demo-agent", "Try built-in demo", false, (cx) => h.send({ action: "demo-agent", ws: def.id }, "demo-agent", cx), { off: busy || Boolean(this.sent) })))
       .when(runs, (el) => el.child(btn("always-check-now", "Check now", false, (cx) => send({ action: "check-now" }, cx), { off: busy || Boolean(noCheck), why: noCheck }))
@@ -671,7 +687,7 @@ export class SetupPage {
     const view = this.view(a), look = (this.waits(a)?.any ?? a.setup?.change) || (runsChecks(a) && ((a.sources ?? []).some((s) => !s.view.approved || (s.lastError && s.gap !== false)) || (a.stranded ?? []).length > 0 || (this.setup && SF.twice(this.setup).length > 0)));
     return h_flex().id("always-tabs").h(40).px(24).gap(20).flex_none().items_end().border_b(1).border_color(t.border).children(this.tabsOf(a).map((k) => h_flex().id(`always-tab-${k}`).h(40).gap(6).flex_none().items_center().cursor_pointer()
       .border_b(2).border_color(view === k ? t.foreground : t.canvas).text_size(12.8).font_medium().text_color(view === k ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground))
-      .on_click((_e, cx) => { if (view !== k) { this.host.show(k); cx.notify(); } }).child({ chat: "Chat", report: "Report", setup: "Setup" }[k])
+      .on_click((_e, cx) => { if (view !== k) { this.host.show(k); cx.notify(); } }).child({ chat: "Chat", report: this.host.isAssistant(a) ? "Tasks" : "Report", setup: "Setup" }[k])
       .when(k === "setup" && Boolean(look), (el) => el.child(div().id("always-tab-dot").size(6).flex_none().rounded_full().bg(t.working)))));
   }
   render(t, def, a, shell, ui) {

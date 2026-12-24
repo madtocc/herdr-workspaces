@@ -320,7 +320,7 @@ function parentOf(text) {
 
 // The next free card ID, the board's rule (idfacts.js): one more than the highest PREFIX-n in the folder,
 // stepped over while a card names it in parent:, so a run's card never becomes a deleted card's stand-in.
-async function nextId(id, prefix) {
+export async function nextId(id, prefix) {
   let names = [];
   try { names = await fs.readdir(tasksDir(id)); } catch {}
   const taken = [];
