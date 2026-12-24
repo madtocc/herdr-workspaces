@@ -36,6 +36,15 @@ export class Costs {
   }
   // What the log of reads has that isn't counted yet. stopped: { source, from }, a read that Herdr stopped just now.
   reads(a, stopped = null) { this.go(a, (j) => { j.look = true; if (stopped) j.runs.push({ stopped: { ...stopped, to: this.clock() } }); }); }
+  // An agent of one of its tasks: { id, at, terminal, tab, conv }, noted again as more of it is known. It's no run, so nothing of
+  // the cost is missing while it can't be saved.
+  start(a, started) { this.go(a, (j) => j.runs.push({ started })); }
+  // The agents it started, as its file has them; null when that can't be read.
+  async started(a) {
+    let got = null;
+    try { got = parseCosts(await this.readTextFile(costsPath(this.home(), a))); } catch { return null; }
+    return got?.corrupt ? null : got?.file?.gen === a.gen ? Object.values(got.file.started).flat() : [];
+  }
   // An agent that runs and has no file yet, or a damaged one: the reads on record are its first sums. Looked at until it has one.
   async begin(a) {
     const key = `${a.ws}/${a.id}/${a.gen}`;
@@ -45,7 +54,7 @@ export class Costs {
     if (got?.file?.gen === a.gen) this.begun.add(key); else this.reads(a);
   }
   // The runs of an agent that couldn't be saved, here: { n, at }, or null.
-  unsaved(a) { const j = this.jobs.get(`${a.ws}/${a.id}/${a.gen}`), l = j?.noted ? j.runs : []; return l.length ? { n: l.length, at: Math.max(...l.map((x) => x.at ?? x.stopped.to)) } : null; }
+  unsaved(a) { const j = this.jobs.get(`${a.ws}/${a.id}/${a.gen}`), l = j?.noted ? j.runs.filter((x) => !x.started) : []; return l.length ? { n: l.length, at: Math.max(...l.map((x) => x.at ?? x.stopped.to)) } : null; }
   // Once nothing is being written (tests).
   async idle() { for (let l; (l = [...this.jobs.values()].map((j) => j.busy).filter(Boolean)).length;) await Promise.all(l); }
 
@@ -70,7 +79,7 @@ export class Costs {
       catch (e) {
         this.log(`costs: ${j.key}: not saved: ${String(e?.message ?? e)}`);
         // Reads stay on record: only what's nowhere else is missing.
-        if (j.runs.length) { j.noted = true; await this.tell(j.a, this.unsaved(j.a)).catch(() => {}); }
+        if (j.runs.some((x) => !x.started)) { j.noted = true; await this.tell(j.a, this.unsaved(j.a)).catch(() => {}); }
         return;
       }
       if (done === "gone") { j.runs = []; j.asked = false; return; }
@@ -95,7 +104,10 @@ export class Costs {
     if (held.code !== 0) throw new Error("its costs are being saved elsewhere");
     try {
       const agents = await this.readTextFile(agentsPath(this.home(), a.ws)).then(parseAgentsFile, () => null);
-      if (agents && !agents.corrupt && agents.agents.length + agents.retired.length && !agents.agents.some((x) => x.id === a.id && x.gen === a.gen)) return "gone";
+      const own = agents?.agents?.find((x) => x.id === a.id && x.gen === a.gen) ?? null;
+      if (agents && !agents.corrupt && agents.agents.length + agents.retired.length && !own) return "gone";
+      // Whoever follows its tasks knows it by its name alone; since when it's there says which reads are its own.
+      if (own) a = { ...a, created: own.created };
       for (let i = 1; ; i++) {
         try { await this.write(a, path, runs, look); return "saved"; }
         catch (e) { if (i >= TRIES) throw e; }
@@ -121,7 +133,7 @@ export class Costs {
     const mine = got?.file?.gen === a.gen, file = mine ? got.file : emptyCosts(a, now, got?.fresh ? got.damaged : null);
     const from = Math.min(file.reads.t, ...runs.flatMap((r) => (r.stopped ? [r.stopped.from] : [])));
     const rows = look || !mine || runs.some((r) => r.stopped) ? await this.rows(a, Math.max(from, Number(a.created) || 0)) : null;
-    await this.writeTextFile(path, serializeCosts(counted(file, a, { runs, rows })), text);
+    await this.writeTextFile(path, serializeCosts(counted(file, a, { runs, rows, now })), text);
   }
   async sh(script, ...args) { const r = await this.exec("sh", ["-c", script, "sh", ...args]); if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim().split("\n")[0] || `exit ${r.code}`); }
   // null when the log can't be read: it's looked at again next time.

@@ -247,7 +247,7 @@ export function ledgerOf(text) {
 // How long after an `hc run` (or the launcher's start) the helper's conversation may
 // start: Claude can wait at its folder-trust question first. Pi asks nothing.
 export const WINDOW = 15 * 60e3, PI_WINDOW = 2 * 60e3;
-const EARLY = 5e3; // clocks and the order of writes: a little before counts too
+export const EARLY = 5e3; // clocks and the order of writes: a little before counts too
 
 // A folder by its own name: /a/./b/../c is /a/c.
 function normal(p) {

@@ -19,6 +19,7 @@ import { assistantDialog } from "./assistsetup.js";
 import { NEEDS_ME, needsMe, needsList } from "./assistneeds.js";
 import { showsCost, costLine, costTable } from "./costpart.js";
 import { saysNoModel } from "./costfacts.js";
+import { StartedPart } from "./startedpart.js";
 
 const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3;
 // The lines of the instructions drawn (the conversation's messages: alwayslistfacts.js turnsDraw).
@@ -62,6 +63,7 @@ export class SetupPage {
     this.rightScroll = ScrollHandle.new();
     this.wantsCost = 0;     // when the top line's press asked for the table, until it's in sight
     this.costAt = null;     // which part of Setup the table is, as it was last drawn
+    this.started = new StartedPart(this); // under the table: the agents the assistant started
     this.clear();
   }
   clear() {
@@ -225,6 +227,7 @@ export class SetupPage {
       if (this.looks.ids.every((id) => all[id]) || Date.now() - this.looks.at > LOOK_MS) { this.looked = { ask: this.looks.ask, at: Date.now() }; this.looks = null; cx.notify(); }
     }
     if (this.wantsCost) this.findCost(cx);
+    this.started.tick(this.agent(), cx);
     if (o.agent !== "new" && !this.reading && Date.now() - this.readAt > 1000) this.read(o, cx);
   }
   // The top line's press: Setup, at the table. A form that's open in Setup stays. work: with that kind's model open to change; an
@@ -556,7 +559,7 @@ export class SetupPage {
       .map(([k, label]) => btn(`setup-add-${k}`, label, false, (cx) => this.add(a, k, cx))))
       : h_flex().mt(10).child(link("setup-add", "Add something to read", (cx) => { this.adding = true; cx.notify(); })));
     if (asst) out.push(...this.host.write.draw(t, a, ui));
-    const above = out.length, table = showsCost(a) ? costTable(t, a, { assistant: asst, room: Math.min(this.rightW(), 728) - 48, h: this.host, ui }) : [];
+    const above = out.length, table = showsCost(a) ? costTable(t, a, { assistant: asst, room: Math.min(this.rightW(), 728) - 48, h: this.host, ui, started: this.started.draw(t, a, ui) }) : [];
     if (asst) out.push(...this.host.uses.draw(t, a, ui), ...this.host.spaces.draw(t, a, ui), ...this.host.learned.draw(t, a, ui));
     out.push(h_flex().id("setup-details").mt(18).gap(8).items_center().cursor_pointer().on_click((_e, cx) => { this.details = !this.details; cx.notify(); })
       .child(div().w(12).text_size(12).text_color(t.muted).child(this.details ? "▾" : "▸")).child(div().text_size(13).font_medium().child("Details"))

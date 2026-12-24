@@ -42,8 +42,8 @@ function changing(t, a, f, h, { btn, busy }) {
       .child(div().id(`${id}-from`).min_w(0).text_size(12.5).text_color(t.muted).child(`${FROM[f.work]}. What it cost so far stays as it was.`)));
 }
 
-// The table and what's said under it. room: how wide it can be. h: the page (main.js), which keeps what's being changed.
-export function costTable(t, a, { assistant, room, h, ui }) {
+// The table and what's said under it. room: how wide it can be. started: the agents it started (startedpart.js), or null. h: the page (main.js), which keeps what's being changed.
+export function costTable(t, a, { assistant, room, h, ui, started = null }) {
   const v = a.cost, { rows, last } = costRows(v, { assistant, sources: a.sources ?? [] }), wide = room >= TWO, f = h.form?.kind === "work" ? h.form : null;
   const cell = (id, text, w = 84) => h_flex().id(id).w(w).flex_none().justify_end().child(text), small = (id, text) => div().id(id).text_size(12).text_color(t.muted).child(text), end = () => div().w(52).flex_none();
   const change = (r) => ui.link(`cost-${r.work}-change`, "Change", (cx) => { if (f?.work === r.work) h.closeForm(cx); else h.changeWork(a, r.work, cx); });
@@ -57,5 +57,6 @@ export function costTable(t, a, { assistant, room, h, ui }) {
       .when(wide, (el) => el.child(on(r))).child(cell(`cost-${r.work}-today`, r.today)).child(cell(`cost-${r.work}-month`, r.month)).when(wide, (el) => el.child(end().when(r.change, (x) => x.child(h_flex().justify_end().child(change(r)))))),
     ...(f?.work === r.work && r.change ? [changing(t, a, f, h, ui)] : [])]),
     h_flex().id("cost-sum").py(10).gap(8).border_t(1).border_color(t.border).text_size(13).font_semibold().child(div().id("cost-sum-name").flex_1().min_w(0).child(last.name)).child(cell("cost-sum-today", last.today)).child(cell("cost-sum-month", last.month)).when(wide, (el) => el.child(end())),
+    ...(started ? [started] : []),
     div().id("cost-note").mt(4).text_size(12.5).text_color(t.muted).child(noteWords(v).join(" "))];
 }

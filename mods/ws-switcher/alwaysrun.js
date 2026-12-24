@@ -763,7 +763,7 @@ export class AlwaysRunner {
         const ok = new Set((a.sources ?? []).filter((s) => liveNow(a, s.id, now)).map((s) => s.id));
         // The assistant: of its report only a source that can't be read is told here, and the summary reads its tasks.
         const { st: told, file } = await this.report(a, st);
-        const events = pendingEvents(a, st, now).filter((e) => !(file && e.kind === "finding")).filter((e) => (e.kind === "gap" ? ok.has(e.id) : ok.has(st.findings[e.id]?.source)));
+        const events = pendingEvents(a, st, now).filter((e) => !(file && e.kind === "finding")).filter((e) => (e.kind === "gap" ? (e.ids ?? [e.id]).some((id) => ok.has(id)) : ok.has(st.findings[e.id]?.source)));
         if (file && tells(a)) events.push(...taskEvents(file, st.delivered));
         let due = file ? dayDue(a, st, who, now) : summaryDue(a, st, now);
         if (due && !ok.size && summaryWhen(file && due === "morning" ? withMorning(a, now) : a, due, now) !== "closing") due = null;

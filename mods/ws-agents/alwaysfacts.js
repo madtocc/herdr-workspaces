@@ -1633,23 +1633,35 @@ const skippedOf = (s, c, now, all = false) => arr(c?.skipped).flatMap((x) => {
 });
 const isBehind = (c) => c?.waiting === CATCHING_UP && !c.lastError;
 const sentence = (t) => { const x = String(t ?? "").trim(); return !x || /[.!?…]$/.test(x) ? x : `${x}.`; };
+// The failing sources that can't be read, and apart from them those that read fine while what's new can't be sorted, because the
+// model for that isn't there. That's one thing wrong with the agent, however many it reads: { ids, c, since }, c being the check
+// that failed first, or null.
+const CANT_SORT = "It can't sort what's new";
+function failingBy(a, st, now) {
+  const all = failingSources(a, st, now), model = (s) => st.checks[s.id].errorKind === "model", from = (s) => Number(st.checks[s.id].firstErrorAt ?? st.checks[s.id].errorAt) || 0;
+  const l = all.filter(model).sort((x, y) => from(x) - from(y));
+  return { unread: all.filter((s) => !model(s)), unsorted: l.length ? { ids: l.map((s) => s.id), c: st.checks[l[0].id], since: from(l[0]) } : null };
+}
 // A failing source's Needs you item: one per failure episode, its last good time and what to do.
 export function gapItems(a, st, now = Date.now()) {
   if (!belongsTo(a, st) || a.mode !== "live") return [];
-  return failingSources(a, st, now).map((s) => {
+  const { unread, unsorted } = failingBy(a, st, now), item = (id, source, title, c, next) => ({ key: `${KEY_PREFIX}${a.ws}/${a.id}/gap-${id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: null, source,
+    title, reason: `${sentence(c.lastError)}${c.lastOk ? ` Last good check ${localIso(c.lastOk).slice(11, 16)}.` : " Never read yet."}`, next, at: c.firstErrorAt ?? c.errorAt, text: `${a.name} — ${title}` });
+  return [...(unsorted ? [item("model", unsorted.ids[0], CANT_SORT, unsorted.c, "Change its model in Setup")] : []), ...unread.map((s) => {
     const c = st.checks[s.id];
-    return { key: `${KEY_PREFIX}${a.ws}/${a.id}/gap-${s.id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: null, source: s.id,
-      title: `${s.title} can't be read`, reason: `${sentence(c.lastError)}${c.lastOk ? ` Last good check ${localIso(c.lastOk).slice(11, 16)}.` : " Never read yet."}`,
-      next: c.errorKind === "access" ? "Restore its access, then Check now" : c.errorKind === "model" ? "Change its model in Setup" : "Check now, or look at what it runs", at: c.firstErrorAt ?? c.errorAt, text: `${a.name} — ${s.title} can't be read` };
-  });
+    return item(s.id, s.id, `${s.title} can't be read`, c, c.errorKind === "access" ? "Restore its access, then Check now" : "Check now, or look at what it runs");
+  })];
 }
-// What's waiting to be noticed for a live agent now: [{ key, kind: "finding" | "gap", id, title }].
+// What's waiting to be noticed for a live agent now: [{ key, kind: "finding" | "gap", id, title }]. A gap
+// that's the agent's own (it can't sort) has the sources it holds back as ids.
 export function pendingEvents(a, st, now = Date.now()) {
   if (!belongsTo(a, st) || a.mode !== "live" || a.paused) return [];
   const done = obj(st.delivered) ?? {};
   const out = [];
   for (const f of Object.values(st.findings ?? {})) if (isActive(f, { now, agent: a }) && !f.trial && !done[eventKey(f)]) out.push({ key: eventKey(f), kind: "finding", id: f.id, title: f.title });
-  for (const s of failingSources(a, st, now)) { const c = st.checks[s.id]; if (!done[gapKey(s.id, c)]) out.push({ key: gapKey(s.id, c), kind: "gap", id: s.id, title: `${s.title} can't be read` }); }
+  const { unread, unsorted } = failingBy(a, st, now), key = unsorted && gapKey("model", { firstErrorAt: unsorted.since });
+  if (unsorted && !done[key]) out.push({ key, kind: "gap", id: unsorted.ids[0], ids: unsorted.ids, title: CANT_SORT });
+  for (const s of unread) { const c = st.checks[s.id]; if (!done[gapKey(s.id, c)]) out.push({ key: gapKey(s.id, c), kind: "gap", id: s.id, title: `${s.title} can't be read` }); }
   return out;
 }
 export function markDelivered(st, keys, now = Date.now()) {
@@ -1661,9 +1673,10 @@ export function markDelivered(st, keys, now = Date.now()) {
 // One notice for an agent's events (and a summary due with them). The desktop sees no message text unless the person
 // turned previews on: only the agent's name and how many things.
 export function noticeOf(a, events, { preview = false, summary = null } = {}) {
-  const items = arr(events).filter((e) => e.kind === "finding"), gaps = arr(events).filter((e) => e.kind === "gap");
+  const items = arr(events).filter((e) => e.kind === "finding"), gaps = arr(events).filter((e) => e.kind === "gap" && !e.ids), own = arr(events).find((e) => e.kind === "gap" && e.ids);
   const parts = [];
   if (items.length) parts.push(preview ? items.map((e) => e.title).join(" · ") : `${items.length} ${items.length === 1 ? "thing needs" : "things need"} you`);
+  if (own) parts.push(own.title);
   if (gaps.length) parts.push(preview ? gaps.map((e) => e.title).join(" · ") : `${gaps.length === 1 ? "a source" : `${gaps.length} sources`} can't be read`);
   if (summary) parts.push(summary.label);
   if (!parts.length) return null;

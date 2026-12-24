@@ -210,5 +210,8 @@ usesfacts.js ws-switcher ws-always
 # What an always-on agent costs: the switcher counts it, the agent's page says it.
 costfacts.js ws-switcher ws-always
 
+# History's reader runs with Node, from History and from the assistant's page (what the agents it started cost).
+runnode.js ws-history ws-always
+
 # How the person writes, for their assistant's replies: read before each one, and Setup says what's wrong with a file the same way.
 assisthow.js ws-switcher ws-always

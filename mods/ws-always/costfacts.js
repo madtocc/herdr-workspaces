@@ -3,7 +3,7 @@
 //
 // ~/.herdr/always-on/<ws>/<agent>/costs.json (0600), sums only: nothing of a message, a question or a task is in it.
 //   { v: 1, gen, since, readsFrom, damaged, usual: { <work>: model }, reads: { t, keys, gone },
-//     days: { "YYYY-MM-DD": { <work>: { <model>: { n, usd, none } } } } }
+//     started: { "YYYY-MM": [{ id, at, terminal, tab, conv }] }, days: { "YYYY-MM-DD": { <work>: { <model>: { n, usd, none } } } } }
 //   work      reading | sorting | writing | research
 //   days      the day a run ended, by this Mac's time. n: its runs, none: those of them without a cost, usd: what the others cost.
 //             Never trimmed: a year is a small file. The model is the one Claude reports, else the one asked for. Codex and Pi say
@@ -13,6 +13,9 @@
 //   usual     what Claude's own default was, the last time a kind of work ran on it
 //   reads     how far the connected accounts' usage.jsonl is counted: the newest line's time, and the lines at exactly that time.
 //             gone: reads that Herdr stopped, counted without a line; one that comes later all the same isn't counted again
+//   started   the agents that a press on Start gave the assistant's tasks, by the month they started: id, the attempt's (its task and
+//             which start of it); at (ms); its terminal and tab; conv, its conversation as History names it ("claude/<id>"), or
+//             null until that's known. This month's and last month's. What they cost isn't here: History works it out (scan.js --costs)
 import { dayKey, statePath, PROVIDER_NAMES, SUPPORTED_PROVIDERS } from "./alwaysfacts.js";
 
 export const WORKS = ["reading", "sorting", "writing", "research"];
@@ -52,11 +55,14 @@ export function spentOf({ provider, asked = null, r = null, error = null, kind =
 
 // --- the file ---
 
-export const emptyCosts = (a, now, damaged = null) => ({ v: 1, gen: a.gen, since: now, readsFrom: null, damaged, usual: {}, reads: { t: damaged ? now : 0, keys: [], gone: [] }, days: {} });
+export const emptyCosts = (a, now, damaged = null) => ({ v: 1, gen: a.gen, since: now, readsFrom: null, damaged, usual: {}, reads: { t: damaged ? now : 0, keys: [], gone: [] }, started: {}, days: {} });
 // The file just made and not written yet: costs.js puts it there before the first sums, so an empty one is always a damaged one.
 export const NEW_FILE = (damaged = null) => `${JSON.stringify({ v: 1, ...(damaged ? { damaged } : {}) })}\n`;
 const sumOk = (x) => obj(x) && count(x.n) && count(x.none) && x.none <= x.n && num(x.usd) !== null && x.usd >= 0;
 const dayOk = ([day, d]) => DAY.test(day) && obj(d) && Object.values(d).every((w) => obj(w) && Object.values(w).every(sumOk));
+const MONTH = /^\d{4}-\d\d$/, CONV = /^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._-]*$/, monthOf = (t) => dayKey(t).slice(0, 7);
+// What isn't an agent's start is left out: the sums stand without it.
+const startsOf = (v) => Object.fromEntries(Object.entries(obj(v) ?? {}).filter(([m, l]) => MONTH.test(m) && Array.isArray(l)).map(([m, l]) => [m, l.filter((x) => typeof x?.id === "string" && num(x.at) !== null)]));
 // { file }, { fresh, damaged } (nothing counted in it yet), or { corrupt }. null: there's no file.
 export function parseCosts(text) {
   if (text == null) return null;
@@ -66,7 +72,7 @@ export function parseCosts(text) {
   if (j.gen === undefined && j.days === undefined) return { fresh: true, damaged: num(j.damaged) };
   const r = obj(j.reads);
   if (typeof j.gen !== "string" || num(j.since) === null || !obj(j.days) || !Object.entries(j.days).every(dayOk) || !r || num(r.t) === null || !Array.isArray(r.keys)) return { corrupt: "its sums don't read" };
-  return { file: { v: 1, gen: j.gen, since: j.since, readsFrom: DAY.test(j.readsFrom ?? "") ? j.readsFrom : null, damaged: num(j.damaged), usual: obj(j.usual) ?? {}, reads: { t: r.t, keys: r.keys, gone: Array.isArray(r.gone) ? r.gone : [] }, days: j.days } };
+  return { file: { v: 1, gen: j.gen, since: j.since, readsFrom: DAY.test(j.readsFrom ?? "") ? j.readsFrom : null, damaged: num(j.damaged), usual: obj(j.usual) ?? {}, reads: { t: r.t, keys: r.keys, gone: Array.isArray(r.gone) ? r.gone : [] }, started: startsOf(j.started), days: j.days } };
 }
 export const serializeCosts = (file) => `${JSON.stringify(file)}\n`;
 
@@ -78,14 +84,24 @@ function put(file, { work, model, usd, at, usual = null }) {
   w[m] = { n: x.n + 1, usd: cents(x.usd + (cost ?? 0)), none: x.none + (cost === null ? 1 : 0) };
   if (MODEL.test(usual ?? "")) file.usual[work] = usual;
 }
+// An agent that was started, once however often it's noted: a later note adds what wasn't known, and changes nothing else.
+function putStart(file, { id, at, terminal = null, tab = null, conv = null }) {
+  const month = monthOf(at), l = has(file.started, month) ? file.started[month] : (file.started[month] = []), was = l.find((x) => x.id === id), known = CONV.test(conv ?? "") ? conv : null;
+  if (was) Object.assign(was, { terminal: was.terminal ?? terminal, tab: was.tab ?? tab, conv: was.conv ?? known });
+  else l.push({ id, at, terminal, tab, conv: known });
+}
+// This month and the one before it: what's kept of the agents started.
+export function monthsKept(now) { const d = new Date(now); return [monthOf(now), monthOf(new Date(d.getFullYear(), d.getMonth(), 0, 12).getTime())]; }
 const readKey = (r) => `${r.source}/${r.at}`;
 const GONE_MS = 864e5; // a stopped read's line that comes at all comes soon
 
 // The file with these runs in it, and what the log of reads has that isn't counted yet. runs: [{ work, model, usd, at }], or
-// { stopped: { source, from, to } } for a read that Herdr stopped, which counts by its line when it left one. rows: the log's
-// lines, or null when it wasn't looked at.
-export function counted(was, a, { runs = [], rows = null }) {
-  const file = JSON.parse(JSON.stringify(was)), { t, keys } = file.reads, today = dayKey(file.since);
+// { stopped: { source, from, to } } for a read that Herdr stopped, which counts by its line when it left one, or { started: { id,
+// at, terminal, tab, conv } }, an agent of one of its tasks, which is no run of its own. rows: the log's lines, or null when it
+// wasn't looked at.
+export function counted(was, a, { runs = [], rows = null, now = Date.now() }) {
+  const file = JSON.parse(JSON.stringify(was)), { t, keys } = file.reads, today = dayKey(file.since), kept = monthsKept(now);
+  file.started = Object.fromEntries(Object.entries(file.started ?? {}).filter(([m]) => kept.includes(m)));
   const own = (rows ?? []).filter((r) => r?.kind === "scheduled" && r.agent === a.id && num(r.t) !== null && r.t >= (Number(a.created) || 0));
   for (const r of own.filter((r) => r.t > t || (r.t === t && !keys.includes(readKey(r)))).sort((x, y) => x.t - y.t)) {
     if (r.t > file.reads.t) { file.reads.t = r.t; file.reads.keys = []; }
@@ -98,6 +114,7 @@ export function counted(was, a, { runs = [], rows = null }) {
   }
   for (const run of runs) {
     const s = run.stopped;
+    if (run.started) { if (kept.includes(monthOf(run.started.at))) putStart(file, run.started); continue; }
     if (!s) { put(file, run); continue; }
     if (own.some((r) => r.source === s.source && r.at >= s.from && r.at <= s.to)) continue;
     put(file, { work: "reading", model: "haiku", usd: null, at: s.to });
@@ -126,7 +143,9 @@ export function costView(got, a, { now = Date.now(), unsaved = null, runs = {} }
     for (const k of at) { plus(works[w][k], x); plus(sums[k], x); }
     if (at.includes("month") && model !== "claude" && has(PROVIDER_NAMES, model)) works[w].mute[model] = (works[w].mute[model] ?? 0) + x.none;
   }
-  return { day, works, ...sums, since: file?.since ?? null, readsFrom: file?.readsFrom ?? null, damaged: file?.damaged ?? null, broken: Boolean(got?.corrupt), unsaved,
+  // How many agents it started this month, and of how many the conversation is known: the page reads which, when it asks what they cost.
+  const mine = file?.started?.[month] ?? [], started = { n: mine.length, known: mine.filter((x) => x.conv).length };
+  return { day, works, ...sums, started, since: file?.since ?? null, readsFrom: file?.readsFrom ?? null, damaged: file?.damaged ?? null, broken: Boolean(got?.corrupt), unsaved,
     runs: Object.fromEntries(Object.entries(runs).map(([w, r]) => [w, { provider: r.provider, model: r.model ?? null, effort: r.effort ?? null, usual: r.provider === "claude" ? file?.usual[w] ?? null : null,
       pick: r.pick ?? null, def: { model: r.def?.model ?? null, effort: r.def?.effort ?? null } }])) };
 }
@@ -209,6 +228,33 @@ export function noteWords(v) {
   if (v.all.n) out.push("At list price: it counts toward your Claude plan and isn't billed apart.");
   return out;
 }
+
+// The agents it started this month, a line of its own apart from the sum: { name, sub, sum, open }, or null when there are none.
+// got: what History makes of them (startedCosts), null while it's asked, or { why } when it can't say. open: whether History has
+// something to show.
+export function startedWords(v, got) {
+  const { n } = v?.started ?? { n: 0 };
+  if (!n) return null;
+  const out = got?.why ? 0 : got?.out ?? 0, more = got?.helpers ?? 0, says = [`${commas(n)} in ${monthName(v.day)}`, ...(out ? [`${commas(out)} not counted`] : []), ...(more ? [`${commas(more)} of their helpers not counted`] : [])].join(", ");
+  return { name: n === 1 ? "The agent it started, when you pressed Start" : "Agents it started, when you pressed Start", sub: `${says}. Not in the sum above.${got?.why ? ` ${got.why}` : ""}`,
+    sum: !got ? "Adding up…" : got.why || !(got.usd > 0) ? "—" : money(got.usd), open: v.started.known > 0 };
+}
+// started: the month's agents (costs.json). costs: what scan.js --costs says of their conversations, { "<conversation>": { cost, own,
+// helpers } }: with its helpers', whether its own is in it, and how many of its helpers' aren't. out: agents without a cost.
+export function startedCosts(started, costs) {
+  const sum = { usd: 0, out: 0, helpers: 0 }, seen = new Set();
+  for (const { conv } of started) {
+    const c = conv ? obj(costs?.[conv]) : null;
+    if (!c?.own) sum.out++;
+    if (!c || seen.has(conv)) continue;
+    seen.add(conv);
+    sum.usd = cents(sum.usd + (num(c.cost) ?? 0));
+    sum.helpers += count(c.helpers) ? c.helpers : 0;
+  }
+  return sum;
+}
+// What History calls their list.
+export const startedName = (name, day) => `Started by ${name} in ${monthName(day)}`;
 
 // The accounts Claude reads for it, by the names people have for them.
 const READS = { slack: "Slack", gmail: "Gmail", googlecalendar: "Calendar" };

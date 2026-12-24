@@ -81,6 +81,7 @@ import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, terminals, run, theme, shared, setShared, props, openOverlay, closeOverlay, home, appHome, notify, checking, knownAgents, readTextFile, window } from "herdr";
 import { exec } from "./posix.js";
+import { node } from "./runnode.js";
 import { PROVIDERS, inWorkspace, whereOf, liveOf, openAt, keyOf, titleOf, matches, searchText, queryWords, matchesText, dayLabel, ago, span, modelLabel, resumeArgv, presetOf, tokens, compactionText, compactionsTip, runState, runTip, investigable, behindChip, autoChip, autoKeys, runPrint, quietChip, onlyQuietLine, copyWords, pasteLine, agentLine, saidStart, runMatches, runSessions, clock, ranText, READS, inside, pathsIn, reportPath, linkedLine, revealCommand, fileManager } from "./histfacts.js";
 import { forest, treeRows, foldClick, askedRow, chipText, kidNames, indent, historyMenu, wipeCheck, openWords, agyHold, wipeLooksAgain, tooSoon, manyStatus, wipeManyHeight, drawnSigs, sigsDiffer, holdState, liveUnder, helpersOf } from "./treefacts.js";
 import { menuHeight, wipeTargets, agyDir } from "./menufacts.js";
@@ -132,8 +133,10 @@ const WIPED = "workspaces.history.wiped";
 // Shared "workspaces.history.open": { ws, runId, at, taken? }: the tab bar's bell asks History (the
 // switcher shows it first) to show that automation run, open; or { ws, conversation: { app, id },
 // at, taken? } (the switcher's history-at/ command, from a "Put back" toast or bell row): that
-// conversation, open and scrolled to. The screen (or a dialog) of that workspace takes it once
-// (taken), within 15s.
+// conversation, open and scrolled to; or { ws, conversations: ["claude/<id>", …], name, at, taken? }
+// (an always-on agent's page, for the agents it started): those alone, each with what's under it,
+// whatever workspace they ran in, under a chip with that name whose × brings the list back. The
+// screen (or a dialog) of that workspace takes it once (taken), within 15s.
 const HIST_OPEN = "workspaces.history.open";
 
 // Moves each path given after $1 that's there to the Trash, or into $1 where there's
@@ -230,33 +233,6 @@ function placesOf(def) {
   return [...new Set([...own, ...own.map((p) => real[p]).filter(Boolean), ...repos.map((r) => `${trees()}/${r}`)])];
 }
 
-// Runs the reader with Node: from the app's own PATH, else through your shell, as
-// agents start (its PATH is where a version manager puts node).
-let nodeBin = null; // where Node was found last, so the search runs once
-async function node(args) {
-  const opts = { timeout: 90000 };
-  const missing = (r) => !r || r.code === 127;
-  if (nodeBin) {
-    const r = await exec(nodeBin, args, opts).catch(() => null);
-    if (!missing(r)) return r;
-    nodeBin = null;
-  }
-  const direct = await exec("node", args, opts).catch(() => null);
-  if (!missing(direct)) return direct;
-  // Not on the app's PATH (an app started from the Dock gets a bare one): where the
-  // person's own shell finds it, a login shell first, then an interactive one (nvm's
-  // installer sets it up in .zshrc). Only the path is taken from the shell's output,
-  // so whatever else an interactive shell prints can't get into what's read.
-  for (const flags of ["-lc", "-lic"]) {
-    const found = await exec("sh", ["-c", 'exec "${SHELL:-/bin/sh}" "$1" "command -v node"', "sh", flags], { timeout: 15000 }).catch(() => null);
-    const bin = String(found?.stdout ?? "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/")).pop();
-    if (!bin) continue;
-    const r = await exec(bin, args, opts).catch(() => null);
-    if (!missing(r)) { nodeBin = bin; return r; }
-  }
-  return { code: 127, stdout: "", stderr: "node not found" };
-}
-
 // Where a space is now: its first terminal's live folder, else where it was made.
 function placeOf(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
@@ -332,6 +308,7 @@ export default class History extends View {
     this.provider = null; // one agent's conversations, or null for every agent's
     this.gone = false; // also show the ones whose folder is gone
     this.showAuto = false; // also show the conversations automations' runs started
+    this.only = null; // { name, keys, scope }: a list something asked for (onlyAsked()), and the scope it took the place of
     this.span = 0; // index into SPANS
     this.skip = 0; // first root (Conversations) or run (Automations) in the current window
     this.max = PAGE;
@@ -417,6 +394,7 @@ export default class History extends View {
         this.closeSeen = closeAsk.id; takeClose(closeAsk);
         if (this.query.value()) this.query.set_value("");
         this.open = null; this.resetPage(); this.provider = null; this.ticked.clear(); this.endCompare(); this.hi = 0;
+        if (this.only) { this.scope = this.only.scope; this.only = null; this.rows = []; this.loaded = false; this.readAt = 0; }
         if (this.span) { this.span = 0; this.readAt = 0; }
         this.listScroll.scroll_to_item(0);
         leaveView("history");
@@ -427,7 +405,7 @@ export default class History extends View {
       if (ws !== this.workspace) {
         // Another workspace is shown: its conversations from here. A read under way is dropped (turn).
         this.workspace = ws;
-        this.scope = ws ? "ws" : "all";
+        this.scope = ws ? "ws" : "all"; this.only = null;
         this.rows = []; this.loaded = false; this.open = null; this.resetPage(); this.span = 0; this.provider = null; this.ticked.clear(); this.endCompare();
         this.load(cx);
         cx.notify();
@@ -452,7 +430,12 @@ export default class History extends View {
     const want = shared(HIST_OPEN) ?? null;
     if (!want?.at || want.taken || !(this.follow || this.dialog) || Date.now() - want.at > 15000) return;
     if ((want.ws ?? null) !== (this.workspace ?? null)) return;
+    if (Array.isArray(want.conversations)) {
+      setShared(HIST_OPEN, { ws: want.ws ?? null, at: want.at, taken: true });
+      return this.onlyAsked(want, cx);
+    }
     setShared(HIST_OPEN, { ...want, taken: true });
+    this.dropOnly(cx);
     if (want.conversation) return this.convAsked(want.conversation, cx);
     const r = (shared("workspaces.automation.runs") ?? []).find((x) => x.id === want.runId) ?? null;
     if (!r) notify({ title: "That run isn't listed any more", body: "The runner keeps only each automation's latest runs.", level: "info" });
@@ -480,6 +463,26 @@ export default class History extends View {
     this.wantConv = { conv, until: Date.now() + 15000 };
     this.load(cx);
     this.input().focus();
+    cx.notify();
+  }
+  // A list asked for (HIST_OPEN's `conversations`): the Conversations side with those alone, read for it
+  // (scan.js --only), so none is missing for its folder or for how many there are.
+  onlyAsked({ conversations, name }, cx) {
+    const keys = [...new Set(conversations.filter((k) => /^[a-z]+\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(k)))];
+    if (!keys.length) return;
+    this.mode = "conversations"; this.wantConv = null;
+    if (this.query.value()) this.query.set_value("");
+    this.only = { name: String(name ?? "").trim() || plural(keys.length, "conversation"), keys, scope: this.only?.scope ?? this.scope };
+    this.fresh("all", cx);
+    this.input().focus();
+    cx.notify();
+  }
+  // Every conversation again, in the scope there was.
+  dropOnly(cx) {
+    if (!this.only) return;
+    const { scope } = this.only;
+    this.only = null;
+    this.fresh(scope, cx);
     cx.notify();
   }
   // Shows the conversation asked for once it's listed: the chips that hide it on, its tree unfolded
@@ -524,7 +527,8 @@ export default class History extends View {
     cx.notify();
     const def = this.scope === "ws" ? defOf(this.workspace) : null;
     const args = [`${appHome()}/mods/ws-history/scan.js`, "--days", String(SPANS[this.span])];
-    if (def) for (const dir of placesOf(def)) args.push("--in", dir);
+    if (this.only) for (const k of this.only.keys) args.push("--only", k);
+    else if (def) for (const dir of placesOf(def)) args.push("--in", dir);
     // How each agent is started can change (programs.json): asked again with every read.
     const [r, known] = await Promise.all([node(args), knownAgents().catch(() => null)]);
     if (known) this.agents = known;
@@ -663,8 +667,10 @@ export default class History extends View {
     const filterNow = `${q.trim().toLowerCase()}\n${this.provider ?? ""}`;
     if (filterNow !== this.filterWas) { this.folded.clear(); this.foldRev++; this.filterWas = filterNow; }
     const status = new Map(terms.map((x) => [x.address, x.status]));
+    // A list that was asked for is whole: nothing of it waits behind those chips.
+    const showGone = this.gone || Boolean(this.only), showAuto = this.showAuto || Boolean(this.only);
     const vm = this.viewMemo;
-    if (vm && vm.rows === this.rows && vm.gone === this.gone && vm.showAuto === this.showAuto
+    if (vm && vm.rows === this.rows && vm.gone === showGone && vm.showAuto === showAuto
       && vm.provider === this.provider && vm.q === q && vm.foldRev === this.foldRev
       && vm.auto === auto && vm.live === live) {
       return { ...vm.val, status };
@@ -672,7 +678,7 @@ export default class History extends View {
     const words = queryWords(q);
     // Base tree filtering (gone / automation chips) doesn't depend on Search, provider chip or fold state.
     let bm = this.baseMemo;
-    if (!bm || bm.rows !== this.rows || bm.gone !== this.gone || bm.showAuto !== this.showAuto || bm.auto !== auto || bm.live !== live) {
+    if (!bm || bm.rows !== this.rows || bm.gone !== showGone || bm.showAuto !== showAuto || bm.auto !== auto || bm.live !== live) {
       // A tree whose root's folder is gone still shows while anything in it is open: walk up from
       // the few live conversations instead of walking down every tree in the forest.
       const liveRoots = new Set();
@@ -688,7 +694,7 @@ export default class History extends View {
       const rootOkSet = new Set();
       let hidden = 0, autoHidden = 0;
       for (const r of f.roots) {
-        const why = behindChip(r, { showGone: this.gone, showAuto: this.showAuto, auto: auto.has(keyOf(r)), live: liveRoots.has(r) });
+        const why = behindChip(r, { showGone, showAuto, auto: auto.has(keyOf(r)), live: liveRoots.has(r) });
         const list = rootOwn.get(r);
         if (why === null) {
           rootOkSet.add(r);
@@ -696,7 +702,7 @@ export default class History extends View {
         } else if (why === "gone") hidden += list.length;
         else if (why === "automation") autoHidden += list.length;
       }
-      bm = { rows: this.rows, gone: this.gone, showAuto: this.showAuto, auto, live, here, rootOkSet, hidden, autoHidden };
+      bm = { rows: this.rows, gone: showGone, showAuto, auto, live, here, rootOkSet, hidden, autoHidden };
       this.baseMemo = bm;
     }
     const { here, rootOkSet, hidden, autoHidden } = bm;
@@ -727,7 +733,7 @@ export default class History extends View {
       } else { x.at = null; x.maybe = null; }
     }
     const val = { f, live, here, searched, shown, hidden, autoHidden };
-    this.viewMemo = { rows: this.rows, gone: this.gone, showAuto: this.showAuto, provider: this.provider, q, foldRev: this.foldRev, auto, live, val };
+    this.viewMemo = { rows: this.rows, gone: showGone, showAuto, provider: this.provider, q, foldRev: this.foldRev, auto, live, val };
     return { ...val, status };
   }
 
@@ -1176,12 +1182,12 @@ export default class History extends View {
     const count = (n) => div().text_color(t.dim).child(String(n));
 
     const back = SPANS[this.span];
-    const since = back >= 3650 ? "" : back === 365 ? " in the last year" : ` in the last ${back} days`;
+    const since = this.only || back >= 3650 ? "" : back === 365 ? " in the last year" : ` in the last ${back} days`;
     // Conversations | Automations: which list shows.
     const side = (id, text, on, mode, tip) => div().id(id).h(22).px(9).flex().flex_none().items_center().rounded(6).text_size(12).cursor_pointer().tooltip(tip)
       .when(on, (el) => el.bg(t.background).text_color(t.foreground).font_medium())
       .when(!on, (el) => el.text_color(t.muted).hover((x) => x.text_color(t.foreground)))
-      .on_click((_e, cx) => { if (this.mode === mode) return; this.mode = mode; this.resetPage(); this.open = null; this.endCompare(); this.input().focus(); cx.notify(); }).child(text);
+      .on_click((_e, cx) => { if (this.mode === mode) return; if (mode === "automations") this.dropOnly(cx); this.mode = mode; this.resetPage(); this.open = null; this.endCompare(); this.input().focus(); cx.notify(); }).child(text);
     const modes = h_flex().h(26).p(2).gap(2).flex_none().items_center().rounded(8).bg(t.raised)
       .child(side("mode-conv", "Conversations", !autos, "conversations", "Your agents' conversations, with Resume"))
       .child(side("mode-runs", "Automations", autos, "automations", "What the automations ran and what each one said at the end"));
@@ -1318,13 +1324,14 @@ export default class History extends View {
       .when(narrowPane, (el) => el.h(40).px(10))
       .child(h_flex().id("hist-chips").flex_1().min_w(0).h_full().gap(6).items_center().overflow_x_scrollbar()
         .when(narrowPane, (el) => el.children(scopes()))
+        .when(Boolean(this.only), (el) => el.child(chip("only", true, (cx) => this.dropOnly(cx), [this.only.name, svg("mods/workspace-chrome/x.svg").size(11).flex_none()], "These alone, each with what it started. Press to list every conversation again.")))
         .child(chip("p-all", !this.provider, () => { this.provider = null; }, ["All", count(searched.length)]))
         .children(providers.map((k) => chip(`p-${k}`, this.provider === k, () => { this.provider = this.provider === k ? null : k; },
           [this.icon(k, t, 13), this.agent(k)?.name ?? PROVIDERS[k].name, count(provCounts.get(k))])))
-        .when(hidden > 0 || this.gone, (el) => el.child(chip("gone", this.gone, () => { this.gone = !this.gone; },
+        .when(hidden > 0 || (this.gone && !this.only), (el) => el.child(chip("gone", this.gone, () => { this.gone = !this.gone; },
           [this.gone ? "Hide folder gone" : "Folder gone", ...(this.gone ? [] : [count(hidden)])],
           "Conversations whose folder isn't there any more (a removed worktree, a deleted scratch folder). They can be read about here but not resumed.")))
-        .when(autoHidden > 0 || this.showAuto, (el) => { const ac = autoChip(this.showAuto, autoHidden); return el.child(chip("autos", ac.on, () => { this.showAuto = !this.showAuto; },
+        .when(autoHidden > 0 || (this.showAuto && !this.only), (el) => { const ac = autoChip(this.showAuto, autoHidden); return el.child(chip("autos", ac.on, () => { this.showAuto = !this.showAuto; },
           [ac.label, ...(ac.count ? [count(ac.count)] : [])],
           "Conversations an automation's run started. Each run, with what it said, is also on the Automations side.")); }))
       .when(!narrowPane, (el) => el.child(searchBox(this.query)));
@@ -1360,6 +1367,7 @@ export default class History extends View {
     else if (this.loaded && !shown.length) {
       kids.push(div().p(16).text_color(t.dim).child(this.query.value().trim() ? `No title, prompt or folder like that${def && !everywhere ? ` in ${def.name}` : ""}${since}.`
         : this.provider ? "None like that."
+        : this.only ? "None of these conversations is there any more."
         : everywhere || !def ? `No conversations${since}.` : `No conversations in ${def.name}${since}.`));
     }
     // The reader stopped at its limit (scan.js: the newest 1,200): reading further back would
@@ -1370,7 +1378,7 @@ export default class History extends View {
         .child(`The newest ${this.limit.toLocaleString("en-US")} conversations are listed; ${this.left.toLocaleString("en-US")} older ${this.left === 1 ? "one isn't" : "ones aren't"} listed or searched.${everywhere && def ? ` Pick ${def.name} to narrow it.` : ""}`));
     }
     // The end of what was read: older ones are one more read away.
-    if (this.loaded && !this.error && !capped && this.span < SPANS.length - 1 && rem <= 0) {
+    if (this.loaded && !this.error && !capped && !this.only && this.span < SPANS.length - 1 && rem <= 0) {
       kids.push(h_flex().h(40).flex_none().items_center().justify_center()
         .child(button("older", "Look further back", (cx) => { this.span++; this.load(cx); }, { tip: this.span === 0 ? "The last year" : "Everything that's kept" })));
     }
@@ -1402,7 +1410,11 @@ export default class History extends View {
 
   // The other scope: read for it, since the reader does the choosing.
   rescope(scope, cx) {
-    if (this.scope === scope) return;
+    if (this.scope === scope && !this.only) return;
+    this.only = null;
+    this.fresh(scope, cx);
+  }
+  fresh(scope, cx) {
     this.scope = scope;
     this.rows = []; this.loaded = false; this.open = null; this.resetPage(); this.provider = null; this.ticked.clear(); this.endCompare();
     this.load(cx); // a read under way for the old scope is dropped (turn)

@@ -10,6 +10,14 @@
 //   node scan.js --in <folder>   only what ran in that folder or below (repeat it for more)
 //   node scan.js --said <agent> <file>   what that conversation's agent said last, whole:
 //                                { said, outcome } (History opens a run's report with it)
+//   node scan.js --only <agent>/<id>   only that conversation, with every helper and sub-agent under it
+//                                (repeat it for more), whatever folder it ran in and however many there
+//                                are. Only their transcripts are read: of the others it takes what
+//                                the last read kept
+//   node scan.js --costs --only …   what each of those cost with all that's under it, and nothing else:
+//                                { costs: { "<agent>/<id>": { cost, kind, own, helpers } }, notes }.
+//                                cost: US dollars, null when nothing of it has a price; own: whether its own is
+//                                in that; helpers: how many under it aren't. One that isn't there has no entry
 //
 // It only reads. Where it looks, each agent's own store:
 //   Claude Code  ~/.claude/projects/<folder>/<session>.jsonl
@@ -49,7 +57,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { claudeHead, claudeTail, piFacts, codexRow, opencodeRow, grokFacts, agyFacts, agyCwd, agyRow, clean, samePrompt, inside, PROVIDERS, titleOf, ago, COMPACTION, compactionOf, contextAtEnd } from "./histfacts.js";
-import { hcRunCalls, ledgerOf, link, promptEnd, subRow, codexParentOf } from "./treefacts.js";
+import { hcRunCalls, ledgerOf, link, WINDOW, EARLY, promptEnd, subRow, codexParentOf } from "./treefacts.js";
 import { fresh, rateOf, claudeKind, claudeHeadFacts, claudeAssistant, claudeUser, claudeCost, piLine, codexLine, agyLine, agyHead, totalsOf, treeTotals, turnsOf } from "./totalfacts.js";
 
 // node:sqlite says it's experimental on every import; nobody reads that here.
@@ -68,6 +76,12 @@ const since = now - days * 86400e3;
 const within = args.flatMap((a, i) => (a === "--in" && args[i + 1] ? [args[i + 1].replace(/\/+$/, "") || "/"] : []));
 const wanted = (cwd) => !within.length || within.some((dir) => inside(cwd, dir));
 const notes = [];
+// --only <agent>/<id>, any number of times: those conversations and what's under them (`asked`). `want`: the ones
+// whose files are read, which grows as a read shows what's under them; null: every one.
+const asked = args.flatMap((a, i) => (a === "--only" && args[i + 1] ? [args[i + 1]] : []));
+const want = asked.length || flag("--costs") ? new Set(asked) : null;
+// The files left unread that nothing is kept of: { key, made }, made being when they began.
+let unread = [];
 
 const HEAD = 64 << 10, MORE = 1 << 20, TAIL = 128 << 10;
 
@@ -90,13 +104,20 @@ try {
   if (c.v === 9) cache = c.files ?? {};
   else if (c.v === 8) cache = Object.fromEntries(Object.entries(c.files ?? {}).filter(([, e]) => !Object.keys(e?.k?.t?.by ?? {}).some((b) => UNPRICED_IN_8.has(b.replace(/@.*$/, "").replace(/\[[^\]]*\]$/, "")))));
 } catch { cache = {}; }
-const kept = {};
+// What isn't looked at by a read of a few stays kept as it is.
+const kept = want ? { ...cache } : {};
 let dirty = false;
 // read(old) gets what was kept before; a `_k` it returns (compactions()) is kept beside the row.
-function cached(file, st, read) {
-  const old = cache[file];
+// key: whose file it is. With --only, one that isn't wanted is what was kept of it, also when it has grown since: which folder it
+// ran in, when it began and what it was asked first stay as they are, and that's what says who started it.
+function cached(file, st, key, read) {
+  const old = kept[file] ?? cache[file];
   // A copy each time: link() writes on the rows, and that mustn't be kept.
   if (old && old.m === st.mtimeMs && old.s === st.size) { kept[file] = old; return old.row ? { ...old.row } : null; }
+  if (want && !want.has(key)) {
+    if (!old?.row) unread.push({ key, made: st.birthtimeMs });
+    return old?.row ? { ...old.row } : null;
+  }
   let row = null;
   try { row = read(old); } catch { row = null; }
   const k = row?._k ?? null;
@@ -232,10 +253,10 @@ function stampAt(line, from) {
 }
 // A transcript read only for its totals (a Codex rollout, an Antigravity sub-agent's):
 // its running state, kept in the cache like a row's; null when it isn't there.
-function totalsFile(file, provider) {
+function totalsFile(file, provider, key) {
   const st = typeof file === "string" && file ? stat(file) : null;
   if (!st?.isFile()) return null;
-  cached(file, st, (old) => ({ _k: compactions(file, st, provider, old) }));
+  cached(file, st, key, (old) => ({ _k: compactions(file, st, provider, old) }));
   return kept[file]?.k?.t ?? null;
 }
 // What a row says about them: how many, the newest KEEP, and what's in the context at the end.
@@ -281,13 +302,13 @@ function scanClaude(out) {
       if (!st || st.mtimeMs < since) continue;
       const id = f.name.slice(0, -6);
       // One with sub-agents keeps its message ids: a tree counts a message once.
-      const row = cached(file, st, (old) => claudeRow(file, st, id, old, folders.has(id) ? "ids" : null));
+      const row = cached(file, st, `claude/${id}`, (old) => claudeRow(file, st, id, old, folders.has(id) ? "ids" : null));
       if (!row || (row.headless && !flag("--headless"))) continue;
       // Its hc run calls, kept once in the cache beside the compactions (link() reads them).
       row.calls = kept[file]?.k?.calls ?? [];
       row._t = kept[file]?.k?.t;
       out.push(row);
-      if (folders.has(id)) claudeSubs(path.join(root, d.name, id, "subagents"), row, out);
+      if (folders.has(id) && (!want || want.has(`claude/${id}`))) claudeSubs(path.join(root, d.name, id, "subagents"), row, out);
     }
   }
 }
@@ -300,7 +321,7 @@ function claudeSubs(dir, parent, out) {
     const file = path.join(dir, f.name);
     const st = stat(file);
     if (!st || st.mtimeMs < since) continue;
-    const row = cached(file, st, (old) => {
+    const row = cached(file, st, `claude/${parent.id}`, (old) => {
       let meta = {};
       try { meta = JSON.parse(fs.readFileSync(`${file.slice(0, -6)}.meta.json`, "utf8")) ?? {}; } catch { meta = {}; }
       const id = f.name.slice(0, -6);
@@ -340,7 +361,7 @@ function scanPi(out) {
       const file = path.join(root, d.name, f.name);
       const st = stat(file);
       if (!st || st.mtimeMs < since) continue;
-      const row = cached(file, st, (old) => piRow(file, st, old));
+      const row = cached(file, st, `pi/${/_([0-9a-f-]{8,})\.jsonl$/.exec(file)?.[1]}`, (old) => piRow(file, st, old));
       if (row) out.push({ ...row, _t: kept[file]?.k?.t });
     }
   }
@@ -358,7 +379,7 @@ function scanGrok(out) {
       const file = path.join(dir, s.name, "summary.json");
       const st = stat(file);
       if (!st || st.mtimeMs < since) continue;
-      const row = cached(file, st, () => {
+      const row = cached(file, st, `grok/${s.name}`, () => {
         if (!prompts) {
           prompts = new Map();
           try {
@@ -400,11 +421,11 @@ async function scanCodex(out) {
     const parent = codexParentOf(r.source);
     if (parent) {
       out.push({ ...subRow("codex", String(r.id), `codex/${parent}`, { title: r.title || r.first_user_message, type: r.agent_role || r.agent_nickname || "", cwd: r.cwd,
-        started: Number(r.created_at_ms) || Number(r.created_at) * 1000 || 0, updated: Number(r.updated_at_ms) || Number(r.updated_at) * 1000 || 0 }), _t: totalsFile(r.rollout_path, "codex") });
+        started: Number(r.created_at_ms) || Number(r.created_at) * 1000 || 0, updated: Number(r.updated_at_ms) || Number(r.updated_at) * 1000 || 0 }), _t: totalsFile(r.rollout_path, "codex", `codex/${r.id}`) });
       continue;
     }
     const row = codexRow(r);
-    if (row) out.push({ ...row, _t: totalsFile(r.rollout_path, "codex") });
+    if (row) out.push({ ...row, _t: totalsFile(r.rollout_path, "codex", `codex/${r.id}`) });
   }
 }
 async function scanOpencode(out) {
@@ -462,12 +483,12 @@ async function scanAntigravity(out) {
       if (!/^[0-9A-Za-z-]+$/.test(String(r.parent_conversation_id ?? ""))) continue;
       const updated = Date.parse(String(r.last_modified_time ?? "").replace(" ", "T")) || 0;
       const sub = subRow("antigravity", String(r.conversation_id), `antigravity/${r.parent_conversation_id}`, { title: r.title || r.preview, cwd: cwd ?? "", started: updated, updated });
-      out.push({ ...sub, _t: totalsFile(path.join(home, "brain", r.conversation_id, ".system_generated", "logs", "transcript.jsonl"), "antigravity") });
+      out.push({ ...sub, _t: totalsFile(path.join(home, "brain", r.conversation_id, ".system_generated", "logs", "transcript.jsonl"), "antigravity", `antigravity/${r.conversation_id}`) });
       continue;
     }
     const log = path.join(home, "brain", r.conversation_id, ".system_generated", "logs", "transcript.jsonl");
     const st = stat(log);
-    const facts = st ? cached(log, st, (old) => {
+    const facts = st ? cached(log, st, `antigravity/${r.conversation_id}`, (old) => {
       const fd = fs.openSync(log, "r");
       let f;
       try { f = agyFacts(piece(fd, 0, Math.min(HEAD, st.size)), st.size > HEAD ? piece(fd, Math.max(0, st.size - TAIL), TAIL) : ""); } finally { fs.closeSync(fd); }
@@ -538,14 +559,18 @@ if (flag("--said")) {
   process.exit(0);
 }
 
-const sessions = [];
-const safely = async (name, fn) => { try { await fn(sessions); } catch (e) { notes.push(`${name}: ${String(e?.message ?? e)}`); } };
-await safely("Claude Code", scanClaude);
-await safely("Pi", scanPi);
-await safely("Grok", scanGrok);
-await safely("Codex", scanCodex);
-await safely("OpenCode", scanOpencode);
-await safely("Antigravity", scanAntigravity);
+let sessions = [];
+const safely = async (name, fn) => { try { await fn(sessions); } catch (e) { if (!notes.some((n) => n.startsWith(`${name}: `))) notes.push(`${name}: ${String(e?.message ?? e)}`); } };
+async function scanAll() {
+  sessions = []; unread = [];
+  await safely("Claude Code", scanClaude);
+  await safely("Pi", scanPi);
+  await safely("Grok", scanGrok);
+  await safely("Codex", scanCodex);
+  await safely("OpenCode", scanOpencode);
+  await safely("Antigravity", scanAntigravity);
+}
+await scanAll();
 
 const open = openNotes(), started = startNotes();
 
@@ -555,7 +580,22 @@ const reals = new Map();
 const real = (p) => { if (!reals.has(p)) { let r = p; try { r = fs.realpathSync(p); } catch { /* gone */ } reals.set(p, r); } return reals.get(p); };
 let ledger = { sessions: [], starts: [] };
 try { ledger = ledgerOf(fs.readFileSync(path.join(process.env.HERDR_WS_RESUME_DIR || path.join(HOME, ".herdr", "resume"), "parents"), "utf8")); } catch { /* none yet */ }
-link(sessions, ledger, (a, b) => Boolean(a && b) && (a === b || real(a) === real(b)));
+const linkAll = () => link(sessions, ledger, (a, b) => Boolean(a && b) && (a === b || real(a) === real(b)));
+linkAll();
+// With --only, what's under those conversations is read too, a step at a time until a read shows nothing more. Of the files
+// nothing is kept of yet, the ones the ledger names as started by one of them, and those made soon enough after an `hc run`
+// of theirs, or after a start the ledger has no conversation for, to be that helper.
+while (want) {
+  const before = want.size, keyOf = (s) => `${s.provider}/${s.id}`, mine = sessions.filter((s) => want.has(keyOf(s)));
+  for (const s of sessions) if (s.parent && want.has(s.parent)) want.add(keyOf(s));
+  const ids = new Set([...want].map((k) => k.slice(k.indexOf("/") + 1))), calls = mine.flatMap((s) => s.calls ?? []);
+  for (const e of ledger.sessions) if (e.parent && ids.has(e.parent) && unread.some((u) => u.key === `${e.provider}/${e.id}`)) want.add(`${e.provider}/${e.id}`);
+  const starts = ledger.starts.filter((e) => e.parent && ids.has(e.parent)), soon = (u, at) => u.made >= at - EARLY && u.made <= at + WINDOW;
+  for (const u of unread) if (calls.some((c) => soon(u, c.at)) || starts.some((e) => u.key.startsWith(`${e.provider}/`) && soon(u, e.at))) want.add(u.key);
+  if (want.size === before) break;
+  await scanAll();
+  linkAll();
+}
 
 // Each row's totals (totalfacts.js totalsOf()); a Claude conversation's cost is the
 // newest Claude Code reported: in its transcript (cost-state) or to its status line.
@@ -568,13 +608,13 @@ for (const s of sessions) if (s._t) s.totals = totalsOf(s._t, s.provider, { repo
 // and helpers come with the conversation that started them, wherever they ran.
 const there = new Map();
 const gone = (cwd) => { if (!cwd) return false; if (!there.has(cwd)) there.set(cwd, Boolean(stat(cwd)?.isDirectory())); return !there.get(cwd); };
-const all = sessions.filter((s) => !s.readonly && s.updated >= since && wanted(s.cwd)).sort((a, b) => b.updated - a.updated);
+const all = sessions.filter((s) => !s.readonly && (want ? asked.includes(`${s.provider}/${s.id}`) : s.updated >= since && wanted(s.cwd))).sort((a, b) => b.updated - a.updated);
 const usable = all.filter((s) => !gone(s.cwd));
-const live = usable.slice(0, limit);
+const live = want ? usable : usable.slice(0, limit);
 // How many more there are, older than the newest `limit`: the list says it stopped there.
 const left = usable.length - live.length;
-const oldest = live.length === limit ? live[live.length - 1].updated : 0;
-const lost = all.filter((s) => gone(s.cwd) && s.updated >= oldest).slice(0, Math.ceil(limit / 3));
+const oldest = !want && live.length === limit ? live[live.length - 1].updated : 0;
+const lost = all.filter((s) => gone(s.cwd) && s.updated >= oldest).slice(0, want ? Infinity : Math.ceil(limit / 3));
 const keyOf = (s) => `${s.provider}/${s.id}`;
 const picked = new Map([...live, ...lost].map((s) => [keyOf(s), s]));
 const under = new Map();
@@ -614,6 +654,18 @@ if (flag("--tree")) {
   const root = known.get(want);
   if (!root) { process.stderr.write(`no conversation ${want}\n`); process.exit(1); }
   process.stdout.write(JSON.stringify(treeOf(root)));
+  process.exit(0);
+}
+// --costs: the numbers alone.
+if (flag("--costs")) {
+  const costs = {};
+  for (const k of asked) {
+    const root = known.get(k);
+    if (!root) continue;
+    const { totals, notCounted } = treeOf(root), out = new Set(notCounted.map((x) => x.key));
+    costs[k] = { cost: totals.cost, kind: totals.costKind, own: !out.has(k) && root.totals?.cost > 0, helpers: out.size - (out.has(k) ? 1 : 0) };
+  }
+  process.stdout.write(JSON.stringify({ v: 1, at: now, costs, notes }));
   process.exit(0);
 }
 function treeOf(root) {
