@@ -20,20 +20,26 @@ export function readTailscale(out) {
   return { state: j?.BackendState === "Running" && address ? "on" : "off", ends: Number.isFinite(ends) && ends > 0 ? ends : null, address };
 }
 export const readListening = (out, port = 22) => new RegExp(`^tcp\\S*\\s+\\d+\\s+\\d+\\s+(\\*|[\\d.:a-f]+)\\.${port}\\s+\\S+\\s+LISTEN`, "m").test(out);
+// Whether Remote Login is on, or null when nobody says. launchd has its job only while it's on (113 is "no such job"), and
+// tells it to any program. netstat is asked too, for an sshd that somebody runs themselves, but its silence means nothing:
+// macOS 27 hands it no connection at all when Homebrew's Node 26 starts it, with no error.
+export const readLogin = (job, net) => (job.code === 0 || readListening(net.out) ? true : job.code === 113 || /^tcp/m.test(net.out) ? false : null);
 
 // A look that took too long says nothing: null, and the last answer stays.
 export async function lookAround(user) {
   const cli = TAILSCALE.find((f) => fs.existsSync(f));
-  const [ts, net, may, power] = await Promise.all([
+  const [ts, job, net, may, power] = await Promise.all([
     cli ? run(cli, ["status", "--json", "--peers=false"], { TAILSCALE_BE_CLI: "1" }) : null,
+    run("/bin/launchctl", ["print", "system/com.openssh.sshd"]),
     run("/usr/sbin/netstat", ["-an", "-p", "tcp"]),
     // Without this group every account may use Remote Login: 64 is "no such group", 67 "not in it".
     run("/usr/sbin/dseditgroup", ["-o", "checkmember", "-m", user, "com.apple.access_ssh"]),
     run("/usr/bin/pmset", ["-g", "batt"]),
   ]);
+  const on = readLogin(job, net);
   return {
     tailscale: !cli ? { state: "missing", ends: null, address: null } : ts.late ? null : readTailscale(ts.out),
-    remoteLogin: net.late || may.late ? null : { on: readListening(net.out), allowed: may.code !== 67 },
+    remoteLogin: on === null || may.late ? null : { on, allowed: may.code !== 67 },
     plugged: power.late || !power.out ? null : /'AC Power'/.test(power.out),
   };
 }
