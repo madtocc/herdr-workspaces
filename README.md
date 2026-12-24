@@ -338,8 +338,8 @@ the setup fills in beside it: what it does, its instructions, what it reads. Eve
 - A source that fails shows one warning with its last good check and what to do, the others go on, and nothing
   claims a period it couldn't read was clear.
 
-Everything an agent keeps is in `~/.herdr/always-on/` (yours alone): its setup, its report, its conversation and its
-sources' positions, never a source's raw pages.
+Everything an agent keeps is in `~/.herdr/always-on/` (yours alone): its setup, its report, its conversation, what
+it cost and its sources' positions, never a source's raw pages.
 
 ### Your assistant
 
