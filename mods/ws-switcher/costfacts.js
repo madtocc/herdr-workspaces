@@ -167,14 +167,15 @@ const noPrice = (v, w) => (v.runs[w] && v.runs[w].provider !== "claude" ? v.runs
 const unpriced = (v) => ["sorting", "writing"].some((w) => noPrice(v, w));
 const shown = (s, mute) => (mute && s.n === s.none ? "—" : amount(s));
 const andList = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l.at(-1)}`);
-// "96 times, about $0.03 each"
+// "96 times, about $0.03 each". on: the program it runs on now when that gives no cost, said also before its first run there.
 export function timesWords(s, mute = {}, on = null) {
-  if (!s.n) return on ? `None yet. ${PROVIDER_NAMES[on] ?? on} gives no cost` : "None yet";
+  const now = on && !(mute[on] > 0) ? `. ${PROVIDER_NAMES[on] ?? on} gives no cost` : "";
+  if (!s.n) return `None yet${now}`;
   const times = `${commas(s.n)} ${s.n === 1 ? "time" : "times"}`, by = Object.keys(mute).filter((k) => mute[k] > 0).map((k) => PROVIDER_NAMES[k]), whole = s.n - s.none;
   const why = by.length && Object.values(mute).reduce((x, y) => x + y, 0) === s.none ? `${andList(by)} ${by.length === 1 ? "gives" : "give"} no cost` : null;
-  if (!whole) return why ? `${times}. ${why}` : `${times}, without a cost`;
+  if (!whole) return `${times}${why ? `. ${why}` : ", without a cost"}${now}`;
   const each = whole > 1 ? `, ${usdEach(s.usd / whole)} each` : "";
-  return `${times}${each}${s.none ? `. ${commas(s.none)}${why ? ` on ${andList(by)}` : ""} ${s.none === 1 ? "has" : "have"} no cost` : ""}`;
+  return `${times}${each}${s.none ? `. ${commas(s.none)}${why ? ` on ${andList(by)}` : ""} ${s.none === 1 ? "has" : "have"} no cost` : ""}${now}`;
 }
 const usdEach = (x) => (x < 0.01 ? "under $0.01" : `about ${money(x)}`);
 
@@ -271,7 +272,7 @@ export const READING_WHY = "Haiku is Claude's smallest model. It's part of what 
 // it's the assistant now. One that was it this month keeps its Research, so that the rows add up.
 export function costRows(v, { assistant = false, sources = [] } = {}) {
   const read = Object.keys(READS).filter((k) => sources.some((s) => readsWithModel(s) && s.meta.kind === k)).map((k) => READS[k]);
-  const what = { reading: read.length ? andList(read) : v.works.reading.month.n ? "Accounts it read before" : "Nothing it reads needs a model", sorting: assistant ? "What's new, into tasks" : "What's new, into its report",
+  const what = { reading: read.length ? andList(read) : v.works.reading.month.n ? "Searches in its setup, or accounts it read before" : "Nothing it reads needs a model", sorting: assistant ? "What's new, into tasks" : "What's new, into its report",
     writing: assistant ? "Replies, and answers in the chat" : "Answers and drafts in the chat", research: assistant ? "What it looks up by itself" : "From when it was your assistant" };
   const rows = WORKS.filter((w) => w !== "research" || assistant || v.works.research.month.n).map((w) => {
     const x = v.works[w], own = w !== "research" || assistant;
