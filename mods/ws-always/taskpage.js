@@ -12,7 +12,7 @@ import { cleanPicks } from "./usesfacts.js";
 import { ReplyCard } from "./replycard.js";
 import { NoCard } from "./learncard.js";
 import { FoundCard, foundView } from "./foundcard.js";
-import { lookOf, holdOf } from "./assistlook.js";
+import { lookOf, holdOf, modelsGone } from "./assistlook.js";
 import { tasksDraw, tasksShown, listDraw, TASKS_OPEN } from "./alwayslistfacts.js";
 
 const ACT_KEY = "workspaces.notifications.act"; // the switcher's asks from a click (notif.js), shared with Needs you
@@ -312,6 +312,7 @@ export class TaskPage {
     // What it does by itself waits for its account, which a check may not have met yet.
     const held = holdOf(a, this.file?.hold, this.host.accountOf(a));
     if (held) out.push(div().id("tasks-hold").mt(3).text_size(13).text_color(t.muted).child(held));
+    for (const x of modelsGone(a, this.file?.noModel, this.host.accountOf(a))) out.push(h_flex().id(`tasks-model-${x.work}`).mt(3).gap(8).flex_wrap().items_center().text_size(13).text_color(t.muted).child(div().min_w(0).child(x.text)).child(ui.link(`tasks-model-${x.work}-go`, "Change the model", (cx) => this.host.page.toCost(a, cx, x.work))));
     // One press helps, or none. It's the page's filled button only while no task has that place.
     if (look.fix) out.push(h_flex().id("tasks-fix").mt(12).child(ui.main("tasks-fix-go", look.fix.label, !n && !this.openId, (cx) => this.host.fix(a, look.fix, cx), { off: ui.busy })));
     const partly = this.host.partly(t, a);

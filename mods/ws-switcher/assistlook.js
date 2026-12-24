@@ -8,6 +8,8 @@
 //    the day's research, given back only when nothing was sent. One the person asked for in the chat (askedLook) counts in its cost alone. The task is `looking` meanwhile, and Stop ends it (end).
 // What it answers is other people's text too: checkClaims keeps what has a page or a file that was really read.
 import { statePath, turnsLeft, dayKey, parseEngineOutput, blockerOf } from "./alwaysfacts.js";
+import { noModelWords } from "./costfacts.js";
+import { KNOBS } from "./knobs.js";
 import { LEASE_MS, REPLY_KEEP, MESSAGE_MAX, QUESTION_LEN, refKey, putRow, change, move, logged, emptyBody, line, long, isCut, liveRun, replyTo, talkOf, lookKey, lookLease, lookReady, lookTries, wantsLook, looksDue, looksLost,
   looksLeft, askedLook, lookWaits, lookBack, lookReturns, lookEnds, lookProjects, lookFolder, lookSchema, lookPrompt, readQuestion, lookGate, peopleIn, webAsk, checkClaims, offSpaces } from "./assistfacts.js";
 import { OwnWork, PAUSE, TRIES, without, liveRuns, count } from "./assistown.js";
@@ -35,7 +37,7 @@ export class LookWork extends OwnWork {
     if (this.held(a, file, now)) return false;
     // The gate knows the workspaces' names from here: before they're read, nothing goes out.
     if (!(this.work.defs() ?? []).some((d) => d?.id === a.ws)) return false;
-    const row = looksDue(file, now).find((r) => (askedLook(r) || mayBy) && (left > REPLY_KEEP || lookReady(r)));
+    const row = looksDue(file, now).find((r) => (askedLook(r) || mayBy) && (left > REPLY_KEEP || lookReady(r)) && !this.stuck(a, file, now, lookReady(r) ? "research" : "sorting"));
     if (!row) return false;
     let done;
     if (lookReady(row)) {
@@ -118,11 +120,12 @@ export class LookWork extends OwnWork {
       if (!l || l.at !== lease.at) return null; // given up on since
       const r = Object.hasOwn(file.tasks, row.id) ? file.tasks[row.id] : null, over = { ...file, runs: without(file.runs, k) }, unsent = got.used === false;
       if (unsent) await this.turn(a, -1, l.at, now);
-      if (!got.ok && (unsent || ["plan", "access"].includes(got.kind))) over.hold = this.holdFor(a, got, now);
+      const later = !got.ok && (unsent || ["plan", "access", "model"].includes(got.kind));
+      if (later) Object.assign(over, this.holding(a, file, got, now, "sorting"));
       if (!r) return { file: over };
       const untried = (x) => ({ file: putRow(over, x.look?.to === "ask" ? { ...x, look: { ...x.look, n: Math.max(0, l.n - 1) } } : x) });
       if (r.rev !== l.rev || !wantsLook(r) || lookKey(r) !== l.for) { log.push("its question was dropped"); return untried(r); }
-      if (!got.ok) { log.push(got.error); return over.hold !== file.hold ? untried(r) : { file: l.n < TRIES ? over : putRow(over, lookEnds(r, { to: "over", why: "unasked" }, null, now)) }; }
+      if (!got.ok) { log.push(got.error); return later ? untried(r) : { file: l.n < TRIES ? over : putRow(over, lookEnds(r, { to: "over", why: "unasked" }, null, now)) }; }
       kept = true;
       const body = await this.bodyOf(a, r), was = body.look?.claims?.length ? body.look : null, { needs, question, project } = got.q;
       // Nothing more to find out: what was found for an earlier message is still the answer.
@@ -164,7 +167,7 @@ export class LookWork extends OwnWork {
   async run(a, { lease, q, folder }) {
     const { account } = await this.work.ownAccount(a), e = this.work.always().engine(a, "research"), path = this.askPath(a, lease.task, lease.at);
     if (!account) return { ok: false, why: "signed-out", unsent: true };
-    const ask = { ...(q.needs === "web" ? webAsk(q.question) : { kind: "files", question: q.question, project: folder }), model: e.model, account };
+    const ask = { ...(q.needs === "web" ? webAsk(q.question) : { kind: "files", question: q.question, project: folder }), model: e.model, ...(KNOBS.claude.effort.levels.includes(e.effort) ? { effort: e.effort } : {}), account };
     try {
       await this.files.writeTextFile(path, JSON.stringify(ask), null);
       await this.work.exec("chmod", ["600", path]).catch(() => {});
@@ -178,7 +181,7 @@ export class LookWork extends OwnWork {
   // account refused before it cost anything.
   spent(a, got) {
     const why = got.ok ? null : got.why, usd = got.usage?.costUSD ?? null;
-    if (!got.unsent && !UNSENT.includes(why) && (usd > 0 || !["signed-out", "plan"].includes(why))) this.work.always().costs?.add(a, { work: "research", model: got.usage?.model ?? this.work.always().engine(a, "research").model, usd });
+    if (!got.unsent && !UNSENT.includes(why) && (usd > 0 || !["signed-out", "plan", "model"].includes(why))) this.work.always().costs?.add(a, { work: "research", model: got.usage?.model ?? this.work.always().engine(a, "research").model, usd });
   }
   // A run ended, wherever it was started: its Claude too, also when look.mjs itself is gone. One that has just begun may not have
   // its folder yet: without its file it doesn't go on, and it's looked for again.
@@ -198,7 +201,7 @@ export class LookWork extends OwnWork {
       const l = file.runs[k], now = this.work.clock();
       if (!l || l.at !== lease.at) { said = "its look was stopped"; return null; }
       const r = Object.hasOwn(file.tasks, row.id) ? file.tasks[row.id] : null, over = { ...file, runs: without(file.runs, k) }, cost = Number(got.usage?.costUSD) || 0;
-      if (!l.asked && (got.unsent || UNSENT.includes(why))) over.days = count(over.days, dayKey(l.at), "research", -1);
+      if (!l.asked && (got.unsent || why === "model" || UNSENT.includes(why))) over.days = count(over.days, dayKey(l.at), "research", -1);
       if (cost) over.days = count(over.days, dayKey(l.at), "researchUSD", cost);
       const back = (n) => putRow(over, r.state === "looking" ? lookReturns(r, l.back, r.look && { ...r.look, n }, now) : r);
       if (r?.state !== "looking" || r.rev !== l.rev) { said = "its look was dropped: the task changed"; return { file: r ? back(l.n - 1) : over }; }
@@ -213,6 +216,12 @@ export class LookWork extends OwnWork {
         if (this.work.always().engine(a).provider !== "claude") return end("wait", "account", "It couldn't be looked up");
         done = false;
         over.hold = this.holdFor(a, { until: got.until, error: why === "plan" ? "Its account reached its plan's usage limit" : "Its account is signed out" }, now);
+        return { file: back(l.n - 1) };
+      }
+      // Its model isn't there: it waits for another one, and this was no try.
+      if (why === "model") {
+        done = false;
+        Object.assign(over, this.holding(a, file, { kind: "model", error: noModelWords("research", this.work.always().engine(a, "research")) }, now, "research"));
         return { file: back(l.n - 1) };
       }
       if (ONCE.includes(why)) return end("wait", why === "request" ? "failed" : why, "It couldn't be looked up");

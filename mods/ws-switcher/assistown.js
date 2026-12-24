@@ -80,5 +80,12 @@ export class OwnWork {
   // account picked since isn't held. Never another account instead.
   accountOf(a) { const e = this.work.always().engine(a); return `${e.provider}/${e.account || ""}`; }
   held(a, file, now) { return file.hold?.until > now && (file.hold.on ?? this.accountOf(a)) === this.accountOf(a); }
+  // A model that isn't there holds only its kind of work: until another one is picked, else tried again after the same while.
+  onModel(a, work) { return `${this.accountOf(a)}/${this.work.always().engine(a, work).model || ""}`; }
+  stuck(a, file, now, work) { const s = file.noModel?.[work]; return s?.until > now && s.on === this.onModel(a, work); }
+  // What a try that couldn't be made leaves in the file, by its reason.
+  holding(a, file, got, now, work) {
+    return got.kind === "model" ? { noModel: { ...file.noModel, [work]: { until: now + HOLD, why: line(got.error, 200), on: this.onModel(a, work) } } } : { hold: this.holdFor(a, got, now) };
+  }
   holdFor(a, got, now) { return { until: got.until > now ? got.until : now + HOLD, why: line(got.error, 200), on: this.accountOf(a) }; }
 }

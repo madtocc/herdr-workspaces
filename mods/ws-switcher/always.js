@@ -49,6 +49,8 @@
 //                                                     nothing is saved (alwayssetup.js). The only way a source is approved
 //     build-source { ws, agent, idea }  -> { opened | copied }   an agent
 //                                                     tab asked to write a read-only source script and stage it here
+//     work-model { ws, agent, work: "sorting" | "writing" | "research", provider, model?, effort? }   what a kind of work runs
+//                                                     on from its next run (neither: its default); provider: the one shown
 //     mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
 //     watch { ws, agent, watch, state: "active" | "paused" | "stopped" }
 //     edit-watch { ws, agent, watch, instruction, until?, hours?, cadence?, dueWithin? }   limit { ws, agent, dailyTurns }
@@ -60,7 +62,7 @@ import {
   ROOT, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, parseState, serializeState, statePath, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, runsChecks, startGaps, isApproved, pinSource, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  strandedSummaries, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
+  strandedSummaries, withPick, retrySorting, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
@@ -92,8 +94,8 @@ const ANSWER_KEEP_MS = 60e3;
 // Asks that take no lock here: they write nothing to agents.json (or only open a file or a tab), or take their own.
 const NO_LOCK = new Set(["removal", "build-source", ...ASSISTANT_ASKS]);
 // Asks only the person makes on the screen, never a script through always/ask: changing its setup, approving and saving it,
-// Go live, pausing, creating or removing, and everything about the assistant and its tasks.
-const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit", ...ASSISTANT_ASKS]);
+// Go live, pausing, creating or removing, what a kind of work runs on, and everything about the assistant and its tasks.
+const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit", "work-model", ...ASSISTANT_ASKS]);
 
 // What Build with an agent hands the agent it opens: the source contract, where the script goes and how to stage it
 // (never approved by it). Fictional placeholders only; the agent's own folder named with ~.
@@ -188,14 +190,15 @@ export class AlwaysStore {
 
   // What it costs, for its page: made again with every look, so a new day and a new month show without a run.
   async costOf(a, live, now) {
-    const path = costsPath(this.home(), a), run = this.runner(), engine = (w) => run?.engine?.(a, w) ?? engineOf(a, [], w);
+    const path = costsPath(this.home(), a), engine = (w, x = a) => this.engine(x, w), run = this.runner();
     let text = null, bad = false;
     try { text = await this.readTextFile(path); } catch { bad = true; }
     if (this.costs.get(path)?.text !== text || bad) this.costs.set(path, { text, got: bad ? { corrupt: "not text" } : parseCosts(text) });
     // What this window couldn't save is said from here when the state couldn't be written either.
     const st = live == null ? null : parseState(live), told = st && !st.corrupt && belongsTo(a, st) ? unsavedOf(st) : null;
-    return costView(this.costs.get(path).got, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, engine(w)])) });
+    return costView(this.costs.get(path).got, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, { ...engine(w), def: engine(w, { ...a, work: null }) }])) });
   }
+  engine(a, work) { return this.runner()?.engine?.(a, work) ?? engineOf(a, [], work); }
   // A source's pin (alwaysfacts pinSource): its program's path and its scripts' contents, or why it can't be pinned.
   scriptHash(src) { return pinSource(this.exec, src); }
   agentDir(a) { return `${this.root()}/${a.ws}/${a.id}`; }
@@ -524,6 +527,16 @@ export class AlwaysStore {
           }
           return { ...a, watches };
         });
+      // Its next run of that kind has it. No approval and no waiting change of its setup is touched.
+      case "work-model": {
+        const a0 = await this.agentOf(ws, ask.agent), was = this.engine(a0, "sorting"), on = this.engine(a0, ask.work).provider;
+        if (on !== ask.provider) throw new Error("What it runs on changed since this was shown: look again");
+        const out = await this.editAgent(ws, ask.agent, (a) => withPick(a, ask.work, { provider: on, model: ask.model ?? null, effort: ask.effort ?? null }, { levels: levelsOf(on) }));
+        const a = await this.agentOf(ws, ask.agent);
+        // Messages that waited because the last model wasn't there are read again now, not after the next pause between checks.
+        if (this.engine(a, "sorting").model !== was.model) await this.editFindings(a, (st) => ({ ok: true, state: retrySorting(st) })).catch((e) => console.log(`always-on: ${String(e?.message ?? e)}`));
+        return out;
+      }
       case "limit": {
         const n = Math.round(Number(ask.dailyTurns));
         if (!(n >= 0 && n <= 500)) throw new Error("A daily limit is 0 to 500 turns");

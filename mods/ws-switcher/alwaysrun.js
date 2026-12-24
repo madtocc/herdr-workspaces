@@ -28,18 +28,18 @@ import {
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
   localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
-  positionOwner, ownPosition,
+  positionOwner, ownPosition, pickOf,
 } from "./alwaysfacts.js";
 import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage,
   toFindings, placesFor, folderOf, offSpaces, leaveSpaces, taskEvents } from "./assistfacts.js";
 import { AssistFiles } from "./assistfiles.js";
 import { Costs } from "./costs.js";
-import { spentOf, readsWithModel } from "./costfacts.js";
+import { spentOf, readsWithModel, noModelWords } from "./costfacts.js";
 import { takes, answerChat, readInbox, withInbox } from "./assistchat.js";
 import { dayDue, withMorning, morningMessage, eveningMessage } from "./assistday.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
-import { envFor, accountDir, planLimit, resetOf } from "./accounts/facts.js";
+import { envFor, accountDir, planLimit, noModel, resetOf } from "./accounts/facts.js";
 import { words, programOf, knobsIn } from "./knobs.js";
 
 // The connector readers' exit codes (connector-slack-read.mjs, connector-github-read.mjs, connector-calendar-read.mjs,
@@ -91,13 +91,16 @@ export function presetProgram(preset) {
 // What an agent's reviews and answers run on: its own provider, model, effort and account over its preset's. A
 // provider of its own that isn't the preset's program takes nothing from the preset (its model or effort is
 // another program's). { provider, model, effort, account, preset } (preset: the preset found, or null).
-// work: the kind of work it's for (costfacts WORKS). Research is Claude's whatever the agent runs on, on its model when that's
-// Claude's too.
+// work: the kind of work it's for (costfacts WORKS). What was picked for that kind goes first (pick, else null), then the agent's
+// own, then its preset's; with no model named, on Claude: Sonnet sorts and does research, and Claude's own default writes. An
+// alias, so it's always the latest one. Research is Claude's whatever the agent runs on.
 export function engineOf(a, presets = [], work = null) {
-  const own = ownEngine(a, presets);
-  return work !== "research" ? own : { ...own, provider: "claude", model: (own.provider === "claude" ? own.model : null) ?? RESEARCH_MODEL, effort: null };
+  const own = ownEngine(a, presets), on = work === "research" && own.provider !== "claude" ? { ...own, provider: "claude", model: null, effort: null } : own;
+  if (!work) return on;
+  const pick = pickOf(a, work, on.provider), usual = on.provider === "claude" ? USUAL_MODEL[work] ?? null : null;
+  return { ...on, model: pick?.model ?? on.model ?? usual, effort: pick?.effort ?? on.effort, pick };
 }
-const RESEARCH_MODEL = "sonnet";
+const USUAL_MODEL = { sorting: "sonnet", research: "sonnet" };
 function ownEngine(a, presets) {
   const p = a?.preset ? (presets.find((x) => x?.name === a.preset) ?? { name: a.preset, command: a.preset }) : null;
   const pe = p ? presetEngine(p) : null;
@@ -581,7 +584,7 @@ export class AlwaysRunner {
   // never kept as it is. { ok, stdout, stderr, last, provider } or { ok: false, error, kind, used: false when nothing
   // was sent }.
   // schema: the answer's shape when it isn't the kind's own. kind of a failure: "access" (sign in), "plan" (with until, when
-  // it says), "timeout", "review".
+  // it says), "model" (it isn't there, or the account can't use it: no turn, and no other model instead), "timeout", "review".
   // work: "sorting" | "writing", the kind of work it's counted as (costs.js), also when it failed, was refused or was cancelled.
   async model(a, prompt, opts) {
     const { spent = null, ...r } = await this.turn(a, prompt, opts);
@@ -622,7 +625,8 @@ export class AlwaysRunner {
         const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: provider === "codex" ? emptyDir : dir, timeout });
         // A nonzero exit is never an answer, whatever it printed: only its sign-in trouble is told apart.
         const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`, own = ownSaid(r), failed = r.code !== 0 || /"is_error":\s*true/.test(r.stdout ?? "");
-        const spent = spentOf({ provider, asked: eng.model, r, kind: !failed ? null : planLimit(own) ? "plan" : blockerOf(own) ? "access" : null });
+        const gone = failed && noModel(own), spent = spentOf({ provider, asked: eng.model, r, kind: !failed ? null : gone ? "model" : planLimit(own) ? "plan" : blockerOf(own) ? "access" : null });
+        if (gone) return { ok: false, used: false, spent, error: noModelWords(work, eng), kind: "model" };
         if (failed && planLimit(own)) {
           const until = resetOf(own, this.clock());
           return { ok: false, spent, error: `The ${what}'s account reached its plan's usage limit${until ? `, until ${localIso(until).slice(0, 16).replace("T", " ")}` : ""}`, kind: "plan", until };

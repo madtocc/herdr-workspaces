@@ -13,7 +13,7 @@
 //   usual     what Claude's own default was, the last time a kind of work ran on it
 //   reads     how far the connected accounts' usage.jsonl is counted: the newest line's time, and the lines at exactly that time.
 //             gone: reads that Herdr stopped, counted without a line; one that comes later all the same isn't counted again
-import { dayKey, statePath, PROVIDER_NAMES } from "./alwaysfacts.js";
+import { dayKey, statePath, PROVIDER_NAMES, SUPPORTED_PROVIDERS } from "./alwaysfacts.js";
 
 export const WORKS = ["reading", "sorting", "writing", "research"];
 export const costsPath = (home, a) => statePath(home, a).replace(/\/state\.json$/, "/costs.json");
@@ -41,12 +41,12 @@ export function claudeCost(stdout) {
 }
 // One turn as it's counted: { model, usd, usual? }, or null when nothing was sent. asked: the model named for it. r: what the
 // program answered; error: why there's no answer (it was stopped, or never started); kind: "access" or "plan" when the
-// account refused it.
+// account refused it, "model" when its model isn't there.
 export function spentOf({ provider, asked = null, r = null, error = null, kind = null }) {
   const claude = provider === "claude", none = { model: claude ? asked ?? provider : provider, usd: null };
   if (error !== null) return /took longer|printed over/i.test(error) ? none : null;
   const c = claude ? claudeCost(r?.stdout) : { usd: null, model: null };
-  if (c.usd === null && (["access", "plan"].includes(kind) || [126, 127].includes(r?.code))) return null;
+  if (c.usd === null && (["access", "plan", "model"].includes(kind) || [126, 127].includes(r?.code))) return null;
   return { model: c.model ?? none.model, usd: c.usd, ...(claude && !asked && c.model ? { usual: c.model } : {}) };
 }
 
@@ -117,6 +117,7 @@ const none = () => ({ n: 0, usd: 0, none: 0 });
 const plus = (s, x) => { s.n += x.n; s.usd = cents(s.usd + x.usd); s.none += x.none; };
 // Bounded: today's and this month's sums and those in all, by kind of work, and no list of days. It's another one on the next
 // day without a new run. got: parseCosts's answer. mute: the month's runs of a program that gives no cost, by program.
+// runs: what each kind of work runs on (alwaysrun engineOf), with def: what it would without a pick of its own.
 export function costView(got, a, { now = Date.now(), unsaved = null, runs = {} } = {}) {
   const file = got?.file?.gen === a.gen ? got.file : null, day = dayKey(now), month = day.slice(0, 7);
   const works = Object.fromEntries(WORKS.map((w) => [w, { today: none(), month: none(), all: none(), mute: {} }])), sums = { today: none(), month: none(), all: none() };
@@ -126,7 +127,8 @@ export function costView(got, a, { now = Date.now(), unsaved = null, runs = {} }
     if (at.includes("month") && model !== "claude" && has(PROVIDER_NAMES, model)) works[w].mute[model] = (works[w].mute[model] ?? 0) + x.none;
   }
   return { day, works, ...sums, since: file?.since ?? null, readsFrom: file?.readsFrom ?? null, damaged: file?.damaged ?? null, broken: Boolean(got?.corrupt), unsaved,
-    runs: Object.fromEntries(Object.entries(runs).map(([w, r]) => [w, { provider: r.provider, model: r.model ?? null, usual: r.provider === "claude" && !r.model ? file?.usual[w] ?? null : null }])) };
+    runs: Object.fromEntries(Object.entries(runs).map(([w, r]) => [w, { provider: r.provider, model: r.model ?? null, effort: r.effort ?? null, usual: r.provider === "claude" ? file?.usual[w] ?? null : null,
+      pick: r.pick ?? null, def: { model: r.def?.model ?? null, effort: r.def?.effort ?? null } }])) };
 }
 
 // --- its words ---
@@ -162,6 +164,12 @@ export function runsOnWords(r) {
   if (!r) return "";
   return r.model ? modelWords(r.model) : r.usual ? modelWords(r.usual, { version: false }) : `${PROVIDER_NAMES[r.provider] ?? r.provider}'s default`;
 }
+
+// What Default stands for in a kind of work's choices: "Default (Sonnet)".
+export const defaultWords = (r) => `Default (${runsOnWords({ ...r, model: r.def.model })})`;
+// Why a kind of work waits: its model isn't there. saysNoModel: whether a text says that, so the page can offer the way.
+export const noModelWords = (work, { provider, model = null }) => `${workName(work)} runs on ${model ?? `${PROVIDER_NAMES[provider] ?? provider}'s default model`}, which isn't there any more or its account can't use: change it in Setup`;
+export const saysNoModel = (text) => /\b(Sorting|Writing|Research) runs on .+, which isn't there any more or its account can't use/.exec(String(text ?? ""))?.[1].toLowerCase() ?? null;
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 export const monthName = (day) => MONTHS[Number(day.slice(5, 7)) - 1];
@@ -205,15 +213,18 @@ export function noteWords(v) {
 // The accounts Claude reads for it, by the names people have for them.
 const READS = { slack: "Slack", gmail: "Gmail", googlecalendar: "Calendar" };
 export const readsWithModel = (src) => Boolean(src?.meta?.connection) && has(READS, src.meta.kind ?? "");
-// The table's rows: [{ work, name, what, times, on, today, month }] and its last one, { name, today, month }. assistant: whether
+// Why Reading has no Change.
+export const READING_WHY = "Haiku is Claude's smallest model. It's part of what you approved for each source, so it can't be changed here.";
+// The table's rows: [{ work, name, what, times, on, effort, change, today, month }] and its last one, { name, today, month }. assistant: whether
 // it's the assistant now. One that was it this month keeps its Research, so that the rows add up.
 export function costRows(v, { assistant = false, sources = [] } = {}) {
   const read = Object.keys(READS).filter((k) => sources.some((s) => readsWithModel(s) && s.meta.kind === k)).map((k) => READS[k]);
   const what = { reading: read.length ? andList(read) : v.works.reading.month.n ? "Accounts it read before" : "Nothing it reads needs a model", sorting: assistant ? "What's new, into tasks" : "What's new, into its report",
     writing: assistant ? "Replies, and answers in the chat" : "Answers and drafts in the chat", research: assistant ? "What it looks up by itself" : "From when it was your assistant" };
   const rows = WORKS.filter((w) => w !== "research" || assistant || v.works.research.month.n).map((w) => {
-    const x = v.works[w];
-    return { work: w, name: workName(w), what: what[w], times: timesWords(x.month, x.mute), on: w === "reading" ? (read.length || x.month.n ? "Haiku" : "No model") : w === "research" && !assistant ? "" : runsOnWords(v.runs[w]), today: amount(x.today), month: amount(x.month) };
+    const x = v.works[w], own = w !== "research" || assistant;
+    return { work: w, name: workName(w), what: what[w], times: timesWords(x.month, x.mute), on: w === "reading" ? (read.length || x.month.n ? "Haiku" : "No model") : !own ? "" : runsOnWords(v.runs[w]), effort: own && v.runs[w]?.effort ? `${v.runs[w].effort} effort` : "",
+      change: own && w !== "reading" && SUPPORTED_PROVIDERS.includes(v.runs[w]?.provider), today: amount(x.today), month: amount(x.month) };
   });
   return { rows, last: { name: partly(v) ? "Counted" : "Together", today: amount(v.today), month: amount(v.month) } };
 }

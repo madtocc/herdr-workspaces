@@ -351,7 +351,7 @@ export class AlwaysSetup {
         { work: "writing", kind: "setup", schema: SF.SETUP_SCHEMA, file: `.setup-${SF.hashOf(req.id)}.txt`, what: "reply" }).catch(() => ({ ok: false, error: "", kind: "failed" }));
       const r = await Promise.race([asked, off]);
       if (!r) return; // cancelled: whatever comes later changes nothing
-      const got = this.readAnswer(r);
+      const got = this.readAnswer(r, running);
       if (got.error) return await this.finish(a, req, null, got);
       const work = (x, cs, agent) => {
         this.sums.set(key, { a, req });
@@ -378,9 +378,11 @@ export class AlwaysSetup {
     return `Done. It reads ${w.say ?? `${w.main}: ${w.rest}.`}`;
   }
   // A turn's result: { answer }, or { error } in words that say what to do; nothing is changed by a failed one.
-  readAnswer(r) {
+  readAnswer(r, running = true) {
     const SIGN = "The account this runs on is signed out. Sign in to it in Settings > Accounts, or pick another under Details, then try again.";
     const failed = (x) => (x.kind === "plan" ? `This account reached its plan's usage limit.${x.until ? ` It resets at ${clock(x.until, this.now())}.` : ""} You can fill in the setup by hand meanwhile, or pick another account under Details.`
+      // One that isn't set up yet has its model under Details, not in the table.
+      : x.kind === "model" ? `${running ? x.error : x.error.replace("change it in Setup", "pick another under Details")}. Nothing was changed.`
       : x.kind === "timeout" ? "No reply came in 2 minutes, so it was stopped. Nothing was changed."
         : x.kind === "access" ? (x.used === false && x.error ? `${x.error.replace(/[.]$/, "")}. Nothing was sent.` : SIGN) : "The reply failed. Nothing was changed.");
     if (!r.ok) return { error: failed(r) };

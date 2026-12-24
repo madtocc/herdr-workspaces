@@ -18,6 +18,7 @@ import * as SF from "./setupfacts.js";
 import { assistantDialog } from "./assistsetup.js";
 import { NEEDS_ME, needsMe, needsList } from "./assistneeds.js";
 import { showsCost, costLine, costTable } from "./costpart.js";
+import { saysNoModel } from "./costfacts.js";
 
 const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3;
 // The lines of the instructions drawn (the conversation's messages: alwayslistfacts.js turnsDraw).
@@ -226,9 +227,12 @@ export class SetupPage {
     if (this.wantsCost) this.findCost(cx);
     if (o.agent !== "new" && !this.reading && Date.now() - this.readAt > 1000) this.read(o, cx);
   }
-  // The top line's press: Setup, at the table. A form that's open in Setup stays.
-  toCost(a, cx) {
+  // The top line's press: Setup, at the table. A form that's open in Setup stays. work: with that kind's model open to change; an
+  // agent without a table yet has its model under Details.
+  toCost(a, cx, work = null) {
     if (this.view(a) !== "setup") { this.host.show("setup"); this.costAt = null; }
+    if (work && !showsCost(a)) { this.details = true; cx.notify(); return; }
+    if (work) this.host.changeWork(a, work, cx);
     this.wantsCost = Date.now();
     cx.timer.after(60, (cx) => this.findCost(cx));
     cx.notify();
@@ -363,7 +367,8 @@ export class SetupPage {
         .when(Boolean(m.refs?.length), (el) => el.child(h_flex().gap(10).flex_wrap().children(m.refs.map((r, j) => link(`${id}-ref-${j}`, `${h.who(r.author) ?? "Source"} · ${h.hhmm(r.at)}`, (cx) => h.openRef(a, r.source, r.ref, cx))))))
         .children((m.gaps ?? []).map((g, j) => div().id(`${id}-gap-${j}`).text_size(11.5).text_color(t.blocked).child(`Not covered: ${g.text}`)))
         .when(Boolean(m.draft && h.drafts?.[m.id]), (el) => el.child(this.draftBox(t, a, m, id, found[m.finding], { btn })))
-        .when(Boolean(m.error) && h.signInTrouble(m.text), (el) => el.child(h_flex().child(link(`${id}-accounts`, "Open Accounts", () => h.openAccounts()))))
+        .when(Boolean(m.error) && Boolean(saysNoModel(m.text)), (el) => el.child(h_flex().child(link(`${id}-model`, "Change the model", (cx) => this.toCost(a, cx, saysNoModel(m.text))))))
+        .when(Boolean(m.error) && !saysNoModel(m.text) && h.signInTrouble(m.text), (el) => el.child(h_flex().child(link(`${id}-accounts`, "Open Accounts", () => h.openAccounts()))))
         // Put away in the chat: its card has the line that would keep the like away.
         .when(typeof m.link === "string" && m.link.startsWith("task/") && this.host.tasks.canTeach(m.link.slice(5)), (el) => el.child(h_flex().child(link(`${id}-teach`, "Ignore messages like it from now on…", (cx) => { this.host.show("report"); this.host.tasks.open(m.link.slice(5), a); cx.notify(); }))))
         .when(m.link === "connectors", (el) => el.child(h_flex().child(link(`${id}-connectors`, "Open Connectors", () => this.host.openConnectors(o.ws)))))
@@ -440,7 +445,7 @@ export class SetupPage {
     const h = this.host, last = s.lastOk ? `Last read ${h.when(s.lastOk)}` : "";
     if (!s.view.approved) return null;
     if (s.checking) return { text: "Checking…", tone: "muted" };
-    const bad = s.lastError ?? s.waiting, fix = !bad || s.behind ? null : s.meta?.connection ? (s.lastError && s.errorKind === "failed" ? null : "connectors") : s.errorKind === "access" || h.signInTrouble(bad) ? "accounts" : null;
+    const bad = s.lastError ?? s.waiting, fix = !bad || s.behind ? null : s.errorKind === "model" ? "model" : s.meta?.connection ? (s.lastError && s.errorKind === "failed" ? null : "connectors") : s.errorKind === "access" || h.signInTrouble(bad) ? "accounts" : null;
     if (bad) return { text: [bad.replace(/[.]$/, ""), last].filter(Boolean).join(". ") + ".", tone: s.gap === false ? "muted" : s.lastError ? "blocked" : "working", fix };
     const part = (s.missing ?? []).map((g) => `${gapName(s, g)} can't be read (${g.why.replace(/_/g, " ")})`);
     return { text: [part.length ? `${part.join(", ")}.` : "", last ? `${last}${s.next ? `, next ${h.when(s.next)}` : ""}` : "Not read yet"].filter(Boolean).join(" "), tone: part.length ? "blocked" : "muted" };
@@ -491,7 +496,8 @@ export class SetupPage {
             .child(link(`${id}-again-${k}`, "Look again", (cx) => this.edit({ op: "again", read: r.id, want: x.id }, cx)))))
           .when(Boolean(tag), (el) => el.child(div().id(`${id}-tag`).text_size(12).text_color(as === "approve" ? t.working : green(t)).child(tag)))
           .when(Boolean(now), (el) => el.child(div().id(`${id}-now`).text_size(12).text_color(t[now.tone]).child(now.text)))
-          .when(Boolean(now?.fix), (el) => el.child(h_flex().child(link(`${id}-fix`, now.fix === "accounts" ? "Open Accounts" : "Open Connectors", () => (now.fix === "accounts" ? this.host.openAccounts() : this.host.openConnectors(a.ws))))))
+          .when(now?.fix === "model", (el) => el.child(h_flex().child(link(`${id}-fix`, "Change the model", (cx) => this.toCost(a, cx, "sorting")))))
+          .when(Boolean(now?.fix) && now.fix !== "model", (el) => el.child(h_flex().child(link(`${id}-fix`, now.fix === "accounts" ? "Open Accounts" : "Open Connectors", () => (now.fix === "accounts" ? this.host.openAccounts() : this.host.openConnectors(a.ws))))))
           .when(Boolean(said), (el) => el.child(div().id(`${id}-why`).text_size(12).text_color(r.bad ? t.blocked : t.working).child(said))))
         .child(v_flex().flex_none().gap(2).items_end().when(!doubled, (el) => el.child(link(`${id}-change`, "Change", (cx) => this.change(a, r, cx))))
           .child(link(`${id}-drop`, "Take out", (cx) => { this.host.closeForm(cx); this.edit({ op: "drop", read: r.id }, cx); }))));
@@ -550,7 +556,7 @@ export class SetupPage {
       .map(([k, label]) => btn(`setup-add-${k}`, label, false, (cx) => this.add(a, k, cx))))
       : h_flex().mt(10).child(link("setup-add", "Add something to read", (cx) => { this.adding = true; cx.notify(); })));
     if (asst) out.push(...this.host.write.draw(t, a, ui));
-    const above = out.length, table = showsCost(a) ? costTable(t, a, { assistant: asst, room: Math.min(this.rightW(), 728) - 48 }) : [];
+    const above = out.length, table = showsCost(a) ? costTable(t, a, { assistant: asst, room: Math.min(this.rightW(), 728) - 48, h: this.host, ui }) : [];
     if (asst) out.push(...this.host.uses.draw(t, a, ui), ...this.host.spaces.draw(t, a, ui), ...this.host.learned.draw(t, a, ui));
     out.push(h_flex().id("setup-details").mt(18).gap(8).items_center().cursor_pointer().on_click((_e, cx) => { this.details = !this.details; cx.notify(); })
       .child(div().w(12).text_size(12).text_color(t.muted).child(this.details ? "▾" : "▸")).child(div().text_size(13).font_medium().child("Details"))
@@ -591,6 +597,7 @@ export class SetupPage {
     if (f?.kind === "engine") out.push(v_flex().id("setup-engine-edit").p(12).rounded(8).bg(t.raised).children(h.enginePicker(t, a.ws, f.eng, "setup-eng", { link }))
       .child(h_flex().mt(12).gap(8).child(btn("setup-engine-save", "Use this", false, (cx) => this.edit({ op: "field", field: "engine", value: f.eng, was: d.engine }, cx, () => h.closeForm(cx)))).child(btn("setup-engine-close", "Cancel", false, (cx) => h.closeForm(cx)))));
     else out.push(line("setup-engine", div().flex_1().min_w(0).text_size(12.5).child(h.engineLine(a.ws, d.engine)), link("setup-engine-change", "Change", (cx) => { h.closeForm(); h.form = { kind: "engine", eng: { ...d.engine } }; cx.notify(); })));
+    if (showsCost(a)) out.push(div().id("setup-engine-kinds").mt(4).text_size(12).text_color(t.muted).child(`For all it does. The table above can set another model for each kind of work.${a.cost.runs.sorting?.provider === "claude" ? " With none named here, it sorts on Sonnet." : ""}`));
     const cannot = h.unsupported(a.ws, d.engine);
     if (cannot) out.push(div().id("setup-engine-cannot").mt(4).text_size(12).text_color(t.blocked).child(cannot));
     out.push(...errs("engine"), head("setup-limit-head", "Daily limit"), line("setup-limit", w("At most"), box("turns", 56), w("reviews a day")), ...errs("dailyTurns"));

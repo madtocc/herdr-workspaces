@@ -24,7 +24,7 @@ export class ReplyWork extends OwnWork {
     const left = turnsLeft(a, st, now), first = looksFirst(file, who.by, left, now), rows = repliesDue(file, now, first);
     const wait = !who.by.replies ? "off" : left <= REPLY_KEEP ? "limit" : null;
     if (wait) { if (replyWaits(file, wait, now, first) !== file) await this.files.editTasks(a, async (f) => ({ file: replyWaits(f, wait, now, first) })); return false; }
-    if (!rows.length || this.held(a, file, now)) return false;
+    if (!rows.length || this.held(a, file, now) || this.stuck(a, file, now, "writing")) return false;
     if (!(await this.whole(a, rows[0]))) return true;
     const b = await this.book(a, rows[0].id, {});
     if (!b.lease) return Boolean(b.gaveUp);
@@ -81,7 +81,8 @@ export class ReplyWork extends OwnWork {
       // Answered, started, put away, asked more or changed in any way since it began: what was written is about an earlier task.
       const same = r && r.rev === l.rev && wantsReply(r) && refKey(replyTo(r)) === l.for, unsent = got.used === false && !l.asked;
       if (unsent) { await this.turn(a, -1, l.at, now); over.days = count(over.days, dayKey(l.at), "replies", -1); }
-      if (!got.ok && ["plan", "access"].includes(got.kind) || unsent) over.hold = this.holdFor(a, got, now);
+      const waits = !got.ok && ["plan", "access", "model"].includes(got.kind) || unsent;
+      if (waits) Object.assign(over, this.holding(a, file, got, now, "writing"));
       if (!same) { kept = got.ok; return { file: r ? putRow(over, { ...r, writing: null }) : over }; }
       const body = (await this.files.bodies(a, [r]))[r.id] ?? emptyBody();
       if (got.ok) {
@@ -90,7 +91,7 @@ export class ReplyWork extends OwnWork {
         return { file: putRow(over, withReplied(r, patch, now)), bodies: { [r.id]: logged(withReply(body, { key: l.for, ...got.reply, at: now, ...(l.asked ? { pressed: true } : {}) }), "Wrote a reply", now) } };
       }
       const told = (b) => ({ [r.id]: logged({ ...b, unwritten: line(got.error, 300) }, "The reply wasn't written", now) });
-      if (!l.asked && over.hold && over.hold !== file.hold) return { file: putRow(over, { ...r, writing: null }) }; // it waits for its account, and that's no try
+      if (!l.asked && waits) return { file: putRow(over, { ...r, writing: null }) }; // it waits for its account or its model, and that's no try
       if (l.asked || l.n >= TRIES) return { ...this.leave(over, r, l.for, k, now), bodies: told(body) };
       return { file: { ...putRow(over, { ...r, writing: null }), runs: { ...over.runs, [k]: { ...l, until: now } } } };
     });

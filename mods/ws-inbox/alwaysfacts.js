@@ -102,6 +102,29 @@ export function engineFields({ preset = null, provider = null, model = null, eff
   if (ac && !ACCOUNT_ID.test(ac)) throw new Error("An account is its id from Settings > Accounts (main, 2, …)");
   return { preset: p, provider: pv, model: m, effort: e, account: ac };
 }
+// The kinds of work whose model and effort can be picked apart from the agent's own (the fourth, reading, is part of what's
+// approved for each source).
+export const PICKED_WORKS = ["sorting", "writing", "research"];
+const PLAIN_MODEL = /^[A-Za-z0-9]/;
+// What was picked for a kind of work: { model, effort }, or null. Only while the agent runs that work on the program it was
+// picked for: another one's models have other names.
+export function pickOf(a, work, provider) {
+  const p = PICKED_WORKS.includes(work) ? obj(obj(a?.work)?.[work]) : null;
+  if (!p || p.provider !== provider) return null;
+  const model = MODEL_WORD.test(p.model ?? "") && PLAIN_MODEL.test(p.model) ? p.model : null, effort = EFFORT_WORD.test(p.effort ?? "") ? p.effort : null;
+  return model || effort ? { model, effort } : null;
+}
+// An agent with a kind of work's model and effort picked, checked; neither takes the pick away. Nothing that was approved, and
+// nothing in its setup, moves with it. provider: the program that work runs on.
+export function withPick(a, work, { provider, model = null, effort = null }, { levels = null } = {}) {
+  if (!PICKED_WORKS.includes(work)) throw new Error("Not a kind of work with a model of its own");
+  for (const x of [model, effort]) if (x !== null && typeof x !== "string") throw new Error("A model and an effort are one word each");
+  const e = engineFields({ provider, model, effort }, { levels });
+  if (e.model && !PLAIN_MODEL.test(e.model)) throw new Error("a model is one word, such as sonnet or gpt-5.1");
+  const { [work]: _, ...others } = obj(a.work) ?? {}, { work: _w, ...rest } = a;
+  const all = e.model || e.effort ? { ...others, [work]: { provider: e.provider, model: e.model, effort: e.effort } } : others;
+  return Object.keys(all).length ? { ...rest, work: all } : rest;
+}
 // An agent with new engine fields, checked: the rest of it as it was.
 export function withEngine(a, fields, opts = {}) {
   return { ...a, ...engineFields(fields, opts) };
@@ -1218,6 +1241,13 @@ export function recordSkipped(st, source, skipped, now) {
   const c = st.checks?.[source] ?? {}, l = arr(skipped).map((x) => ({ from: Date.parse(x.from), to: Date.parse(x.to), refs: arr(x.refs).map(str), at: now }));
   return !l.length ? st : { ...st, checks: { ...st.checks, [source]: { ...c, skipped: [...arr(c.skipped), ...l].slice(-40) } } };
 }
+// Its sorting has another model now: what failed on the last one is due again, and isn't a warning any more.
+export function retrySorting(st) {
+  const l = Object.entries(st.checks ?? {}).filter(([, c]) => c?.errorKind === "model");
+  if (!l.length) return st;
+  const again = ({ lastError: _e, errorKind: _k, errorAt: _a, firstErrorAt: _f, errorOwn: _o, errorUntil: _u, lastAttempt: _l, ...c }) => ({ ...c, failures: 0 });
+  return { ...st, checks: { ...st.checks, ...Object.fromEntries(l.map(([id, c]) => [id, again(c)])) } };
+}
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
   const c = { ...(st.checks?.[source] ?? {}), lastAttempt: now, lastOk: now, failures: 0 };
@@ -1610,7 +1640,7 @@ export function gapItems(a, st, now = Date.now()) {
     const c = st.checks[s.id];
     return { key: `${KEY_PREFIX}${a.ws}/${a.id}/gap-${s.id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: null, source: s.id,
       title: `${s.title} can't be read`, reason: `${sentence(c.lastError)}${c.lastOk ? ` Last good check ${localIso(c.lastOk).slice(11, 16)}.` : " Never read yet."}`,
-      next: c.errorKind === "access" ? "Restore its access, then Check now" : "Check now, or look at what it runs", at: c.firstErrorAt ?? c.errorAt, text: `${a.name} — ${s.title} can't be read` };
+      next: c.errorKind === "access" ? "Restore its access, then Check now" : c.errorKind === "model" ? "Change its model in Setup" : "Check now, or look at what it runs", at: c.firstErrorAt ?? c.errorAt, text: `${a.name} — ${s.title} can't be read` };
   });
 }
 // What's waiting to be noticed for a live agent now: [{ key, kind: "finding" | "gap", id, title }].

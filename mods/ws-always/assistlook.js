@@ -22,6 +22,19 @@ export function holdOf(a, hold, account, now = Date.now()) {
   return `${why} Replies and research go on ${ahead(hold.until, now)}${/signed out/.test(why) ? " if you signed in again by then" : ""}.`;
 }
 
+// What waits because the model for that kind of work isn't there (tasks.json's noModel): [{ work, text }]. Only while it still runs
+// on that one. account: as for holdOf.
+export function modelsGone(a, noModel, account, now = Date.now()) {
+  if (a?.paused) return [];
+  const said = (a?.sources ?? []).some((s) => s.errorOwn && s.errorKind === "model");
+  return ["writing", "research", "sorting"].filter((w) => !(w === "sorting" && said)).flatMap((work) => {
+    const s = noModel?.[work];
+    return s?.until > now && s.on === `${account}/${a?.cost?.runs?.[work]?.model || ""}` ? [{ work, text: `${work === "writing" ? "Replies wait" : "Research waits"}. ${inSetup(s.why)}` }] : [];
+  });
+}
+// The reason without where to change it: the press beside it goes there.
+const inSetup = (why) => sentence(String(why ?? "").replace(/: change it in Setup\.?$/, ""));
+
 // What a day of research costs, in words, from tasks.json's days ({ research, researchUSD } each): the middle one of the days
 // before today that had any, at what one cost on the whole. Before there's one: what one cost when it was tried.
 export function researchCost(days, today) {
@@ -52,6 +65,8 @@ export function lookOf(a, n, now = Date.now()) {
   const missing = Number.isFinite(from) ? ` Nothing new was read since ${since(from, now)}.` : " Nothing was read yet.";
   if (plan) return say("Its plan's limit is reached", `${plan.errorUntil > now ? `It goes on ${ahead(plan.errorUntil, now)}.` : "It goes on once the limit resets."}${missing} Your tasks stay as they are.`, null, "wait");
   if (out) return say("Its account is signed out", `${missing.trim()} Your tasks stay as they are, and no other account is used.`, { act: "accounts", label: "Sign in again" });
+  const gone = own.find((s) => s.errorKind === "model");
+  if (gone) return say("It can't sort what's new", `${inSetup(gone.lastError)}${missing} Your tasks stay as they are, and no other model is used.`, { act: "model", label: "Change the model" });
   if (off.length || bad.length) {
     const l = [...bad, ...off], one = l.length === 1 ? l[0] : null, s = l[0], read = srcs.filter((x) => !l.includes(x) && x.lastOk);
     const head = off.length && !bad.length ? `${upper(names(off))} ${one ? "isn't" : "aren't"} approved` : one ? (s.lastOk ? `${upper(s.title)} couldn't be read since ${since(s.lastOk, now)}` : `${upper(s.title)} couldn't be read yet`) : `${upper(names(l))} couldn't be read`;
