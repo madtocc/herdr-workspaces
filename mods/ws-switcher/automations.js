@@ -125,6 +125,7 @@ import { parseWhen, describe, due, nextAt, shortTime } from "./when.js";
 import { withKnobs, programOf } from "./knobs.js";
 import { accountAgent, accountValue, accountError, throughLauncher, withAccount, preflight, holdAgain, confirmDue } from "./pinfacts.js";
 import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem } from "./check.js";
+import { atShell } from "./handfacts.js";
 import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote, addedByOf, adderStep, withAdderTell, adderNote } from "./runfacts.js";
 import { createdOf } from "./tellfacts.js";
 import {
@@ -740,12 +741,14 @@ export class Runner {
   // A run's agent is working or waiting on you. By terminal and tab: a terminal's
   // address can come back for another one later (after a restart, say); a tab's id can't.
   // Helpers it started that are still alive count as working: an orchestrator waits for them.
+  // A stuck run counts while its agent may still sit at that question, not once its terminal's own shell
+  // is back in front: that agent was quit, or a restart left only its shell, and nothing there will finish.
   busy(r) {
     if (r?.status === "running") return true; // a shell script still running
     if (r?.kind === "shell") return Boolean(r.terminal && !r.closed && this.there(r));
     const ag = r?.terminal ? agents().find((x) => x.address === r.terminal && (!r.tab || x.tab === r.tab)) : null;
     if (ag && this.there(r) && helpersOf(r.terminal, terminals()).length) return true;
-    return Boolean(ag ? ag.status === "working" || ag.status === "blocked" : r?.stuck && this.there(r));
+    return Boolean(ag ? ag.status === "working" || ag.status === "blocked" : r?.stuck && this.there(r) && !atShell(this.ownTerminal(r)));
   }
   // A run's terminal is still there.
   there(r) { return terminals().some((t) => t.address === r.terminal && t.state === "live"); }
