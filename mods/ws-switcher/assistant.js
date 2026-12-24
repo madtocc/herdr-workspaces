@@ -145,7 +145,11 @@ export class Assistant {
 
   // Its first message read again (assistagain.js), with no lock held while it's read.
   again(a, id) { return readFirst(this.files, a, id, () => this.readAgain(a, id)); }
-  readAgain(a, id) { return runAgain((...x) => this.store.exec(...x), this.store.modsRoot(), a, id); }
+  async readAgain(a, id) {
+    const got = await runAgain((...x) => this.store.exec(...x), this.store.modsRoot(), a, id);
+    this.store.runner()?.costs?.reads(a);
+    return got;
+  }
 
   // The person's own words in a reply's box, whatever state the task is in by now.
   async reply(a, ask) {

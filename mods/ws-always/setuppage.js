@@ -17,6 +17,7 @@ import { turnsDraw } from "./alwayslistfacts.js";
 import * as SF from "./setupfacts.js";
 import { assistantDialog } from "./assistsetup.js";
 import { NEEDS_ME, needsMe, needsList } from "./assistneeds.js";
+import { showsCost, costLine, costTable } from "./costpart.js";
 
 const SAVE_AFTER_MS = 800, WAIT_MS = 30e3, LOOK_MS = 5 * 60e3;
 // The lines of the instructions drawn (the conversation's messages: alwayslistfacts.js turnsDraw).
@@ -58,6 +59,8 @@ export class SetupPage {
     this.unsent = new Map(); // what was typed in the message box and not sent, by agent
     this.chatScroll = ScrollHandle.new();
     this.rightScroll = ScrollHandle.new();
+    this.wantsCost = 0;     // when the top line's press asked for the table, until it's in sight
+    this.costAt = null;     // which part of Setup the table is, as it was last drawn
     this.clear();
   }
   clear() {
@@ -220,7 +223,34 @@ export class SetupPage {
       const all = shared(CONNECTORS_ANSWER_KEY) ?? {};
       if (this.looks.ids.every((id) => all[id]) || Date.now() - this.looks.at > LOOK_MS) { this.looked = { ask: this.looks.ask, at: Date.now() }; this.looks = null; cx.notify(); }
     }
+    if (this.wantsCost) this.findCost(cx);
     if (o.agent !== "new" && !this.reading && Date.now() - this.readAt > 1000) this.read(o, cx);
+  }
+  // The top line's press: Setup, at the table. A form that's open in Setup stays.
+  toCost(a, cx) {
+    if (this.view(a) !== "setup") { this.host.show("setup"); this.costAt = null; }
+    this.wantsCost = Date.now();
+    cx.timer.after(60, (cx) => this.findCost(cx));
+    cx.notify();
+  }
+  findCost(cx) {
+    if (!this.wantsCost) return;
+    // Until its setup is read, and By itself above the table with it: what comes later would push the table down again.
+    const ready = this.costAt !== null && (!this.host.isAssistant(this.agent()) || Boolean(this.host.write.file));
+    if (!ready && Date.now() - this.wantsCost < 5000) return;
+    this.wantsCost = 0;
+    if (this.costAt === null) return;
+    // Past it first, and once that's drawn back up to it: its heading stops at the top, not at the foot of the page.
+    const s = this.rightScroll, was = s.offset().y, there = () => s.offset().y !== was || was + s.viewport_size().height >= s.content_size().height - 1;
+    const back = (n) => cx.timer.after(40, (cx) => {
+      if (this.costAt === null) return;
+      if (n && !there()) { back(n - 1); return; }
+      s.scroll_to_item(this.costAt);
+      cx.notify();
+    });
+    s.scroll_to_item(this.costAt + 1);
+    back(10);
+    cx.notify();
   }
   read(o, cx) {
     this.reading = true;
@@ -478,6 +508,7 @@ export class SetupPage {
       .when(lines.length > LINES_SHOWN, (el) => el.child(div().flex_none().text_color(t.muted).child(`${lines.length - LINES_SHOWN} more lines`)));
   }
 
+  // In three parts, so that the page can go to the one in the middle: the table of what it costs (none: one part).
   right(t, a, q, ui) {
     const s = this.setup, d = s.draft, conns = this.conns(a.ws), accounts = shared(CONNECTORS_KEY)?.accounts ?? null, { btn, link } = ui, f = this.host.form;
     const ch = this.waits(a), was = ch ? SF.savedDraft(this.raw) : null, g = green(t);
@@ -518,7 +549,9 @@ export class SetupPage {
     if (!form) out.push(this.adding ? h_flex().id("setup-add-kinds").mt(10).gap(8).flex_wrap().items_center().children([["slack", "Slack"], ["github", "GitHub"], ["googlecalendar", "Google Calendar"], ["gmail", "Gmail"], ["markdown", "Markdown file"], ["custom", "Custom command"], ["build", "Build with an agent"]]
       .map(([k, label]) => btn(`setup-add-${k}`, label, false, (cx) => this.add(a, k, cx))))
       : h_flex().mt(10).child(link("setup-add", "Add something to read", (cx) => { this.adding = true; cx.notify(); })));
-    if (this.host.isAssistant(a)) out.push(...this.host.write.draw(t, a, ui), ...this.host.uses.draw(t, a, ui), ...this.host.spaces.draw(t, a, ui), ...this.host.learned.draw(t, a, ui));
+    if (asst) out.push(...this.host.write.draw(t, a, ui));
+    const above = out.length, table = showsCost(a) ? costTable(t, a, { assistant: asst, room: Math.min(this.rightW(), 728) - 48 }) : [];
+    if (asst) out.push(...this.host.uses.draw(t, a, ui), ...this.host.spaces.draw(t, a, ui), ...this.host.learned.draw(t, a, ui));
     out.push(h_flex().id("setup-details").mt(18).gap(8).items_center().cursor_pointer().on_click((_e, cx) => { this.details = !this.details; cx.notify(); })
       .child(div().w(12).text_size(12).text_color(t.muted).child(this.details ? "▾" : "▸")).child(div().text_size(13).font_medium().child("Details"))
       .when(!this.details, (el) => el.child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child("schedule, model and account, daily limit, notices, exactly what runs, plan usage"))));
@@ -527,7 +560,7 @@ export class SetupPage {
     const mine = this.host.isAssistant(a);
     if (mine || runsChecks(a)) out.push(h_flex().id("setup-assistant").mt(18).gap(10).items_center().flex_wrap().child(link("setup-assistant-go", mine ? "Stop being the assistant…" : "Make it your assistant…", () => openOverlay(assistantDialog(a, mine))))
       .child(div().flex_1().min_w(180).text_size(12).text_color(t.muted).child(mine ? "It goes back to its report." : "It keeps your tasks, and starts one of your agents on one when you press Start.")));
-    return out;
+    return table.length ? [out.slice(0, above), table, out.slice(above)] : [out];
   }
   // Another window saved the same thing first: what's there now, and which one stays.
   conflictPart(t, { btn }) {
@@ -668,17 +701,23 @@ export class SetupPage {
     const state = !a ? null : runs ? (a.paused || watch?.state === "paused" ? "Paused" : watch?.state === "stopped" ? "Stopped" : watch?.state === "expired" ? "Ended" : a.mode === "live" ? "Live" : "Trial")
       : "Not started";
     const noCheck = off ? "It's paused. Resume it first." : watch?.state === "expired" ? "It has ended. Change when it ends in Setup, under Details." : !srcs.some((s) => s.view.approved) ? "Nothing it reads is approved." : null;
-    return h_flex().id("setup-title").h(52).px(20).gap(10).flex_none().items_center().border_b(1).border_color(t.border)
+    // What it costs sits before the buttons. Without the room for that, it has a line of its own: the name comes first.
+    const words = !a ? null : h.isAssistant(a) ? [state === "Live" ? null : state, h.lookedWords(a).split(". ")[0].replace(/\.$/, "")].filter(Boolean).join(" · ") || state : state;
+    const cost = a ? costLine(t, a, (cx) => this.toCost(a, cx)) : null, taken = 110 + (words ?? "").length * 6.4 + (runs ? 185 + (a.mode === "trial" ? 80 : 0) : 0);
+    const beside = Boolean(cost) && (this.width || 1100) - taken - cost.long >= Math.min(200, String(name ?? "").length * 8.5);
+    return v_flex().id("setup-top").flex_none().border_b(1).border_color(t.border).child(h_flex().id("setup-title").h(52).px(20).gap(10).flex_none().items_center()
       .child(h.renameIn ? h_flex().id("always-rename").w(this.narrow() ? 160 : 260).h(30).px(8).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background).child(Input.new(h.renameIn).w_full().text_size(14).text_color(t.foreground))
         : div().id("setup-name").min_w(0).truncate().text_size(15).font_semibold().child(a ? name : "New always-on agent"))
       .when(Boolean(h.renameIn), (el) => el.child(btn("always-rename-save", "Save", false, (cx) => h.rename(a, cx), { off: busy })))
-      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(h.isAssistant(a) ? [state === "Live" ? null : state, h.lookedWords(a).split(". ")[0].replace(/\.$/, "")].filter(Boolean).join(" · ") || state : state)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
+      .when(Boolean(a) && !h.renameIn, (el) => el.child(div().id("setup-state").flex_none().text_size(12).text_color(t.muted).child(words)).child(link("always-rename-open", "Rename", (cx) => h.openRename({ ...a, name }, cx))))
       .child(div().flex_1())
+      .when(beside, (el) => el.child(div().flex_none().child(cost.el)))
       .when(runs, (el) => el.child(btn("always-check-now", "Check now", false, (cx) => send({ action: "check-now" }, cx), { off: busy || Boolean(noCheck), why: noCheck }))
         // Resume starts whichever is held: the agent, or (paused before setup by chat) its watch.
         .child(off ? btn("always-resume", "Resume", false, (cx) => send({ action: "pause", paused: false, watch: watch?.id }, cx), { off: busy })
           : btn("always-pause", "Pause", false, (cx) => send({ action: "pause", paused: true }, cx), { off: busy }))
-        .when(a.mode === "trial", (el2) => el2.child(btn("always-live", "Go live", false, (cx) => send({ action: "mode", mode: "live" }, cx), { off: busy || !srcs.some((s) => s.view.approved), why: "Nothing it reads is approved.", tip: "From then on it alerts you. Its report stays, and nothing in it is sent again." }))));
+        .when(a.mode === "trial", (el2) => el2.child(btn("always-live", "Go live", false, (cx) => send({ action: "mode", mode: "live" }, cx), { off: busy || !srcs.some((s) => s.view.approved), why: "Nothing it reads is approved.", tip: "From then on it alerts you. Its report stays, and nothing in it is sent again." })))))
+      .when(Boolean(cost) && !beside, (el) => el.child(h_flex().id("setup-cost").px(11).pb(8).mt(-6).child(cost.el)));
   }
   // The tabs, with a dot on Setup while a change waits there or something it reads needs a look.
   tabs(t, a) {
@@ -694,14 +733,16 @@ export class SetupPage {
     const first = !this.setup || (!runs && this.setup.rev === 0 && !this.setup.reads.length && !this.setup.draft.instruction && !this.turns().some((m) => m.role === "agent"));
     const q = this.question(o.ws), view = a ? this.view(a) : narrow ? "chat" : "setup", tabs = Boolean(a) && this.tabsOf(a).length > 1;
     ui = { ...ui, main: btn, btn: (id, label, _main, go, o) => btn(id, label, false, go, o) }; // one filled button on the page: the setup's press
-    const scroll = (id, handle, kids) => v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(handle).child(v_flex().w_full().max_w(728).px(24).pt(18).pb(24).children(kids));
+    const scroll = (id, handle, parts) => v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(handle).children(parts.map((kids, i) => v_flex().flex_none().w_full().max_w(728).px(24).pt(i ? 0 : 18).pb(i === parts.length - 1 ? 24 : 0).children(kids)));
     // Nothing set up yet: an agent can be removed from here all the same.
     const empty = first || !a || !Object.keys(this.boxes).length, removing = Boolean(a) && h.form?.kind === "remove";
     const nothing = v_flex().id("setup-empty").flex_1().items_center().justify_center().px(40).child(v_flex().max_w(300).gap(12).child(div().text_size(12.5).text_color(t.muted).child(runs ? "Reading its setup…" : EMPTY))
       .when(Boolean(a && this.setup) && !removing, (el) => el.child(h.removeLink(a, ui))));
+    const right = view === "setup" && !empty ? this.right(t, a, q, ui) : [];
+    this.costAt = right.length > 1 ? 1 : null;
     const side = view === "chat" ? [this.chat(t, o, a, this.chatW(), q, ui)]
-      : view === "report" ? [scroll("always-scroll", h.scroll, h.reportSide(t, a, ui))]
-        : [empty ? nothing : scroll("setup-scroll", this.rightScroll, this.right(t, a, q, ui)),
+      : view === "report" ? [scroll("always-scroll", h.scroll, [h.reportSide(t, a, ui)])]
+        : [empty ? nothing : scroll("setup-scroll", this.rightScroll, right),
           ...(removing ? [h.removeFoot(t, a, { btn, busy: Boolean(h.pending) })] : empty ? [] : [runs ? this.saveFoot(t, a, { btn, link: ui.link }) : this.foot(t, a, { btn })])];
     return shell.child(this.title(t, def, a, ui)).when(Boolean(ui.noteEl), (el) => el.child(ui.noteEl)).child(h_flex().id("setup-body").flex_1().min_h(0).items_stretch()
       .on_size_change((size, cx) => { const z = Number(settings()?.zoom) || 1, w = Math.round(size.width / z), h = Math.round(size.height / z); if (w !== this.width || h !== this.height) { this.width = w; this.height = h; cx.notify(); } })

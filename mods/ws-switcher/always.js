@@ -13,7 +13,8 @@
 //                          projection only (Herdr keeps shared keys in shared.json): no source text, cursor or seen list
 // Writes take the workspace's lock (alwaysfacts LOCK_SH, a folder only one process can make), so the switcher in
 // another window and the background runner never interleave a read and a write.
-//                          and, while there's an assistant, assistant: assistfacts projection (its tasks by title only)
+//                          and, while there's an assistant, assistant: assistfacts projection (its tasks by title only).
+//                          Each agent's cost: costfacts costView, today's and this month's sums and what each kind of work runs on
 //   workspaces.always.ask  [{ id, at, action, ws, agent?, … }]:
 //     create { ws, name, preset?, provider?, model?, effort?, account?, instruction, until?, hours?, cadence?, dueWithin?,
 //              dailyTurns?, project?, summaries? }   a new agent, in setup
@@ -67,6 +68,8 @@ import { isAssistant, projection, taskItems, rowsOf, connsPath } from "./assistf
 import { parseConns } from "./usesfacts.js";
 import { AssistFiles } from "./assistfiles.js";
 import { Assistant, ASSISTANT_ASKS } from "./assistant.js";
+import { WORKS, costsPath, parseCosts, costView, unsavedOf } from "./costfacts.js";
+import { engineOf } from "./alwaysrun.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -130,6 +133,7 @@ export class AlwaysStore {
     this.busy = false;
     this.dirty = true;
     this.data = { at: 0, ws: {} };
+    this.costs = new Map(); // costs.json's path -> { text, got }: read again only when it changed
   }
   root() { return `${this.home()}/${ROOT}`; }
   async read(path) { try { return await this.readTextFile(path); } catch { return null; } }
@@ -167,6 +171,7 @@ export class AlwaysStore {
         const mine = isAssistant(who, a) ? (await this.files.tasks(a)).file : null;
         const tasks = mine ? { items: taskItems(a, mine), count: a.mode === "live" && !mine.corrupt ? rowsOf(mine).needs.count : 0 } : null;
         const p = projectAgent(a, { live: live == null ? null : parseState(live) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup, tasks });
+        p.cost = await this.costOf(a, live, now);
         agents.push(p);
         if (mine) assistant = projection(who, mine, { conns: parseConns(await this.read(connsPath(this.home(), a))).rev, name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id), live: a.mode === "live" });
         this.chatSoon(a);
@@ -181,6 +186,16 @@ export class AlwaysStore {
     this.setShared(STORE_KEY, this.data);
   }
 
+  // What it costs, for its page: made again with every look, so a new day and a new month show without a run.
+  async costOf(a, live, now) {
+    const path = costsPath(this.home(), a), run = this.runner(), engine = (w) => run?.engine?.(a, w) ?? engineOf(a, [], w);
+    let text = null, bad = false;
+    try { text = await this.readTextFile(path); } catch { bad = true; }
+    if (this.costs.get(path)?.text !== text || bad) this.costs.set(path, { text, got: bad ? { corrupt: "not text" } : parseCosts(text) });
+    // What this window couldn't save is said from here when the state couldn't be written either.
+    const st = live == null ? null : parseState(live), told = st && !st.corrupt && belongsTo(a, st) ? unsavedOf(st) : null;
+    return costView(this.costs.get(path).got, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, engine(w)])) });
+  }
   // A source's pin (alwaysfacts pinSource): its program's path and its scripts' contents, or why it can't be pinned.
   scriptHash(src) { return pinSource(this.exec, src); }
   agentDir(a) { return `${this.root()}/${a.ws}/${a.id}`; }

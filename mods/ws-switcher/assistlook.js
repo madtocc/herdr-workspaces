@@ -13,7 +13,6 @@ import { LEASE_MS, REPLY_KEEP, MESSAGE_MAX, QUESTION_LEN, refKey, putRow, change
 import { OwnWork, PAUSE, TRIES, without, liveRuns, count } from "./assistown.js";
 
 const RUN_MS = LEASE_MS - 20e3; // look.mjs ends by itself at 4 minutes
-const MODEL = "sonnet";         // when the assistant itself doesn't run on Claude, or names no model
 // look.mjs's reasons: those from before anything was sent, and those after which a second try would only do the same.
 const UNSENT = ["request", "missing", "old", "norepo", "nocommit", "empty", "big", "partial", "git"], ONCE = [...UNSENT, "given", "stray"];
 
@@ -42,7 +41,9 @@ export class LookWork extends OwnWork {
     if (lookReady(row)) {
       const b = await this.bookRun(a, row.id);
       if (!b.lease) return Boolean(b.file);
-      done = await this.finish(a, b, await this.run(a, b).catch((e) => ({ ok: false, why: "failed", error: String(e?.message ?? e) })));
+      const got = await this.run(a, b).catch((e) => ({ ok: false, why: "failed", error: String(e?.message ?? e) }));
+      this.spent(a, got);
+      done = await this.finish(a, b, got);
     } else {
       if (!(await this.whole(a, row))) return true;
       const b = await this.bookQuestion(a, row.id);
@@ -99,7 +100,7 @@ export class LookWork extends OwnWork {
     const row = (await this.files.tasks(a)).file.tasks[booked.id] ?? booked, body = await this.bodyOf(a, row), messages = this.talk(row, body);
     if (!messages.length) return { ok: false, error: "Herdr doesn't have the message any more" };
     const projects = await this.projects(row), names = Object.keys(projects).slice(0, 40);
-    const r = await this.work.always().model(a, lookPrompt({ title: row.title, ask: body.ask, messages, projects: names, now: this.work.clock() }), { kind: "review", schema: lookSchema(names), file: `.look-${row.id}.txt`, what: "question" });
+    const r = await this.work.always().model(a, lookPrompt({ title: row.title, ask: body.ask, messages, projects: names, now: this.work.clock() }), { work: "sorting", kind: "review", schema: lookSchema(names), file: `.look-${row.id}.txt`, what: "question" });
     if (!r.ok) return r;
     const p = parseEngineOutput(r.provider, r.stdout, r.last), q = p.ok ? readQuestion(p.review, names) : null;
     if (!p.ok && blockerOf(`${p.error} ${r.stderr ?? ""}`)) return { ok: false, kind: "access", error: "Its account needs a sign-in: sign in to it, then try again" };
@@ -161,9 +162,9 @@ export class LookWork extends OwnWork {
     try { return JSON.parse(String(r.stdout ?? "").trim().split("\n").pop()); } catch { return null; }
   }
   async run(a, { lease, q, folder }) {
-    const { account } = await this.work.ownAccount(a), e = this.work.always().engine(a), path = this.askPath(a, lease.task, lease.at);
+    const { account } = await this.work.ownAccount(a), e = this.work.always().engine(a, "research"), path = this.askPath(a, lease.task, lease.at);
     if (!account) return { ok: false, why: "signed-out", unsent: true };
-    const ask = { ...(q.needs === "web" ? webAsk(q.question) : { kind: "files", question: q.question, project: folder }), model: e.provider === "claude" && e.model ? e.model : MODEL, account };
+    const ask = { ...(q.needs === "web" ? webAsk(q.question) : { kind: "files", question: q.question, project: folder }), model: e.model, account };
     try {
       await this.files.writeTextFile(path, JSON.stringify(ask), null);
       await this.work.exec("chmod", ["600", path]).catch(() => {});
@@ -172,6 +173,12 @@ export class LookWork extends OwnWork {
       await this.end(a, lease.task, lease.at).catch(() => {});
       throw e2;
     } finally { await this.work.exec("rm", ["-f", path]).catch(() => {}); }
+  }
+  // What it cost, whatever becomes of its answer (costs.js). A run that nothing was sent for is none, and neither is one that its
+  // account refused before it cost anything.
+  spent(a, got) {
+    const why = got.ok ? null : got.why, usd = got.usage?.costUSD ?? null;
+    if (!got.unsent && !UNSENT.includes(why) && (usd > 0 || !["signed-out", "plan"].includes(why))) this.work.always().costs?.add(a, { work: "research", model: got.usage?.model ?? this.work.always().engine(a, "research").model, usd });
   }
   // A run ended, wherever it was started: its Claude too, also when look.mjs itself is gone. One that has just begun may not have
   // its folder yet: without its file it doesn't go on, and it's looked for again.

@@ -288,7 +288,7 @@ export async function answerChat(run, a, req, { st, file }, now) {
       seen = tasksForChat(file, bodies, (id) => spaces.find((s) => s.id === id)?.name ?? null);
       const prompt = chatPromptFor({ agent: a, watch: (a.watches ?? [])[0] ?? null, tasks: seen, spaces, turns: chat.turns, request: req, day: dayEvidence(a, st, dayKey(now)), now });
       const schema = chatSchema(seen.map((t) => t.n), spaces.map((s) => s.id), [...new Set(spaces.flatMap((s) => s.projects))].slice(0, 200));
-      const r = await Promise.race([run.model(a, prompt, { kind: "chat", schema, file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" }), off]);
+      const r = await Promise.race([run.model(a, prompt, { work: "writing", kind: "chat", schema, file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" }), off]);
       if (!r) return; // cancelled: what comes later is dropped
       const p = r.ok ? parseEngineOutput(r.provider, r.stdout, r.last) : null, got = p?.ok ? readChat(p.review) : null;
       if (got?.ok) ans = got;

@@ -348,7 +348,7 @@ export class AlwaysSetup {
       const running = runsChecks(a), pins = new Map();
       for (const x of running ? a.sources ?? [] : []) pins.set(x.id, isApproved(x, await this.store.scriptHash(x)));
       const asked = run.model(running ? a : { ...a, ...s.draft.engine }, SF.setupPrompt({ setup: s, conns, turns, request: req, ask, now: this.now(), running, report, alone: req.alone === true }),
-        { kind: "setup", schema: SF.SETUP_SCHEMA, file: `.setup-${SF.hashOf(req.id)}.txt`, what: "reply" }).catch(() => ({ ok: false, error: "", kind: "failed" }));
+        { work: "writing", kind: "setup", schema: SF.SETUP_SCHEMA, file: `.setup-${SF.hashOf(req.id)}.txt`, what: "reply" }).catch(() => ({ ok: false, error: "", kind: "failed" }));
       const r = await Promise.race([asked, off]);
       if (!r) return; // cancelled: whatever comes later changes nothing
       const got = this.readAnswer(r);

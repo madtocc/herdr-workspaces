@@ -110,7 +110,7 @@ export class ReplyWork extends OwnWork {
     const how = await readHow({ exec: (...x) => this.work.exec(...x), readTextFile: this.files.readTextFile }, (await this.files.assistant()).file.how, this.files.home());
     const found = (Array.isArray(body.look?.claims) ? body.look.claims : []).map((c) => long(c?.text, 1000)).filter(Boolean);
     const prompt = replyPrompt({ messages, where: to.where, how: { text: how.text, files: how.files.filter((f) => !f.wrong) }, found, now: this.work.clock() });
-    const r = await always.model(a, prompt, { kind: "review", schema: replySchema(), file: `.reply-${row.id}.txt`, what: "reply" });
+    const r = await always.model(a, prompt, { work: "writing", kind: "review", schema: replySchema(), file: `.reply-${row.id}.txt`, what: "reply" });
     if (!r.ok) return r;
     const p = parseEngineOutput(r.provider, r.stdout, r.last), text = p.ok ? plainReply(p.review.reply) : "";
     if (!p.ok && blockerOf(`${p.error} ${r.stderr ?? ""}`)) return { ok: false, kind: "access", error: "The reply's account needs a sign-in: sign in to it, then try again" };

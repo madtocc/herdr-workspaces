@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { claudeBin, envFor } from "../connectors/claude.js";
 import { saysSignedOut, planLimit, resetOf } from "../accounts/facts.js";
 import { ISOLATED_SETTINGS } from "../alwaysfacts.js";
+import { topModel } from "../costfacts.js";
 import { plainUrl } from "./pages.mjs";
 import { snap, SnapError } from "./snap.mjs";
 
@@ -219,7 +220,7 @@ function run({ bin, args, env, cwd, dir, kind, question, limits, signal, note })
 function usageOf(r, ms) {
   if (!r) return null;
   const n = (x) => (typeof x === "number" ? x : null), u = r.usage ?? {};
-  return { model: Object.keys(r.modelUsage ?? {})[0] ?? null, inputTokens: n(u.input_tokens), outputTokens: n(u.output_tokens), cacheReadTokens: n(u.cache_read_input_tokens),
+  return { model: topModel(r.modelUsage), inputTokens: n(u.input_tokens), outputTokens: n(u.output_tokens), cacheReadTokens: n(u.cache_read_input_tokens),
     cacheCreationTokens: n(u.cache_creation_input_tokens), costUSD: n(r.total_cost_usd), turns: n(r.num_turns), ms };
 }
 

@@ -207,5 +207,8 @@ connfacts.js ws-switcher ws-spaces ws-always
 # What the assistant's agents can use: the switcher starts them by it, Setup and the Start card show it.
 usesfacts.js ws-switcher ws-always
 
+# What an always-on agent costs: the switcher counts it, the agent's page says it.
+costfacts.js ws-switcher ws-always
+
 # How the person writes, for their assistant's replies: read before each one, and Setup says what's wrong with a file the same way.
 assisthow.js ws-switcher ws-always

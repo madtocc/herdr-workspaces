@@ -62,7 +62,7 @@ export class OwnWork {
     const first = row.refs[0], to = replyTo(row), body = (await this.files.bodies(a, [row]))[row.id], src = (a.sources ?? []).find((s) => s.id === first?.source);
     if (!to || !body || !talkOf(row, to).includes(first) || !isCut(body.texts[refKey(first)]) || !canReadAgain(src)) return true;
     const now = Date.now();
-    if (wantsAgain(row, body, src, now)) { await readFirst(this.files, a, row.id, () => runAgain((...x) => this.work.exec(...x), this.mods(), a, row.id)); return true; }
+    if (wantsAgain(row, body, src, now)) { await readFirst(this.files, a, row.id, () => runAgain((...x) => this.work.exec(...x), this.mods(), a, row.id)); this.work.always().costs?.reads(a); return true; }
     return !(body.again?.key === refKey(first) && now - (body.again.reading ?? 0) < AGAIN_RUN_MS);
   }
   mods() { return this.work.always().readers().replace(/\/ws-switcher\/always\/$/, ""); }

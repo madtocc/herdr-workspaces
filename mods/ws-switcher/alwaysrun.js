@@ -33,6 +33,8 @@ import {
 import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage,
   toFindings, placesFor, folderOf, offSpaces, leaveSpaces, taskEvents } from "./assistfacts.js";
 import { AssistFiles } from "./assistfiles.js";
+import { Costs } from "./costs.js";
+import { spentOf, readsWithModel } from "./costfacts.js";
 import { takes, answerChat, readInbox, withInbox } from "./assistchat.js";
 import { dayDue, withMorning, morningMessage, eveningMessage } from "./assistday.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
@@ -89,7 +91,14 @@ export function presetProgram(preset) {
 // What an agent's reviews and answers run on: its own provider, model, effort and account over its preset's. A
 // provider of its own that isn't the preset's program takes nothing from the preset (its model or effort is
 // another program's). { provider, model, effort, account, preset } (preset: the preset found, or null).
-export function engineOf(a, presets = []) {
+// work: the kind of work it's for (costfacts WORKS). Research is Claude's whatever the agent runs on, on its model when that's
+// Claude's too.
+export function engineOf(a, presets = [], work = null) {
+  const own = ownEngine(a, presets);
+  return work !== "research" ? own : { ...own, provider: "claude", model: (own.provider === "claude" ? own.model : null) ?? RESEARCH_MODEL, effort: null };
+}
+const RESEARCH_MODEL = "sonnet";
+function ownEngine(a, presets) {
   const p = a?.preset ? (presets.find((x) => x?.name === a.preset) ?? { name: a.preset, command: a.preset }) : null;
   const pe = p ? presetEngine(p) : null;
   const provider = a?.provider || pe?.program || "claude";
@@ -142,6 +151,7 @@ export class AlwaysRunner {
     this.onCancel = null; // (agent, message id): a message cancelled while it may be being answered
     this.offs = new Map(); // answer turns under way: how a Cancel lets go of one
     this.files = new AssistFiles({ home, exec, readTextFile, writeTextFile });
+    this.costs = new Costs({ home, exec, readTextFile, writeTextFile, clock: () => this.clock(), note: (a, fn) => this.editState(a, fn), log });
     this.queues = {};  // per agent: { running, pending: [{ sid, now }] }
     this.clock = clock;
     this.busy = false;
@@ -184,7 +194,7 @@ export class AlwaysRunner {
     return v;
   }
   // The agent's engine as it runs now (engineOf over the workspace's presets).
-  engine(a) { return engineOf(a, this.presetsFor(a.ws) ?? []); }
+  engine(a, work = null) { return engineOf(a, this.presetsFor(a.ws) ?? [], work); }
   async read(p) { try { return await this.readTextFile(p); } catch { return null; } }
 
   async locked(ws, fn) {
@@ -227,6 +237,7 @@ export class AlwaysRunner {
           if (!d || d.error || !plainId(d.id)) continue;
           for (const a of await this.agents(d.id)) {
             const asked = `${this.root()}/${a.ws}/${a.id}/.check-now`;
+            if (runsChecks(a)) await this.costs.begin(a);
             if (a.paused || !runsChecks(a)) {
               // setup: nothing is checked before Start trial. Paused: a Check now left from before is dropped, so
               // resuming doesn't start one out of hours.
@@ -371,7 +382,8 @@ export class AlwaysRunner {
         const cursor = st0.cursors?.[sid] ?? null;
         const own = (await this.files.is(cur.a)) ? (await this.files.tasks(cur.a)).file : null;
         if (own?.corrupt) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: `Its tasks file is damaged (${own.corrupt}): nothing was read`, kind: "failed", now })); return { ok: false, error: "damaged" }; }
-        const got = await this.fetchPage(cur.a, cur.src, cursor, now, shorts > 0);
+        const began = this.clock(), got = await this.fetchPage(cur.a, cur.src, cursor, now, shorts > 0);
+        if (readsWithModel(cur.src)) this.costs.reads(cur.a, got.stopped ? { source: sid, from: began } : null);
         if (got.short) { behind = true; if (++shorts < SHORTS_MAX) continue; break; }
         if (!got.ok) { await this.editState(cur.a, (st) => recordFailure(st, sid, { error: got.error, kind: got.kind ?? "failed", now })); return { ok: false, error: got.error }; }
         const page = got.page;
@@ -489,7 +501,7 @@ export class AlwaysRunner {
       let r;
       const limit = src.meta?.connection ? CONNECTOR_TIMEOUT_MS : SOURCE_TIMEOUT_MS + (src.secretEnv?.length ? 5000 : 0);
       try { r = await this.exec(argv[0], argv.slice(1), { cwd: src.folder, timeout: limit }); }
-      catch (e) { return { ok: false, error: /took longer|timed? ?out/i.test(String(e?.message ?? e)) ? `The check took over ${limit > SOURCE_TIMEOUT_MS + 5000 ? `${Math.round(limit / 60e3)} minutes` : "a minute"} and was stopped` : "The check couldn't start", kind: "timeout" }; }
+      catch (e) { const stopped = /took longer|timed? ?out/i.test(String(e?.message ?? e)); return { ok: false, stopped, error: stopped ? `The check took over ${limit > SOURCE_TIMEOUT_MS + 5000 ? `${Math.round(limit / 60e3)} minutes` : "a minute"} and was stopped` : "The check couldn't start", kind: "timeout" }; }
       // Never what it printed on stderr: only its exit, and herdr-ws-secret's refusal by its kind, in fixed words.
       const refusal = r.code === 125 ? /^herdr-ws-secret: (not_found|expired|refused|denied|broker_down|failed): /m.exec(String(r.stderr ?? ""))?.[1] : null;
       if (refusal) return { ok: false, error: SECRET_WORDS[refusal] ?? SECRET_WORDS.failed, kind: "access" };
@@ -519,7 +531,7 @@ export class AlwaysRunner {
 
   // One review turn (reviewPrompt, REVIEW_SCHEMA). { ok, review } or { ok: false, error, kind, used? }.
   async review(a, watch, obs, findings, now) {
-    const r = await this.model(a, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), { kind: "review", file: ".review-prompt.txt", what: "review" });
+    const r = await this.model(a, reviewPrompt({ agent: a, watch, observations: obs, findings, now }), { work: "sorting", kind: "review", file: ".review-prompt.txt", what: "review" });
     return this.reviewed(r);
   }
   reviewed(r) {
@@ -535,7 +547,7 @@ export class AlwaysRunner {
     const rows = openForCheck(file), spaces = placesFor(this.defs(), (await this.files.assistant()).file.spaces);
     const given = { observations: numbered(obs), open: askedOf(rows, await this.files.bodies(a, rows)), spaces };
     const schema = taskSchema(given.observations.map((o) => o.n), given.open.map((t) => t.n), spaces.map((x) => x.id), [...new Set(spaces.flatMap((x) => x.projects))]);
-    const r = await this.model(a, taskPrompt({ agent: a, watch, ...given, now }), { kind: "review", schema, file: ".review-prompt.txt", what: "review" });
+    const r = await this.model(a, taskPrompt({ agent: a, watch, ...given, now }), { work: "sorting", kind: "review", schema, file: ".review-prompt.txt", what: "review" });
     const out = this.reviewed(r);
     return out.ok ? { ...out, given } : out;
   }
@@ -570,8 +582,15 @@ export class AlwaysRunner {
   // was sent }.
   // schema: the answer's shape when it isn't the kind's own. kind of a failure: "access" (sign in), "plan" (with until, when
   // it says), "timeout", "review".
-  async model(a, prompt, { kind = "review", schema = engineSchema(kind), file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
-    const eng = this.engine(a);
+  // work: "sorting" | "writing", the kind of work it's counted as (costs.js), also when it failed, was refused or was cancelled.
+  async model(a, prompt, opts) {
+    const { spent = null, ...r } = await this.turn(a, prompt, opts);
+    if (spent) this.costs.add(a, { work: opts.work, ...spent });
+    return r;
+  }
+  // The turn itself, with what it cost beside its answer (spent, costfacts spentOf).
+  async turn(a, prompt, { work, kind = "review", schema = engineSchema(kind), file, what = "review", timeout = REVIEW_TIMEOUT_MS }) {
+    const eng = this.engine(a, work);
     const provider = eng.provider;
     const runs = eng.preset && !a.provider ? `${a.preset} runs ${provider}` : `${PROVIDER_NAMES[provider] ?? provider} isn't one`;
     if (!SUPPORTED_PROVIDERS.includes(provider)) return { ok: false, used: false, error: `${runs}: the ${what} needs Claude, Codex or Pi, which run isolated and without tools`, kind: "review" };
@@ -603,15 +622,16 @@ export class AlwaysRunner {
         const r = await this.exec("sh", ["-c", 'f=$1; shift; exec "$@" <"$f"', "sh", path, ...acct, ...argv], { cwd: provider === "codex" ? emptyDir : dir, timeout });
         // A nonzero exit is never an answer, whatever it printed: only its sign-in trouble is told apart.
         const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`, own = ownSaid(r), failed = r.code !== 0 || /"is_error":\s*true/.test(r.stdout ?? "");
+        const spent = spentOf({ provider, asked: eng.model, r, kind: !failed ? null : planLimit(own) ? "plan" : blockerOf(own) ? "access" : null });
         if (failed && planLimit(own)) {
           const until = resetOf(own, this.clock());
-          return { ok: false, error: `The ${what}'s account reached its plan's usage limit${until ? `, until ${localIso(until).slice(0, 16).replace("T", " ")}` : ""}`, kind: "plan", until };
+          return { ok: false, spent, error: `The ${what}'s account reached its plan's usage limit${until ? `, until ${localIso(until).slice(0, 16).replace("T", " ")}` : ""}`, kind: "plan", until };
         }
-        if (r.code !== 0) return { ok: false, error: blockerOf(said) ? `The ${what}'s account needs a sign-in: sign in to it, then try again` : `The ${what} ended with exit ${r.code}: nothing was taken from it`, kind: blockerOf(said) ? "access" : "review" };
+        if (r.code !== 0) return { ok: false, spent, error: blockerOf(said) ? `The ${what}'s account needs a sign-in: sign in to it, then try again` : `The ${what} ended with exit ${r.code}: nothing was taken from it`, kind: blockerOf(said) ? "access" : "review" };
         const last = provider === "codex" ? await this.read(outFile) : null;
-        return { ok: true, stdout: r.stdout, stderr: r.stderr, last, provider };
+        return { ok: true, spent, stdout: r.stdout, stderr: r.stderr, last, provider };
       } catch (e) {
-        return { ok: false, error: /took longer/i.test(String(e?.message ?? e)) ? `The ${what} took over ${Math.round(timeout / 60e3)} minutes and was stopped (a sign-in or a permission may be waiting)` : `The ${what} couldn't start`, kind: "timeout" };
+        return { ok: false, spent: spentOf({ provider, asked: eng.model, error: String(e?.message ?? e) }), error: /took longer/i.test(String(e?.message ?? e)) ? `The ${what} took over ${Math.round(timeout / 60e3)} minutes and was stopped (a sign-in or a permission may be waiting)` : `The ${what} couldn't start`, kind: "timeout" };
       }
     } finally {
       await this.exec("rm", ["-rf", path, schemaFile, outFile, emptyDir, codexHome]).catch(() => {});
@@ -687,7 +707,7 @@ export class AlwaysRunner {
     let let_go;
     const off = new Promise((res) => { let_go = () => res(null); });
     this.offs.set(key, let_go);
-    const asked = this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { kind: "chat", file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" });
+    const asked = this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { work: "writing", kind: "chat", file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" });
     const r = await Promise.race([asked, off]).finally(() => { if (this.offs.get(key) === let_go) this.offs.delete(key); });
     if (!r) return req.id;
     let answer;
