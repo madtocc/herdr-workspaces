@@ -102,6 +102,29 @@ export function engineFields({ preset = null, provider = null, model = null, eff
   if (ac && !ACCOUNT_ID.test(ac)) throw new Error("An account is its id from Settings > Accounts (main, 2, …)");
   return { preset: p, provider: pv, model: m, effort: e, account: ac };
 }
+// The kinds of work whose model and effort can be picked apart from the agent's own (the fourth, reading, is part of what's
+// approved for each source).
+export const PICKED_WORKS = ["sorting", "writing", "research"];
+const PLAIN_MODEL = /^[A-Za-z0-9]/;
+// What was picked for a kind of work: { model, effort }, or null. Only while the agent runs that work on the program it was
+// picked for: another one's models have other names.
+export function pickOf(a, work, provider) {
+  const p = PICKED_WORKS.includes(work) ? obj(obj(a?.work)?.[work]) : null;
+  if (!p || p.provider !== provider) return null;
+  const model = MODEL_WORD.test(p.model ?? "") && PLAIN_MODEL.test(p.model) ? p.model : null, effort = EFFORT_WORD.test(p.effort ?? "") ? p.effort : null;
+  return model || effort ? { model, effort } : null;
+}
+// An agent with a kind of work's model and effort picked, checked; neither takes the pick away. Nothing that was approved, and
+// nothing in its setup, moves with it. provider: the program that work runs on.
+export function withPick(a, work, { provider, model = null, effort = null }, { levels = null } = {}) {
+  if (!PICKED_WORKS.includes(work)) throw new Error("Not a kind of work with a model of its own");
+  for (const x of [model, effort]) if (x !== null && typeof x !== "string") throw new Error("A model and an effort are one word each");
+  const e = engineFields({ provider, model, effort }, { levels });
+  if (e.model && !PLAIN_MODEL.test(e.model)) throw new Error("a model is one word, such as sonnet or gpt-5.1");
+  const { [work]: _, ...others } = obj(a.work) ?? {}, { work: _w, ...rest } = a;
+  const all = e.model || e.effort ? { ...others, [work]: { provider: e.provider, model: e.model, effort: e.effort } } : others;
+  return Object.keys(all).length ? { ...rest, work: all } : rest;
+}
 // An agent with new engine fields, checked: the rest of it as it was.
 export function withEngine(a, fields, opts = {}) {
   return { ...a, ...engineFields(fields, opts) };
@@ -1218,6 +1241,13 @@ export function recordSkipped(st, source, skipped, now) {
   const c = st.checks?.[source] ?? {}, l = arr(skipped).map((x) => ({ from: Date.parse(x.from), to: Date.parse(x.to), refs: arr(x.refs).map(str), at: now }));
   return !l.length ? st : { ...st, checks: { ...st.checks, [source]: { ...c, skipped: [...arr(c.skipped), ...l].slice(-40) } } };
 }
+// Its sorting has another model now: what failed on the last one is due again, and isn't a warning any more.
+export function retrySorting(st) {
+  const l = Object.entries(st.checks ?? {}).filter(([, c]) => c?.errorKind === "model");
+  if (!l.length) return st;
+  const again = ({ lastError: _e, errorKind: _k, errorAt: _a, firstErrorAt: _f, errorOwn: _o, errorUntil: _u, lastAttempt: _l, ...c }) => ({ ...c, failures: 0 });
+  return { ...st, checks: { ...st.checks, ...Object.fromEntries(l.map(([id, c]) => [id, again(c)])) } };
+}
 // A good check: progress and the result together; its warning (if any) cleared.
 export function recordOk(st, source, now) {
   const c = { ...(st.checks?.[source] ?? {}), lastAttempt: now, lastOk: now, failures: 0 };
@@ -1603,23 +1633,35 @@ const skippedOf = (s, c, now, all = false) => arr(c?.skipped).flatMap((x) => {
 });
 const isBehind = (c) => c?.waiting === CATCHING_UP && !c.lastError;
 const sentence = (t) => { const x = String(t ?? "").trim(); return !x || /[.!?…]$/.test(x) ? x : `${x}.`; };
+// The failing sources that can't be read, and apart from them those that read fine while what's new can't be sorted, because the
+// model for that isn't there. That's one thing wrong with the agent, however many it reads: { ids, c, since }, c being the check
+// that failed first, or null.
+const CANT_SORT = "It can't sort what's new";
+function failingBy(a, st, now) {
+  const all = failingSources(a, st, now), model = (s) => st.checks[s.id].errorKind === "model", from = (s) => Number(st.checks[s.id].firstErrorAt ?? st.checks[s.id].errorAt) || 0;
+  const l = all.filter(model).sort((x, y) => from(x) - from(y));
+  return { unread: all.filter((s) => !model(s)), unsorted: l.length ? { ids: l.map((s) => s.id), c: st.checks[l[0].id], since: from(l[0]) } : null };
+}
 // A failing source's Needs you item: one per failure episode, its last good time and what to do.
 export function gapItems(a, st, now = Date.now()) {
   if (!belongsTo(a, st) || a.mode !== "live") return [];
-  return failingSources(a, st, now).map((s) => {
+  const { unread, unsorted } = failingBy(a, st, now), item = (id, source, title, c, next) => ({ key: `${KEY_PREFIX}${a.ws}/${a.id}/gap-${id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: null, source,
+    title, reason: `${sentence(c.lastError)}${c.lastOk ? ` Last good check ${localIso(c.lastOk).slice(11, 16)}.` : " Never read yet."}`, next, at: c.firstErrorAt ?? c.errorAt, text: `${a.name} — ${title}` });
+  return [...(unsorted ? [item("model", unsorted.ids[0], CANT_SORT, unsorted.c, "Change its model in Setup")] : []), ...unread.map((s) => {
     const c = st.checks[s.id];
-    return { key: `${KEY_PREFIX}${a.ws}/${a.id}/gap-${s.id}`, kind: "always-on", ws: a.ws, agent: a.id, gen: a.gen, agentName: a.name, findingId: null, source: s.id,
-      title: `${s.title} can't be read`, reason: `${sentence(c.lastError)}${c.lastOk ? ` Last good check ${localIso(c.lastOk).slice(11, 16)}.` : " Never read yet."}`,
-      next: c.errorKind === "access" ? "Restore its access, then Check now" : "Check now, or look at what it runs", at: c.firstErrorAt ?? c.errorAt, text: `${a.name} — ${s.title} can't be read` };
-  });
+    return item(s.id, s.id, `${s.title} can't be read`, c, c.errorKind === "access" ? "Restore its access, then Check now" : "Check now, or look at what it runs");
+  })];
 }
-// What's waiting to be noticed for a live agent now: [{ key, kind: "finding" | "gap", id, title }].
+// What's waiting to be noticed for a live agent now: [{ key, kind: "finding" | "gap", id, title }]. A gap
+// that's the agent's own (it can't sort) has the sources it holds back as ids.
 export function pendingEvents(a, st, now = Date.now()) {
   if (!belongsTo(a, st) || a.mode !== "live" || a.paused) return [];
   const done = obj(st.delivered) ?? {};
   const out = [];
   for (const f of Object.values(st.findings ?? {})) if (isActive(f, { now, agent: a }) && !f.trial && !done[eventKey(f)]) out.push({ key: eventKey(f), kind: "finding", id: f.id, title: f.title });
-  for (const s of failingSources(a, st, now)) { const c = st.checks[s.id]; if (!done[gapKey(s.id, c)]) out.push({ key: gapKey(s.id, c), kind: "gap", id: s.id, title: `${s.title} can't be read` }); }
+  const { unread, unsorted } = failingBy(a, st, now), key = unsorted && gapKey("model", { firstErrorAt: unsorted.since });
+  if (unsorted && !done[key]) out.push({ key, kind: "gap", id: unsorted.ids[0], ids: unsorted.ids, title: CANT_SORT });
+  for (const s of unread) { const c = st.checks[s.id]; if (!done[gapKey(s.id, c)]) out.push({ key: gapKey(s.id, c), kind: "gap", id: s.id, title: `${s.title} can't be read` }); }
   return out;
 }
 export function markDelivered(st, keys, now = Date.now()) {
@@ -1631,9 +1673,10 @@ export function markDelivered(st, keys, now = Date.now()) {
 // One notice for an agent's events (and a summary due with them). The desktop sees no message text unless the person
 // turned previews on: only the agent's name and how many things.
 export function noticeOf(a, events, { preview = false, summary = null } = {}) {
-  const items = arr(events).filter((e) => e.kind === "finding"), gaps = arr(events).filter((e) => e.kind === "gap");
+  const items = arr(events).filter((e) => e.kind === "finding"), gaps = arr(events).filter((e) => e.kind === "gap" && !e.ids), own = arr(events).find((e) => e.kind === "gap" && e.ids);
   const parts = [];
   if (items.length) parts.push(preview ? items.map((e) => e.title).join(" · ") : `${items.length} ${items.length === 1 ? "thing needs" : "things need"} you`);
+  if (own) parts.push(own.title);
   if (gaps.length) parts.push(preview ? gaps.map((e) => e.title).join(" · ") : `${gaps.length === 1 ? "a source" : `${gaps.length} sources`} can't be read`);
   if (summary) parts.push(summary.label);
   if (!parts.length) return null;
@@ -1711,14 +1754,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
   const dueToday = all.filter((f) => f.status === "open" && !f.handled && f.due && dayKey(Date.parse(f.due)) === today);
   const moved = all.filter((f) => Number(f.updated ?? 0) > since);
   const resolved = moved.filter((f) => f.status === "resolved");
-  const failing = failingSources(a, st, now), checkOf = (s) => st?.checks?.[s.id];
+  const failing = failingSources(a, st, now), { unread, unsorted } = failingBy(a, st, now), checkOf = (s) => st?.checks?.[s.id];
   const partly = a?.paused ? [] : arr(a?.sources).filter((s) => !failing.includes(s) && missingOf(checkOf(s)).length && sourceWatched(a, s.id, now));
-  const gaps = [...failing.map((s) => s.title), ...partly.map((s) => `${missingWords(s, checkOf(s))} (${s.title})`)];
+  const gaps = [...unread.map((s) => s.title), ...partly.map((s) => `${missingWords(s, checkOf(s))} (${s.title})`)];
   const newGap = failing.length > 0 || partly.some((s) => missingOf(checkOf(s)).some((g) => !g.part || Number(g.since ?? 0) > since));
   const watched = a?.paused ? [] : arr(a?.sources).filter((s) => sourceWatched(a, s.id, now)), behind = watched.filter((s) => isBehind(checkOf(s)));
   const passed = watched.flatMap((s) => skippedOf(s, checkOf(s), now).filter((x) => Number(x.at) > since).map((x) => `${x.text} (${s.title})`));
   const dueLine = dueToday.length ? `Due today: ${dueToday.map((f) => `${f.title} (${localIso(Date.parse(f.due)).slice(11, 16)})`).join("; ")}.` : null;
+  const held = failing.filter((s) => unsorted?.ids.includes(s.id)).map((s) => s.title);
   const cover = [gaps.length ? `Not covered: ${gaps.join("; ")} couldn't be read, so this says nothing about them.` : null,
+    held.length ? `${CANT_SORT} from ${held.join("; ")}, so this says nothing about ${held.length === 1 ? "it" : "them"}.` : null,
     passed.length ? `Not read, after a long break: ${passed.join("; ")}.` : null,
     behind.length ? `Still catching up: ${behind.map((s) => s.title).join("; ")}. The newest messages come with the next checks.` : null].filter(Boolean);
   const lines = [`${kind === "morning" ? "Morning" : "Evening"} summary, ${today}:`,

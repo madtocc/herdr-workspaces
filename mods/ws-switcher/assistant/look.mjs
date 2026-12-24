@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // One look that the assistant does by itself: on the web, or in one project's files. Never both, and nothing else.
 //
-//   node look.mjs <request>        <request>: a private file, { kind: "web" | "files", question, model, account, project }
-//                                  (account: "main" by default; project: the folder, for files). Prints one JSON line:
+//   node look.mjs <request>        <request>: a private file, { kind: "web" | "files", question, model, effort, account, project }
+//                                  (effort: one of Claude's levels, or none; account: "main" by default; project: the folder, for files). Prints one JSON line:
 //     { ok: true, kind, found, claims: [{ text, pages | files }], ... }
 //       web:   the pages of a claim, and these, are written the same way (plainUrl), so they compare as text.
 //              read: [{ url, asked }] pages it read, searched: [addresses its searches returned], local: how often an address on
@@ -28,8 +28,10 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { claudeBin, envFor } from "../connectors/claude.js";
-import { saysSignedOut, planLimit, resetOf } from "../accounts/facts.js";
+import { saysSignedOut, planLimit, noModel, resetOf } from "../accounts/facts.js";
 import { ISOLATED_SETTINGS } from "../alwaysfacts.js";
+import { topModel } from "../costfacts.js";
+import { KNOBS } from "../knobs.js";
 import { plainUrl } from "./pages.mjs";
 import { snap, SnapError } from "./snap.mjs";
 
@@ -37,7 +39,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url)), NAME = "herdr-look-";
 export const LIMITS = { init: 20e3, all: 240e3, kill: 2000, out: 32 << 20 };
 export const WHY = {
   request: "the request isn't one", missing: "Claude Code isn't installed", old: "this Claude Code can't be held to it (2.1.248 can)", start: "Claude didn't start as it should",
-  given: "Claude was given something it shouldn't have", stray: "it tried something it has no tool for", "signed-out": "the account is signed out", plan: "the plan's limit is reached",
+  given: "Claude was given something it shouldn't have", stray: "it tried something it has no tool for", "signed-out": "the account is signed out", plan: "the plan's limit is reached", model: "its model isn't there, or the account can't use it",
   long: "it took more than one look may", stopped: "Stop, or its time was over for whoever started it", output: "no answer in the expected shape", failed: "it ended on an error",
   norepo: "the project isn't in git", nocommit: "nothing is committed yet", empty: "nothing in it can be read", big: "the project is too big", partial: "some of it isn't on this computer", git: "git couldn't say what it keeps",
 };
@@ -63,12 +65,15 @@ const END = "Answer in the question's language. If you found nothing that answer
 export const lookSchema = (kind) => ({ type: "object", additionalProperties: false, required: ["found", "claims"], properties: { found: { type: "boolean" },
   claims: { type: "array", maxItems: 12, items: { type: "object", additionalProperties: false, required: ["text", KINDS[kind].list], properties: { text: { type: "string", maxLength: 400 }, [KINDS[kind].list]: { type: "array", maxItems: 4, items: { type: "string" } } } } } } });
 
+// The most one look-up may cost, by Claude's count at list price. It's there to stop a run that went wrong, not to keep a
+// good one short: research on a dear model or a high effort passes $0.50, and was then cut off with the money spent.
+const LOOK_BUDGET_USD = "5";
 // dir: the run's private folder, which pages.mjs reads and writes in.
-export function lookArgs(kind, { model, dir }) {
+export function lookArgs(kind, { model, effort = null, dir }) {
   const k = KINDS[kind], servers = kind === "web" ? { pages: { command: process.execPath, args: [path.join(HERE, "pages.mjs"), dir] } } : {};
   return ["-p", "--restricted", "--permission-mode", "dontAsk", "--tools", k.tools.join(","), ...(k.allowed.length ? ["--allowedTools", k.allowed.join(",")] : []),
     "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: servers }), "--setting-sources", "", "--settings", JSON.stringify({ ...ISOLATED_SETTINGS, remoteControlAtStartup: false }),
-    "--disable-slash-commands", "--no-chrome", "--no-session-persistence", "--system-prompt", [...k.system, END].join("\n"), "--model", model, "--max-turns", String(k.turns), "--max-budget-usd", "0.50",
+    "--disable-slash-commands", "--no-chrome", "--no-session-persistence", "--system-prompt", [...k.system, END].join("\n"), "--model", model, ...(effort ? ["--effort", effort] : []), "--max-turns", String(k.turns), "--max-budget-usd", LOOK_BUDGET_USD,
     "--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(lookSchema(kind))];
 }
 // Of the caller's variables only these, so none can change what Claude or pages.mjs does (a proxy is Claude's own way out).
@@ -147,10 +152,10 @@ function run({ bin, args, env, cwd, dir, kind, question, limits, signal, note })
       c.stdout.destroy(); c.stderr.destroy();
       const usage = usageOf(result, Date.now() - began), told = `${said}\n${err}`;
       // It may have said in words why it couldn't start.
-      if (ending && !(ending.why === "start" && (saysSignedOut(told) || planLimit(told) || /unknown option/i.test(told)))) { fail(new Ended(ending.why, { ...ending.extra, usage })); return; }
+      if (ending && !(ending.why === "start" && (saysSignedOut(told) || planLimit(told) || noModel(told) || /unknown option/i.test(told)))) { fail(new Ended(ending.why, { ...ending.extra, usage })); return; }
       const text = `${told}\n${typeof result?.result === "string" && (result.is_error || result.subtype !== "success") ? result.result : ""}`;
       if (!result || result.is_error || result.subtype !== "success") {
-        const why = /unknown option/i.test(told) ? "old" : saysSignedOut(text) ? "signed-out" : planLimit(text) ? "plan" : /^error_max/.test(result?.subtype ?? "") ? "long" : first ? "start" : "failed";
+        const why = /unknown option/i.test(told) ? "old" : noModel(text) ? "model" : saysSignedOut(text) ? "signed-out" : planLimit(text) ? "plan" : /^error_max/.test(result?.subtype ?? "") ? "long" : first ? "start" : "failed";
         fail(new Ended(why, { usage, ...(why === "plan" ? { until: reset ?? resetOf(text, Date.now()) } : {}) }));
       } else done({ result, searched: [...searched], opened: [...opened], usage });
     };
@@ -219,7 +224,7 @@ function run({ bin, args, env, cwd, dir, kind, question, limits, signal, note })
 function usageOf(r, ms) {
   if (!r) return null;
   const n = (x) => (typeof x === "number" ? x : null), u = r.usage ?? {};
-  return { model: Object.keys(r.modelUsage ?? {})[0] ?? null, inputTokens: n(u.input_tokens), outputTokens: n(u.output_tokens), cacheReadTokens: n(u.cache_read_input_tokens),
+  return { model: topModel(r.modelUsage), inputTokens: n(u.input_tokens), outputTokens: n(u.output_tokens), cacheReadTokens: n(u.cache_read_input_tokens),
     cacheCreationTokens: n(u.cache_creation_input_tokens), costUSD: n(r.total_cost_usd), turns: n(r.num_turns), ms };
 }
 
@@ -231,7 +236,7 @@ export async function look(q, { file = "", signal = null, limits: some = {} } = 
   const limits = { ...LIMITS, ...some }, kind = q?.kind, question = typeof q?.question === "string" ? q.question.trim() : "";
   let dir = null, log = () => ({ read: [], local: 0 });
   try {
-    if (!Object.hasOwn(KINDS, kind) || !question || question.length > 2000 || !/^[a-z][\w.:[\]-]{0,80}$/i.test(String(q.model ?? "")) || (kind === "files" && !path.isAbsolute(String(q.project ?? "")))) throw new Ended("request");
+    if (!Object.hasOwn(KINDS, kind) || !question || question.length > 2000 || !/^[a-z][\w.:[\]-]{0,80}$/i.test(String(q.model ?? "")) || (q.effort != null && !KNOBS.claude.effort.levels.includes(q.effort)) || (kind === "files" && !path.isAbsolute(String(q.project ?? "")))) throw new Ended("request");
     limits.until = Date.now() + limits.all;
     try { sweep(); } catch { /* the next one */ }
     const bin = claudeBin();
@@ -254,7 +259,7 @@ export async function look(q, { file = "", signal = null, limits: some = {} } = 
       const l = (() => { try { return fs.readFileSync(path.join(dir, "log"), "utf8").split("\n").filter(Boolean).map((x) => { try { return JSON.parse(x); } catch { return {}; } }); } catch { return []; } })();
       return { read: l.filter((x) => x.read).map((x) => ({ url: x.read, asked: x.asked })), local: l.filter((x) => x.refused === "local").length };
     };
-    const r = await run({ bin, args: lookArgs(kind, { model: q.model, dir }), env, cwd, dir, kind, question, limits, signal, note: keep });
+    const r = await run({ bin, args: lookArgs(kind, { model: q.model, effort: q.effort, dir }), env, cwd, dir, kind, question, limits, signal, note: keep });
     const a = r.result.structured_output, list = KINDS[kind].list;
     if (!a || typeof a !== "object" || typeof a.found !== "boolean" || !Array.isArray(a.claims)) throw new Ended("output", { usage: r.usage });
     const inCopy = (p) => { const x = path.isAbsolute(p) ? path.relative(cwd, p) : path.normalize(p); return x.split(path.sep).join("/"); };

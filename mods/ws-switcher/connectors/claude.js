@@ -225,7 +225,17 @@ const STRAY = "so nothing from it was used";
 // checked by the caller), calls (tool calls made), ledger (what the tools returned, for the caller's check only), errors
 // (tool errors' short codes), usage: { model, inputTokens, outputTokens,
 // cacheReadTokens, cacheCreationTokens, costUSD, turns, ms } }. Throws RunError, never with provider text in it.
-export async function readRun({ account, service, op, task, schema, bin = claudeBin(), timeout = 150e3, deadline = null, now = Date.now() }) {
+// onRun(usage or null): told once for a run that used the plan, however it ended (cli.js counts a search in Setup by it).
+// A sign-in or the plan's limit that cost nothing is no run.
+export async function readRun({ onRun = null, ...opts }) {
+  if (!onRun) return oneRun(opts);
+  try { const r = await oneRun(opts); onRun(r.usage); return r; }
+  catch (e) {
+    if ((e.ran || e.usage) && !(["signed-out", "plan"].includes(e.kind) && !(e.usage?.costUSD > 0))) onRun(e.usage ?? null);
+    throw e;
+  }
+}
+async function oneRun({ account, service, op, task, schema, bin = claudeBin(), timeout = 150e3, deadline = null, now = Date.now() }) {
   if (!CONNECTOR_SERVER[service]) throw new RunError("failed", "No connector for this service");
   const allowed = toolNames(service, op);
   if (!allowed.length) throw new RunError("failed", "No read tools for this operation");

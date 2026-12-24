@@ -243,7 +243,8 @@
 //   workspaces.notifications.open   { overlay, at } or { overlay: null, closedAt }: the list is open (ws-notifications
 //                        says so), so the bell and its key close it
 //   workspaces.history.open  { ws, runId, at, taken? }: a notification asks History to show that run (ws-history);
-//                            { ws, conversation: { app, id }, at, taken? } that conversation ("history-at/…")
+//                            { ws, conversation: { app, id }, at, taken? } that conversation ("history-at/…");
+//                            { ws, conversations, name, at, taken? } those alone (ws-always's Open History)
 //   workspaces.board.open    { ws, taskId, at, taken?, mode? }: a notification asks the board to open that card (ws-board);
 //                        mode "reveal" (Specs' Open on board and its toast) shows it instead, with no dialog: the search
 //                        emptied when it hides the card, the card scrolled into view and its border lit (revealfacts.js)

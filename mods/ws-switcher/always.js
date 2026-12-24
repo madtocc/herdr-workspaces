@@ -13,7 +13,8 @@
 //                          projection only (Herdr keeps shared keys in shared.json): no source text, cursor or seen list
 // Writes take the workspace's lock (alwaysfacts LOCK_SH, a folder only one process can make), so the switcher in
 // another window and the background runner never interleave a read and a write.
-//                          and, while there's an assistant, assistant: assistfacts projection (its tasks by title only)
+//                          and, while there's an assistant, assistant: assistfacts projection (its tasks by title only).
+//                          Each agent's cost: costfacts costView, today's and this month's sums and what each kind of work runs on
 //   workspaces.always.ask  [{ id, at, action, ws, agent?, … }]:
 //     create { ws, name, preset?, provider?, model?, effort?, account?, instruction, until?, hours?, cadence?, dueWithin?,
 //              dailyTurns?, project?, summaries? }   a new agent, in setup
@@ -48,6 +49,8 @@
 //                                                     nothing is saved (alwayssetup.js). The only way a source is approved
 //     build-source { ws, agent, idea }  -> { opened | copied }   an agent
 //                                                     tab asked to write a read-only source script and stage it here
+//     work-model { ws, agent, work: "sorting" | "writing" | "research", provider, model?, effort? }   what a kind of work runs
+//                                                     on from its next run (neither: its default); provider: the one shown
 //     mode { ws, agent, mode: "trial" | "live" }   pause { ws, agent, paused }
 //     watch { ws, agent, watch, state: "active" | "paused" | "stopped" }
 //     edit-watch { ws, agent, watch, instruction, until?, hours?, cadence?, dueWithin? }   limit { ws, agent, dailyTurns }
@@ -59,14 +62,18 @@ import {
   ROOT, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, serializeAgentsFile, agentsPath,
   refOk, parseState, serializeState, statePath, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, LOCK_SH, lockPath, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, runsChecks, startGaps, isApproved, pinSource, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
-  strandedSummaries, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
+  strandedSummaries, withPick, retrySorting, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
+import * as SF from "./setupfacts.js";
+import { notText } from "./costs.js";
 import { isAssistant, projection, taskItems, rowsOf, connsPath } from "./assistfacts.js";
 import { parseConns } from "./usesfacts.js";
 import { AssistFiles } from "./assistfiles.js";
 import { Assistant, ASSISTANT_ASKS } from "./assistant.js";
+import { WORKS, costsPath, parseCosts, costView, unsavedOf } from "./costfacts.js";
+import { engineOf } from "./alwaysrun.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -87,10 +94,10 @@ function sourceOf(x, home, id) {
 
 const ANSWER_KEEP_MS = 60e3;
 // Asks that take no lock here: they write nothing to agents.json (or only open a file or a tab), or take their own.
-const NO_LOCK = new Set(["removal", "build-source", ...ASSISTANT_ASKS]);
+const NO_LOCK = new Set(["removal", "build-source", "searched", ...ASSISTANT_ASKS]);
 // Asks only the person makes on the screen, never a script through always/ask: changing its setup, approving and saving it,
-// Go live, pausing, creating or removing, and everything about the assistant and its tasks.
-const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit", ...ASSISTANT_ASKS]);
+// Go live, pausing, creating or removing, what a kind of work runs on, and everything about the assistant and its tasks.
+const PERSON_ONLY = new Set(["mode", "pause", "watch", "create", "remove", "create-chat", "setup-edit", "commit", "work-model", ...ASSISTANT_ASKS]);
 
 // What Build with an agent hands the agent it opens: the source contract, where the script goes and how to stage it
 // (never approved by it). Fictional placeholders only; the agent's own folder named with ~.
@@ -130,6 +137,7 @@ export class AlwaysStore {
     this.busy = false;
     this.dirty = true;
     this.data = { at: 0, ws: {} };
+    this.costs = new Map(); // costs.json's path -> { text, got }: read again only when it changed
   }
   root() { return `${this.home()}/${ROOT}`; }
   async read(path) { try { return await this.readTextFile(path); } catch { return null; } }
@@ -167,6 +175,7 @@ export class AlwaysStore {
         const mine = isAssistant(who, a) ? (await this.files.tasks(a)).file : null;
         const tasks = mine ? { items: taskItems(a, mine), count: a.mode === "live" && !mine.corrupt ? rowsOf(mine).needs.count : 0 } : null;
         const p = projectAgent(a, { live: live == null ? null : parseState(live) }, { now, hashes, readers: `${this.modsRoot()}/ws-switcher/always/`, setup, tasks });
+        p.cost = await this.costOf(a, live, now);
         agents.push(p);
         if (mine) assistant = projection(who, mine, { conns: parseConns(await this.read(connsPath(this.home(), a))).rev, name: p.name, unread: p.sources.filter((s) => s.gap).map((s) => s.id), live: a.mode === "live" });
         this.chatSoon(a);
@@ -181,6 +190,40 @@ export class AlwaysStore {
     this.setShared(STORE_KEY, this.data);
   }
 
+  // What it costs, for its page: made again with every look, so a new day and a new month show without a run.
+  async costOf(a, live, now) {
+    const path = costsPath(this.home(), a), engine = (w, x = a) => this.engine(x, w), run = this.runner();
+    // A read that fails in passing keeps what was read last, and never says damaged.
+    let text = null, bad = false, missed = false;
+    try { text = await this.readTextFile(path); } catch (e) { if (notText(e)) bad = true; else missed = true; }
+    if (!missed && (this.costs.get(path)?.text !== text || bad)) this.costs.set(path, { text, got: bad ? { corrupt: "not text" } : parseCosts(text) });
+    // What this window couldn't save is said from here when the state couldn't be written either.
+    const st = live == null ? null : parseState(live), told = st && !st.corrupt && belongsTo(a, st) ? unsavedOf(st) : null;
+    const on = await this.asRun(a);
+    return costView(this.costs.get(path)?.got ?? null, a, { now, unsaved: told ?? run?.costs?.unsaved(a) ?? null, runs: Object.fromEntries(WORKS.filter((w) => w !== "reading").map((w) => [w, { ...engine(w, on), def: engine(w, { ...on, work: null }) }])) });
+  }
+  engine(a, work) { return this.runner()?.engine?.(a, work) ?? engineOf(a, [], work); }
+  // A search in an agent's setup ended (its chat's here, the page's pickers ask): what it cost is read from the log now.
+  async searched(ws, id) {
+    const a = await this.agentOf(ws, id).catch(() => null);
+    if (!a) return;
+    // One nothing was saved for yet has no folder, and its costs are kept in it.
+    await this.exec("mkdir", ["-p", "-m", "700", this.agentDir(a)]).catch(() => {});
+    this.runner()?.costs?.reads(a);
+  }
+  // The agent as what it runs on is told: one that doesn't run yet has Details' pick in its setup until Start, and its
+  // setup's chat runs on that (alwayssetup answer).
+  async asRun(a) {
+    if (runsChecks(a)) return a;
+    const { file, setup } = await this.setup.load(a, []).catch(() => ({ file: null }));
+    return SF.setupBelongs(a, file) && setup.draft ? { ...a, ...setup.draft.engine } : a;
+  }
+  // Messages that waited because the last model wasn't there are read again now, not after the next pause between checks.
+  async retryIfSortingChanged(a, was) {
+    const is = this.engine(a, "sorting");
+    if (["provider", "model", "account"].every((k) => is[k] === was[k])) return;
+    await this.editFindings(a, (st) => ({ ok: true, state: retrySorting(st) })).catch((e) => console.log(`always-on: ${String(e?.message ?? e)}`));
+  }
   // A source's pin (alwaysfacts pinSource): its program's path and its scripts' contents, or why it can't be pinned.
   scriptHash(src) { return pinSource(this.exec, src); }
   agentDir(a) { return `${this.root()}/${a.ws}/${a.id}`; }
@@ -372,6 +415,7 @@ export class AlwaysStore {
       case "create-chat": return this.setup.create(ws, ask);
       case "setup-edit": return this.setup.change(ws, ask);
       case "commit": return this.setup.commit(ws, ask);
+      case "searched": await this.searched(ws, String(ask.agent ?? "")); return { agent: ask.agent };
       case "build-source": {
         const a = await this.agentOf(ws, ask.agent);
         const idea = String(ask.idea ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);
@@ -509,6 +553,14 @@ export class AlwaysStore {
           }
           return { ...a, watches };
         });
+      // Its next run of that kind has it. No approval and no waiting change of its setup is touched.
+      case "work-model": {
+        const a0 = await this.agentOf(ws, ask.agent), was = this.engine(a0, "sorting"), on = this.engine(await this.asRun(a0), ask.work).provider;
+        if (on !== ask.provider) throw new Error("What it runs on changed since this was shown: look again");
+        const out = await this.editAgent(ws, ask.agent, (a) => withPick(a, ask.work, { provider: on, model: ask.model ?? null, effort: ask.effort ?? null }, { levels: levelsOf(on) }));
+        await this.retryIfSortingChanged(await this.agentOf(ws, ask.agent), was);
+        return out;
+      }
       case "limit": {
         const n = Math.round(Number(ask.dailyTurns));
         if (!(n >= 0 && n <= 500)) throw new Error("A daily limit is 0 to 500 turns");

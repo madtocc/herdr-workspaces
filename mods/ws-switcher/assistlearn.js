@@ -58,7 +58,7 @@ export async function away(as, a, ask) {
 export async function betterLine(files, run, a, { row, body }) {
   let made = null;
   if (run) {
-    const r = await run.model(a, offerPrompt(row, body), { kind: "review", schema: OFFER_SCHEMA, file: `.offer-${row.id}.txt`, what: "line", timeout: MODEL_MS }).catch(() => null), p = r?.ok ? parseEngineOutput(r.provider, r.stdout, r.last) : null;
+    const r = await run.model(a, offerPrompt(row, body), { work: "sorting", kind: "review", schema: OFFER_SCHEMA, file: `.offer-${row.id}.txt`, what: "line", timeout: MODEL_MS }).catch(() => null), p = r?.ok ? parseEngineOutput(r.provider, r.stdout, r.last) : null;
     made = p?.ok ? offered(p.review) : null;
   }
   await files.editTasks(a, async (file) => {

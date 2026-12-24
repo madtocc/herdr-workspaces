@@ -300,6 +300,10 @@ export const saysSignedOut = (text) => /Not logged in|Please run \/login|Authent
 // run: the next check tries again.
 const PLAN_LIMIT = /usage limit|(?<!rate )limit reached|hit your (?:[\w-]+ )?limit|out of (extra )?usage|(?:5-hour|session|weekly) limit/i;
 const PASSING = /overloaded|\b529\b|not your usage limit|temporarily limiting/i;
+// Words from a failed run that say its model isn't there (any more), or that the account can't use it ("There's an issue with the
+// selected model (x). It may not exist or you may not have access to it"; Codex's and Pi's own after "Error:"). Asked before the others: some of them name /login too.
+const NO_MODEL = /issue with the selected model|may not exist or you (?:may|do) not have access to it|does not exist or you do not have access|model_not_found(?!_)|not available with the [\w ]{1,40} plan|with 1M context is not available|model\b.{0,100}(?:is restricted by your organization|is not available for your account)|^error: .{0,140}model is not supported|^error: model "[^"\n]*" not found/im;
+export const noModel = (said) => NO_MODEL.test(String(said ?? ""));
 export const planLimit = (said) => PLAN_LIMIT.test(said) && !PASSING.test(said);
 // "resets 3pm", "resets at 15:00", "resets Mon 12:00am": when Herdr may try again (ms), or null.
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];

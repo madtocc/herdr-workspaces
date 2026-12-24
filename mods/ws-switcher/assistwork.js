@@ -17,6 +17,7 @@ import { lastReply, replyKinds } from "./replyfacts.js";
 import { CardWork } from "./assistcard.js";
 import { ReplyWork } from "./assistreply.js";
 import { LookWork } from "./assistlook.js";
+import { StartedWork } from "./assiststarted.js";
 import { ASKS_NEW, WENT_ON, questionOf, sendReply } from "./askfacts.js";
 import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, denyArgs, taskLabel } from "./assistfacts.js";
 import { Conns } from "./assistconns.js";
@@ -60,8 +61,8 @@ export function stepOf(row, { word, for: held, exit = null, age = Infinity, fini
 export class AssistWork {
   // files: AssistFiles. agents, terminals: Herdr's lists. defs, presetsFor: the workspaces and their presets.
   // accountLook: AlwaysRunner's. conversation(terminal,
-  // app): Runner's. sending: the agents an answer is on its way to (main.js shares it with the bell's Reply). launcher(): whether herdr-ws-agent is there. boardOn(): Settings > Features (a start's, as appHome). spaceFor(ws, folder): the space a start goes to (windows only). shell(): the person's. platform(): "macos", "linux" or "windows". always(): the AlwaysRunner, for the replies written and the questions looked up by themselves (assistreply.js, assistlook.js); null: none are.
-  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, launcher: () => false, sending: new Set(), always: () => null, ...h }); this.cards = new CardWork(this); this.replies = new ReplyWork(this); this.looks = new LookWork(this); this.conns = new Conns(this); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
+  // app): Runner's. sending: the agents an answer is on its way to (main.js shares it with the bell's Reply). launcher(): whether herdr-ws-agent is there. boardOn(): Settings > Features (a start's, as appHome). spaceFor(ws, folder): the space a start goes to (windows only). shell(): the person's. platform(): "macos", "linux" or "windows". always(): the AlwaysRunner, for the replies written and the questions looked up by themselves (assistreply.js, assistlook.js), and its costs; null: none are.
+  constructor(h) { Object.assign(this, { log() {}, spaceFor: () => null, clock: Date.now, launcher: () => false, sending: new Set(), always: () => null, ...h }); this.cards = new CardWork(this); this.replies = new ReplyWork(this); this.looks = new LookWork(this); this.conns = new Conns(this); this.started = new StartedWork(this); this.seen = new Map(); this.last = 0; this.busy = false; this.parsed = null; }
 
   // --- a start (assistant.js has the order) ---
 
@@ -161,9 +162,9 @@ export class AssistWork {
     let out = null;
     try { out = JSON.parse(r.stdout); } catch { /* said below */ }
     const terminal = out?.address ?? out?.terminal?.address ?? out?.terminal ?? null;
-    if (r.code === 0 && typeof terminal === "string") { this.log(`started ${row.run.id} at ${terminal}`); return { terminal }; }
+    if (r.code === 0 && typeof terminal === "string") { this.log(`started ${row.run.id} at ${terminal}`); this.started.note(a, row, terminal); return { terminal }; }
     // Its name is taken: this attempt runs already.
-    if ((out?.error?.code ?? out?.code) === "name_taken" || /name_taken/.test(`${r.stdout}${r.stderr}`)) { const t = await this.find(a, row); if (t) return { terminal: t }; }
+    if ((out?.error?.code ?? out?.code) === "name_taken" || /name_taken/.test(`${r.stdout}${r.stderr}`)) { const t = await this.find(a, row); if (t) { this.started.note(a, row, t); return { terminal: t }; } }
     throw new Error(out?.error?.message || said(r, "herdr-core didn't start it"));
   }
   // The terminals of a task: those of its attempt n (its tab's), or of all of them. Labels are asked for, so none is anybody else's.
@@ -233,6 +234,7 @@ export class AssistWork {
       try { if (row.state === "starting") await this.recover(a, row); else if (row.run.card) await this.followCard(a, row); else await this.follow(a, row); }
       catch (e) { this.log(`${row.run.id}: ${String(e?.message ?? e)}`); }
     }
+    await this.started.look(a, file).catch((e) => this.log(`the agents it started: ${String(e?.message ?? e)}`));
     return [this.looks, this.replies].find((w) => w.due(who, file)) ?? null;
   }
   // The task changed by whoever follows it, unless it changed since it was looked at (the next look sees it as it is).
@@ -251,6 +253,7 @@ export class AssistWork {
     const now = this.clock();
     if (now - Math.max(row.run.started ?? 0, row.run.beat ?? 0) < START_WAIT_MS) return;
     const terminal = await this.find(a, row), carded = Boolean(row.run.step || row.run.card || row.run.branch), card = terminal && carded ? await this.cards.finish(a, row, terminal) : null;
+    if (terminal) this.started.note(a, row, terminal);
     const stays = !terminal && carded ? await this.cards.takeBack(a, row, null) : "", text = stays ? `It didn't start. ${stays}` : "It didn't start";
     await this.change(a, row, (r, body) => (terminal
       ? { row: move(r, "working", null, { now, run: { ...r.run, terminal, ...(card ? { card } : {}), step: null } }) }

@@ -33,6 +33,7 @@ import { WritePart } from "./assistwrite.js";
 import { LearnedPart } from "./learncard.js";
 import { Typed } from "./typed.js";
 import { KNOBS, words, programOf, knobsIn, configModels, keptModels, listModels, shownModels, SHORT_LIST } from "./knobs.js";
+import { workForm } from "./costpart.js";
 import { accountChoices, showAccounts } from "./pinfacts.js";
 import { foundRows, isOn, press, pressWho, takeOut, lookTicket, takeLook, saidNow, pickedRows, asksWho, whyNot, picked, tellApart, linkIn, restOf, linkTyped, linkLook, linkSays, linkAdd, nameWhy } from "./slackpick.js";
 import { STORE_KEY as CONNECTORS_KEY, identityLabel, PICKS, pickable, accountStep, newAccounts, pickAccount, browseTicket, takeBrowse, pickerView, selectionWhy, unlisted,
@@ -216,8 +217,11 @@ export default class Agent extends View {
   agentOf(o) { return o && o.agent !== "new" ? shared(STORE_KEY)?.ws?.[o.ws]?.agents?.find((x) => x.id === o.agent) ?? null : null; }
   // Another tab of the page: what's open inline closes, what's typed in the conversation stays.
   show(tab) { this.tab = tab; if (tab !== "chat") { this.side = tab; this.closeForm(); } }
-  // The engine the shown picker edits.
-  engNow() { return this.form?.kind === "engine" ? this.form.eng : null; }
+  // The engine the shown picker edits: the agent's own, or one kind of work's (costpart.js).
+  engNow() { return this.form?.kind === "engine" ? this.form.eng : this.form?.kind === "work" ? this.form : null; }
+  // A kind of work's model and effort, opened on its row of the table, and used from its next run.
+  changeWork(a, work, cx) { this.closeForm(cx); this.modelIn.set_value(""); this.form = workForm(a, work); cx.notify(); }
+  useWork(a, cx) { const { work, provider, model, effort } = this.form; this.send({ action: "work-model", ws: a.ws, agent: a.id, work, provider, model, effort }, "work", cx); }
   // What the page takes from here.
   hhmm(at) { return hhmm(at); }
   who(name) { return who(name); }
@@ -316,6 +320,7 @@ export default class Agent extends View {
         if (!a.ok && (what === "remove" || what === "removal") && this.form?.kind === "remove") this.form = { ...this.form, files: null, asked: what === "removal", why: a.error || "That didn't work" };
         else if (!a.ok) this.note = { text: a.error || "That didn't work", tone: "blocked" };
         else if (what === "build") { this.closeForm(); this.note = { text: a.copied ? "The task is on the clipboard: paste it into an agent. What it writes waits here for your approval." : `Opened ${a.preset ?? "an agent"} in a new tab. What it writes waits here for your approval.`, tone: "muted" }; }
+        else if (what === "work") { if (this.form?.kind === "work") this.closeForm(cx); }
         else if (what === "rename" && this.renameIn) { this.renameIn.release(); this.renameIn = null; }
         else if (what === "removal" && this.form?.kind === "remove") this.form = { ...this.form, files: a.files ?? [] };
         else if (what === "remove") { this.closeForm(); setShared(OPEN_KEY, { ws: o?.ws, agent: "new", at: Date.now() }); }
@@ -526,7 +531,7 @@ export default class Agent extends View {
     const prov = r.provider, k = KNOBS[prov] ?? null;
     if (prov === "codex") out.push(div().id(`${idp}-codex`).mt(6).text_size(11.5).text_color(t.muted).child(CODEX_NOTE));
     if (k) {
-      const models = [...new Set([...k.models, ...(prov === "codex" ? this.codexModels : []), ...(this.listed[prov] ?? []), ...(r.own.model ? [r.own.model] : []), ...(eng.model ? [eng.model] : [])])];
+      const models = [...new Set([...this.modelsOf(prov), ...(r.own.model ? [r.own.model] : []), ...(eng.model ? [eng.model] : [])])];
       const { shown, more } = shownModels(models, this.modelIn.value(), eng.model || r.own.model, SHORT_LIST);
       const def = r.own.model ? `Default (${r.own.model})` : prov === "codex" && this.codexModels[0] ? `Default (${this.codexModels[0]})` : "Default";
       out.push(label("model", eng.preset && r.own.model ? `Model: Default is what ${eng.preset} sets` : "Model"));
@@ -558,6 +563,8 @@ export default class Agent extends View {
     } else if (prov === "pi") out.push(div().id(`${idp}-acct-pi`).mt(10).text_size(11.5).text_color(t.dim).child("Account: Pi's own sign-in (Settings > Accounts doesn't keep Pi's)."));
     return out;
   }
+  // The models a program offers: Herdr's own list, and what it listed itself.
+  modelsOf(prov) { return [...(KNOBS[prov]?.models ?? []), ...(prov === "codex" ? this.codexModels : []), ...(this.listed[prov] ?? [])]; }
   // One line for what an engine runs on: "Claude · sonnet · high effort · Default account".
   engineLine(ws, eng) {
     const r = resolved(ws, eng);
@@ -708,9 +715,11 @@ export default class Agent extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       const r = t.connection
-        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
+        ? await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${app}/mods/ws-switcher/connectors/cli.js`, "browse", "--ws", a.ws, "--agent", a.id, "--connection", t.connection, ...(t.query ? ["--query", t.query] : []), ...(t.after ? ["--after", t.after] : [])], { timeout: 240000 }).catch(() => null)
         : await exec(`${app}/mods/ws-switcher/bin/herdr-ws-secret`, ["run", "--workspace", a.ws, "--timeout", "20", "--env", `SLACK_TOKEN=${secret}`, "--",
           "node", `${app}/mods/ws-switcher/always/slack-read.mjs`, "--browse"], { timeout: 30000 }).catch(() => null);
+      // What a connector's search cost counts for this agent: the switcher reads it from the log now.
+      if (t.connection) ask({ action: "searched", ws: a.ws, agent: a.id });
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!t.connection && !j?.ok) {
@@ -741,7 +750,8 @@ export default class Agent extends View {
     cx.notify();
     if (!t) return;
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
+      const r = await exec("sh", ["-c", 'unset NODE_DEBUG; exec node "$@"', "sh", `${appHome()}/mods/ws-switcher/connectors/cli.js`, "talks", "--ws", a.ws, "--agent", a.id, "--connection", t.connection, ...(t.asks.length ? ["--ids", t.asks.join(",")] : []), ...(t.handles.length ? ["--handles", t.handles.join(",")] : []), ...(t.own ? ["--own"] : [])], { timeout: 240000 }).catch(() => null);
+      ask({ action: "searched", ws: a.ws, agent: a.id });
       let j = null;
       try { j = JSON.parse(String(r?.stdout ?? "").trim() || "null"); } catch { j = null; }
       if (!takeLook(f, t, j ?? { ok: false, error: r ? "Slack couldn't be asked" : "Slack took too long to answer" })) return;
@@ -1241,6 +1251,7 @@ export default class Agent extends View {
   }
   // The one press of the assistant's heading (assistlook.js).
   fix(a, { act }, cx) {
+    if (act === "model") { this.page.toCost(a, cx, "sorting"); return; }
     if (act === "accounts") this.openAccounts();
     else if (act === "connectors") openConnectors(a.ws);
     else if (act === "setup") { this.show("setup"); if ((a.sources ?? []).some((s) => !s.view?.approved)) this.page.details = true; cx.notify(); }
@@ -1266,7 +1277,9 @@ export default class Agent extends View {
     waits.forEach((s, i) => out.push(div().id(`always-wait-${i}`).mb(4).text_size(12.5).text_color(t.working).child(`${s.title}: ${s.waiting}${s.lastOk ? ` Last good check ${when(s.lastOk)}.` : ""}`)));
     const partly = this.partly(t, a);
     out.push(...partly);
-    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind)) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
+    // Read, and not sorted: its model isn't there. That's changed on this page.
+    if (failing.some((s) => s.view?.approved && s.errorKind === "model")) out.push(h_flex().id("always-gap-model").mb(6).child(link("always-gap-model-go", "Change the model", (cx) => this.page.toCost(a, cx, "sorting"))));
+    if ([...failing, ...waits].some((s) => s.view?.approved && s.meta?.connection && !s.behind && s.errorKind !== "model")) out.push(h_flex().id("always-gap-conn").mb(6).child(link("always-gap-connectors", "Open Connectors", () => openConnectors(a.ws))));
     idle.forEach((s, i) => out.push(div().id(`always-idle-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(`${s.title}: its last read failed, and nothing is read ${a.paused ? "while the agent is paused" : "until a watch on it is active"}`)));
     unchecked.filter((s) => s.view?.approved).forEach((s, i) => out.push(div().id(`always-unchecked-${i}`).mb(4).text_size(12.5).text_color(t.muted).child(s.checking ? `${s.title}: reading it for the first time, this can take a few minutes` : `${s.title}: not checked yet`)));
     const covered = srcs.length === 0 || (!failing.length && !unchecked.length && !idle.length && !partly.length && !waits.length);
