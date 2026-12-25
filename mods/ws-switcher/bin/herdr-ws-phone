@@ -40,13 +40,18 @@ if (process.platform !== "darwin") fail("mac", "this part is for a Mac");
 
 const { place, install, installedHash, packageHash, setSource, Job } = await import("../phone/install.js");
 const { Book, onList, cleanName, freeName, write, workspaceIds, folderIds } = await import("../phone/book.js");
-const { change, lineFor, ours, edit, FROM, opened, entryOf, entriesIn, withRange, textOf } = await import("../phone/keysfile.js");
+const { change, lookBack, heard, lineFor, ours, edit, FROM, opened, entryOf, entriesIn, withRange, textOf } = await import("../phone/keysfile.js");
 
 const mod = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
 let at;
 try { at = place(); } catch (e) { fail("home", e.message); }
 const book = new Book(at.dir, at.standin?.ranges);
 const how = { dir: at.dir, from: at.standin?.from, ranges: at.standin?.ranges }; // how an entry of ours is written
+// Ended from outside (a terminal that's closed): on its way out it still looks at the keys file it just replaced.
+for (const [s, n] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(s, () => process.exit(128 + n));
+// What came into one that was replaced a while ago, by a command or a worker that has ended: it's said. A worker that runs
+// sees to its own.
+try { lookBack(at.keysFile, book.lock); } catch {}
 // launchd's labels are for the whole login, so a home that isn't the account's own never reaches it: there the worker
 // is a plain program, or a stand-in for launchctl takes the calls.
 const job = at.own ? new Job(at) : at.standin.launchctl ? new Job({ ...at, launchctl: (a) => new Promise((r) => execFile(at.standin.launchctl, a, (e, o, err) => r({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: o, err }))) }) : null;
@@ -172,8 +177,8 @@ try {
       }, book.lock);
     } catch (e) { said = e.message; }
     out({ ok: true, said }, `${p.name} is removed${said ? `, but its line in ~/.ssh/authorized_keys couldn't be changed: ${said}` : ""}`);
-  } else if (word[0] === "told" && word[1] === "keys") { // the page has said what keys-kept.json had
-    fs.rmSync(book.file("keys-kept.json"), { force: true });
+  } else if (word[0] === "told" && word[1] === "keys") { // the page has said what keys-kept.json had: these, or all of it
+    if (word[2]) heard(book.lock, JSON.parse(word[2])); else fs.rmSync(book.file("keys-kept.json"), { force: true });
     out({ ok: true }, "done");
   } else if (word[0] === "seen" || word[0] === "told") {
     one(word[1]);

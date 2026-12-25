@@ -50,7 +50,7 @@ export function phoneInit(view, cx) {
     just: null,      // the phone that was just added, until it has its name
     named: null,     // the phone whose name is in the field: one field for the new phone and for Rename
     who: null,       // the phone whose menu, rename field or question is open (with picking)
-    gone: null, taken: [], kept: [], awakeAsk: null, wsAsk: {}, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
+    gone: null, taken: [], kept: [], missing: [], lost: [], awakeAsk: null, wsAsk: {}, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
     name: InputState.new({ value: "", placeholder: "A name for it" }), nameFocused: false,
   };
   view.wsx.ph = ph;
@@ -73,7 +73,7 @@ export function phoneLeft(view) {
   const ph = view.wsx?.ph;
   if (!ph) return;
   const c = ph.code;
-  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], error: null, homeBad: null, shown: false, hid: false, most: DID_STEP });
+  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], missing: [], lost: [], error: null, homeBad: null, shown: false, hid: false, most: DID_STEP });
   if (c && (c.phase === "ask" || c.phase === "show")) call(["code", "--stop", c.tag], 10000);
 }
 
@@ -92,10 +92,10 @@ function look(view, cx, now = false) {
     const opt = opts.t ? json(opts.t) ?? {} : {};
     const was = ph.read, more = did.t !== ph.didText || Boolean(did.bad) !== ph.didBad; // up to 100 lines, so parsed only when it changed
     if (more) { const l = did.t === null ? [] : json(did.t)?.list; Object.assign(ph, { didText: did.t, didBad: Boolean(did.bad), did: Array.isArray(l) && !did.bad ? l : null }); }
-    ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, off: st?.trouble?.switches && Date.now() - st.at < FRESH ? null : offIn(opts, switched), homeOn: Boolean(house.t && json(house.t)?.on === true), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [] };
+    ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, off: st?.trouble?.switches && Date.now() - st.at < FRESH ? null : offIn(opts, switched), homeOn: Boolean(house.t && json(house.t)?.on === true), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [], missing: (kept.t && json(kept.t)?.missing) || [], lost: (kept.t && json(kept.t)?.lost) || [] };
     if (view.section === "phone") follow(view, cx);
     const alive = Boolean(st && Date.now() - st.at < FRESH), code = codeStep(ph.code, st);
-    const text = JSON.stringify([ph.read.on, ph.read.used, ph.read.homeOn, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
+    const text = JSON.stringify([ph.read.on, ph.read.used, ph.read.homeOn, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, ph.missing, ph.lost, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
     if (!was || more || text !== ph.text || Date.now() - ph.drawnAt > 30000) { ph.text = text; ph.drawnAt = Date.now(); cx.notify(); }
   });
 }
@@ -106,8 +106,13 @@ function follow(view, cx) {
   if (ph.homeBad && JSON.stringify(state?.home) !== ph.homeBad.was) ph.homeBad = null; // the row says how it is now
   // A line taken out by hand is said once, here, until the page is left.
   for (const p of takenOut(phones)) if (!ph.taken.some((x) => x.id === p.id)) { ph.taken.push({ id: p.id, name: p.name }); call(["told", p.id], 15000); }
-  // So are keys that stayed in authorized_keys although they were taken out while Herdr wrote it.
-  if (ph.read.kept.some((n) => !ph.kept.includes(n))) { ph.kept = [...new Set([...ph.kept, ...ph.read.kept])]; call(["told", "keys"], 15000); }
+  // So are keys that stayed in authorized_keys although they were taken out while Herdr wrote it, those that may be missing
+  // ({ name, at }), and when another program's whole file was lost (lost: times).
+  const { kept, missing, lost } = ph.read, had = (m) => ph.missing.some((x) => x.name === m.name && x.at === m.at);
+  if (kept.some((n) => !ph.kept.includes(n)) || missing.some((m) => !had(m)) || lost.some((at) => !ph.lost.includes(at))) {
+    Object.assign(ph, { kept: [...new Set([...ph.kept, ...kept])], missing: [...ph.missing.filter((x) => !missing.some((m) => m.name === x.name)), ...missing], lost: [...new Set([...ph.lost, ...lost])] });
+    call(["told", "keys", JSON.stringify({ names: kept, missing, lost })], 15000);
+  }
   if (ph.just && !listed(phones).some((p) => p.id === ph.just)) ph.just = null;
   nameNew(view);
   const c = ph.code;
@@ -453,7 +458,7 @@ export function phonePage(t, view, kit) {
     kr, krAsk: asked?.key === "on" && asked.want ? "turning" : kit.away(x) ? "away" : null, notices: ph.read.notices, state: ph.read.state, phones: ph.read.phones, awake: ph.awakeAsk ?? ph.read.awake,
     workspaces: shared("workspaces.defs") ? workspacesView({ defs: shared("workspaces.defs"), order: shared("workspaces.order"), off: ph.read.off, asked: ph.wsAsk, open: ph.hid }) : null,
     did: didView(ph.did, { now, most: ph.most, bad: ph.did === null }),
-    ui: { code: ph.code, just: ph.named === ph.just ? ph.just : null, gone: ph.gone, taken: ph.taken, kept: ph.kept, menu: pick(MENU), ren: pick(RENAME), rem: pick(ASK) },
+    ui: { code: ph.code, just: ph.named === ph.just ? ph.just : null, gone: ph.gone, taken: ph.taken, kept: ph.kept, missing: ph.missing, lost: ph.lost, menu: pick(MENU), ren: pick(RENAME), rem: pick(ASK) },
   });
   if (view.picking === INNER && v.workspaces) return innerPage(t, view, kit, v.workspaces);
   if (view.picking === DIDS && v.did) return didPage(t, view, v.did);

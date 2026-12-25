@@ -16,7 +16,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Book, write, onList, cleanName, freeName } from "./book.js";
-import { change, lineFor, ours, look as lookAt, entryOf, entriesIn, withRange, opened, textOf, FROM } from "./keysfile.js";
+import { change, lookBack, lineFor, ours, look as lookAt, entryOf, entriesIn, withRange, opened, textOf, FROM } from "./keysfile.js";
 import { readNetworks, judge, inside } from "./homenet.js";
 import { newId, oneTimeKey, codeText, p256 } from "./code.js";
 import { qr } from "./qr.js";
@@ -90,6 +90,7 @@ export class Worker {
     fs.mkdirSync(this.book.file("run"), { recursive: true, mode: 0o700 });
     fs.chmodSync(this.book.file("run"), 0o700);
     for (const n of fs.readdirSync(this.book.file("run"))) fs.rmSync(this.book.file(`run/${n}`), { force: true });
+    this.lookBack();
     let told = {};
     try { told = JSON.parse(fs.readFileSync(this.book.file("state.json"), "utf8")).told ?? {}; } catch {}
     this.outages = new Outages(this.d.now(), told);
@@ -144,6 +145,7 @@ export class Worker {
   look() {
     if (this.stopped) return;
     const now = this.d.now();
+    this.lookBack();
     if (!this.book.on()) { this.d.log("turned off"); this.quit = 0; this.stop("off"); return; }
     this.readExperiment();
     const held = this.held;
@@ -176,6 +178,15 @@ export class Worker {
     this.lives.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
     this.writeState();
+  }
+
+  // What another program still writes into an authorized_keys that was replaced a while ago (keysfile.js), at each look:
+  // after a longer gap nothing of it is put in any more, only said. It waits for no lock: the next look does it.
+  lookBack() {
+    let why = null;
+    try { lookBack(this.d.keysFile, this.book.lock, { now: this.d.now }); } catch (e) { if (e.held) return; why = said(e); }
+    if (why && why !== this.backWhy) this.d.log("what was added to the authorized_keys from before can't be seen to:", why);
+    this.backWhy = why;
   }
 
   // --- the home network ---
@@ -232,7 +243,7 @@ export class Worker {
       const phones = this.homePhones(), look = () => entriesIn(textOf(this.d.keysFile), phones, this.how());
       let all = look();
       const wrong = () => [...all.values()].some((x) => x.nets.some((n) => n !== net));
-      if (wrong()) try { change(this.d.keysFile, (text) => withRange(text, phones, net, this.how()), this.book.lock, { most }); all = look(); } catch (e) { why = said(e); }
+      if (wrong()) try { change(this.d.keysFile, (text) => withRange(text, phones, net, this.how()), this.book.lock, { most, now: this.d.now }); all = look(); } catch (e) { why = said(e); }
       const rows = [...all];
       this.home.open = net ? !wrong() : rows.some(([, x]) => x.nets.some(Boolean));
       this.home.hand = rows.filter(([id, x]) => x.hand && onList(phones.get(id))).map(([id]) => id);
@@ -361,7 +372,7 @@ export class Worker {
     } catch (e) { this.notNow(e, held); }
   }
 
-  keys(want, add = false, most = undefined) { return change(this.d.keysFile, want instanceof Map ? want : new Map(want), this.book.lock, { add, most }); }
+  keys(want, add = false, most = undefined) { return change(this.d.keysFile, want instanceof Map ? want : new Map(want), this.book.lock, { add, most, now: this.d.now }); }
 
   async see() {
     if (this.stopped) return;

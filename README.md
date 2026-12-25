@@ -1395,7 +1395,7 @@ folder under `$TMPDIR` for `--file` secrets and removes it when the command ends
 **Herdr on your phone** (Settings > Phone; macOS, off until you turn it on, and nothing
 below happens before) keeps `~/.herdr/phone/` (`0700`): the switch, `phones.json` (your phones'
 names and public keys, the removed ones too), `options.json` (Keep this Mac awake, and which workspaces are off for phones), `switched.json` (that a switch was written, what was off, and the folders each of those had), `state.json`, `worker.log`, a
-note of keys it had to leave in the file below (`keys-kept.json`, until the page has said it), a copy
+note of keys it had to leave in the file below, that may be missing from it, or that another program's change to it was lost (`keys-kept.json`, with the times, until the page has said it), a copy
 of the program that answers phones (`app/`, `line`, `serve`), its sockets (`run/`), where that copy
 is updated from (`source`), the Node it last ran with (`node`), the sizes it has to give back to sessions (`fitted.json`),
 Herdr's colors (`colors.json`), the version of Herdr's core it last tried out (`engine.json`), the last 100
@@ -1417,7 +1417,10 @@ What that costs: a lost phone you remove on Tailscale's admin page still gets in
 until you remove it on this Mac. The switch leaves a line you changed by hand as it is. Emptying or
 deleting that file cuts the phones off after about 10 seconds. A removed phone's
 line stays and only says so. Your other lines are never touched, and a line you take out isn't put
-back. While on, every 3 seconds (every 30 while your home network is switched off) it asks `scutil` which networks this Mac is in, and every 10 seconds
+back. When Herdr changes that file, the one from before keeps a second name in `~/.herdr/phone/keys-old/` for 10 minutes
+(longer while Herdr's part for phones is off, until `herdr-ws-phone` runs again). A key that a program with that one still open
+adds to it goes into the new file while Herdr has watched it all the time. After a crash or a sleep, or when another program
+saved a file of its own there in the same microseconds, Settings > Phone says that a key may be missing, or that that change was lost. While on, every 3 seconds (every 30 while your home network is switched off) it asks `scutil` which networks this Mac is in, and every 10 seconds
 it runs `tailscale status`, `netstat`, `dseditgroup` (whether Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
 while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
 cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`), Herdr's own files

@@ -98,8 +98,7 @@ async function main() {
     Promise.race([w.stop(code === 0 ? "off" : null), late]).catch(() => {}).then(() => setTimeout(() => process.exit(code), Math.max(150, settling())));
   };
   const ended = () => { if (w.quit !== null) { const c = w.quit; w.quit = null; end(c); } };
-  process.on("SIGTERM", () => end(w.book.on() ? 3 : 0));
-  process.on("SIGINT", () => end(w.book.on() ? 3 : 0));
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => end(w.book.on() ? 3 : 0));
   process.on("unhandledRejection", (e) => log("unhandled:", String(e?.stack ?? e)));
   if (!w.book.on()) { log("it's off"); w.stop("off"); process.exit(0); }
   await w.start();

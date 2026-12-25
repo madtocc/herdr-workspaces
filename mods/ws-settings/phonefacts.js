@@ -13,7 +13,7 @@
 //   homeAsk    "on" | "off" | "here" while that runs; homeBad: { to, why } of the last one that was refused
 //   did        what didView() makes of did.json, or null while it isn't read
 //   workspaces what workspacesView() makes of the switches, or null while the switcher's list isn't there
-//   ui         { code, just, ren, rem, menu, gone, taken, kept }: what's open on the page
+//   ui         { code, just, ren, rem, menu, gone, taken, kept, missing, lost }: what's open on the page
 
 import { arrange } from "./arrange.js";
 import { cleanHidden } from "./hiddenwsfacts.js";
@@ -43,6 +43,11 @@ export function lastWords(at, now) {
 export const leftWords = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `Ends in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
 const joined = (list) => (list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list.at(-1)}` : list[0]);
+// When it happened, once or more often: "today at 10:32", "on 2 December and today at 10:32", "between … and …".
+function timesWords(ats, now) {
+  const all = [...new Set([...ats].sort((a, b) => a - b).map((at) => (daysAgo(at, now) > 1 ? `on ${dateWords(at, now)}` : whenWords(at, now))))];
+  return all.length > 2 ? `between ${all[0].replace(/^on /, "")} and ${all.at(-1).replace(/^on /, "")}` : joined(all);
+}
 export const listed = (phones) => (Array.isArray(phones) ? phones : []).filter((p) => p && p.confirmed && !p.removed);
 // Phones whose line was taken out of Remote Login's list by hand, and the page hasn't said so yet.
 export const takenOut = (phones) => (Array.isArray(phones) ? phones : []).filter((p) => p && p.confirmed && p.removed && p.how === "line" && !p.told);
@@ -165,6 +170,7 @@ function updateWhy(said, home) {
 
 // Amber boxes, at the top, only when something is wrong.
 function boxes(s) {
+  const keyNames = (l) => (l.length > 20 ? `${l.slice(0, 20).join(", ")} and ${l.length - 20} more` : l.join(", "));
   const out = [], err = (what) => (s.error?.what === what ? s.error.text : null);
   if (s.on && !s.alive && !s.busy) out.push({ id: "dead", title: "Herdr's part for phones isn't running", body: err("start") ?? (s.noNode ? "It needs Node 20.6 or newer, and there's none on this Mac. No phone gets in until it runs." : "No phone gets in until it runs."), button: { label: "Start it", act: "start", kind: "primary" } });
   else if (s.on && s.busy === "start") out.push({ id: "dead", title: "Herdr's part for phones isn't running", body: "Starting it…" });
@@ -173,7 +179,9 @@ function boxes(s) {
   if (s.phones === null || trouble?.list) out.push({ id: "list", title: "The list of your phones can't be read", body: "No phone gets in until it can. It's the file ~/.herdr/phone/phones.json." });
   if (trouble?.keys) out.push({ id: "keys", title: "This Mac's list for Remote Login can't be changed", body: "Until it can, no phone can be added. It's the file ~/.ssh/authorized_keys." });
   if (s.alive && s.state?.emptied) out.push({ id: "emptied", title: "No phone can get in", body: "~/.ssh/authorized_keys, the file that lets them in, is empty or gone. Put it back and they get in again. Adding a phone instead takes the ones listed here off the list." });
-  if (s.ui.kept?.length) out.push({ id: "kept", title: "A key may still be in ~/.ssh/authorized_keys", body: `It changed while Herdr was writing it, so a key you took out or changed just then may still be in it: ${s.ui.kept.join(", ")}. Remove that line if you meant to.` });
+  if (s.ui.kept?.length) out.push({ id: "kept", title: "A key may still be in ~/.ssh/authorized_keys", body: `It changed while Herdr was writing it, so a key you took out or changed just then may still be in it: ${keyNames(s.ui.kept)}. Remove that line if you meant to.` });
+  if (s.ui.missing?.length) out.push({ id: "missing", title: "A key may be missing from ~/.ssh/authorized_keys", body: `It changed ${timesWords(s.ui.missing.map((m) => m.at), s.now)} while Herdr was writing it, so a key you added then may not be in it: ${keyNames(s.ui.missing.map((m) => m.name))}. Look in the file first, and add it if it isn't there.` });
+  if (s.ui.lost?.length) out.push({ id: "lost", title: "A change to ~/.ssh/authorized_keys was lost", body: `Another program saved this file in the same moment as Herdr, ${timesWords(s.ui.lost, s.now)}, and that was lost. Check that a key you added is there, and that one you took out is gone.` });
   if (s.alive && s.state?.typing?.ok === false && s.state.typing.why === "engine") out.push({ id: "typing", title: "Phones can't type right now", body: "An update of Herdr changed its live sessions. You can still look at them, and answer specs and decisions. An update of Workspaces brings typing back.", button: { label: "Open Updates", act: "open-updates" } });
   if (trouble?.update) out.push({ id: "update", title: "Herdr's part for phones wasn't updated", body: `Your phones get in as before. ${updateWhy(trouble.update, s.home)}` });
   for (const p of s.ui.taken ?? []) out.push({ id: `taken-${p.id}`, title: `${p.name}'s line was taken out`, body: `It's gone from this Mac's list for Remote Login, so this phone can't get in any more${homeOf(s)?.on ? ", not even in your home network, where Tailscale's admin page wouldn't have cut it off" : ""}. You can add it again.` });
