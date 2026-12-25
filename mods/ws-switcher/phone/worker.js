@@ -7,13 +7,17 @@
 //
 // look() runs each second and is what keeps everything true, whoever changed it: the switch, the experiment, the list
 // (the command writes it too), and authorized_keys (a person may edit it). see() runs every 10 seconds, for what's around.
+//
+// A phone comes in over Tailscale, and from one home network while the person's switch for that is on and this Mac is in it
+// (home.json, homenet.js). Then that network's range stands in the phones' entries in authorized_keys. weigh() decides it.
 
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Book, write, onList, cleanName, freeName } from "./book.js";
-import { change, lineFor, ours, look as lookAt, FROM } from "./keysfile.js";
+import { change, lineFor, ours, look as lookAt, entryOf, entriesIn, withRange, opened, textOf, FROM } from "./keysfile.js";
+import { readNetworks, judge, inside } from "./homenet.js";
 import { newId, oneTimeKey, codeText, p256 } from "./code.js";
 import { qr } from "./qr.js";
 import { Line, CALL, callOf } from "./line.js";
@@ -33,16 +37,25 @@ const GONE = 1000;              // how long a phone's line has to be missing, in
 const EMPTY = 10000;            // how long authorized_keys has to be empty or gone before the phones on the list are cut off
 const CONFIRM = 90000;          // how long a phone that was added has to come in with its own key
 const LINES = 8;                // open lines of one phone
+const NETWORK = 3000;           // how often the networks are looked at while nothing seems to have changed
+const IDLE = 30000;             // the same while the home network is switched off: only the page shows them then
+const WHOLE = 5000;             // how long a network just joined may take to say which one it is
+const DEAF = 10000;             // how long there may be no answer about the networks before home is closed
+const TRIES = 4;                // how often a look waits 25 ms for another program that holds the lock: it has lines to end
+const HELD = 10000;             // how long another program may hold it before the page says that authorized_keys can't be changed
 const BEAT = 10000;             // state.json is written at least this often: the page takes an older one for a stopped worker
 
 const said = (e) => e?.code ?? String(e?.message ?? e);
 
 export class Worker {
   // d: { dir, keysFile, settingsFile, user, port, hostKey(), ask({ signal }), around(), notify(title, body, group), awake,
-  //      now, log, build, from, confirm, silence, crash } and what reads.js takes: { home, appHome, socket(), bin, node, linger }
+  //      now, log, build, from, confirm, silence, crash, network: { key(), look() } (around.js; without it there's no home network),
+  //      ranges (what a home network has to be in, for a test) } and what reads.js takes: { home, appHome, socket(), bin, node, linger }
   constructor(d) {
     this.d = { now: Date.now, log() {}, notify() {}, port: 22, from: FROM, confirm: CONFIRM, ...d };
-    this.book = new Book(d.dir);
+    this.book = new Book(d.dir, d.ranges);
+    this.net = null;          // the home network's range while phones may come in from it
+    this.home = { open: false, hand: [], free: new Set(), turn: 0 }; // open, hand: what the entries say. free: phones that are let in as sshd does
     this.lines = new Map();   // phone id -> Set of Line
     this.last = new Map();    // phone id -> when it last connected, not written down yet
     this.socks = new Map();   // id -> { server, ready }
@@ -53,6 +66,9 @@ export class Worker {
     this.emptySince = null;   // since when authorized_keys has been empty or gone, with a phone on the list
     this.emptied = false;     // it has been so for long enough: no phone is let in
     this.trouble = { list: null, keys: null, update: null, switches: null };
+    this.held = null;         // since when another program has held the lock, at each look that needed it
+    this.begun = false;       // start() has looked at the networks and the entries: only then weigh() may close anything
+    this.ready = new Promise((r) => { this.begin = r; });
     this.experiment = false;
     this.unread = 0;
     this.things = { tailscale: { state: "off", ends: null, address: null }, remoteLogin: { on: false, allowed: true }, plugged: false };
@@ -83,7 +99,14 @@ export class Worker {
     this.decides.look();
     this.nameMac();
     await this.listen("control", (s) => this.command(s));
-    await this.see(); // first, so the page doesn't read for a moment that everything is off
+    if (this.d.network) { // before see(), which may wait for Tailscale: a phone at home would hear meanwhile that it's shut
+      await this.seeNetwork();
+      const h = this.book.home(); // in no network it stays as the entries say: nobody can reach this Mac there
+      try { if (h && !this.deaf && !judge(this.found, h).now && this.entries().some((x) => x.nets.includes(h.net))) this.net = h.net; } catch {}
+    }
+    this.begun = true;
+    this.begin();
+    await this.see(); // before look(), so the page doesn't read for a moment that everything is off
     this.look();
   }
 
@@ -123,12 +146,14 @@ export class Worker {
     const now = this.d.now();
     if (!this.book.on()) { this.d.log("turned off"); this.quit = 0; this.stop("off"); return; }
     this.readExperiment();
+    const held = this.held;
+    this.held = null; // set again below when it's still so
     let list = [];
     try { list = this.book.phones(); this.trouble.list = null; } catch (e) { if (!this.trouble.list) this.d.log("the list of phones can't be read:", said(e)); this.trouble.list = said(e); }
     if (!this.experiment || this.trouble.list) this.closeAll(this.experiment ? "not-running" : "off", this.experiment ? null : "off");
     else {
       this.say(null);
-      this.takenOut(list);
+      this.takenOut(list, held);
       list = this.book.phones();
       for (const [id, set] of this.lines) {
         const p = list.find((x) => x.id === id);
@@ -138,7 +163,12 @@ export class Worker {
       for (const p of list) if (!p.removed && !this.socks.has(p.id) && (p.confirmed || this.pending.has(p.id))) this.listenFor(p.id);
       for (const c of this.codes.values()) if (now >= c.end) this.endCode(c, "ended");
       for (const [id, w] of this.pending) if (now >= w.until) this.dropPending(id, w);
-      this.tidy(list);
+      this.tidy(list, held);
+    }
+    if (this.d.network) {
+      const on = Boolean(this.book.home());
+      if (((this.deaf || this.unsure) && (on || Math.abs(now - this.movedAt) < DEAF)) || Math.abs(now - this.netAt) >= (on ? NETWORK : IDLE) || this.d.network.key() !== this.netKey) this.seeNetwork().then(() => this.weigh());
+      this.weigh();
     }
     this.noteLast();
     this.trouble.switches = this.book.options().off ? null : "unread"; // then no workspace is on, and the page says so
@@ -146,6 +176,107 @@ export class Worker {
     this.lives.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
     this.writeState();
+  }
+
+  // --- the home network ---
+
+  // Asks which networks this Mac is in: at once when an address changed, and by itself, never behind Tailscale's command.
+  // One that doesn't come back is no answer either, since it was asked, and the next look asks anew.
+  seeNetwork() {
+    return this.seeing ??= (async () => {
+      const at = this.netAt = this.d.now();
+      let found = null, name = null, late;
+      try { const key = this.d.network.key(); if (key !== this.netKey) this.movedAt = at; this.netKey = key; const r = await Promise.race([this.d.network.look(), new Promise((done) => { late = setTimeout(done, DEAF, null); })]); if (r) { found = readNetworks(r.text, this.d.ranges); name = r.name ?? null; } } catch {}
+      clearTimeout(late);
+      if (found) { this.found = { ...found, name }; this.deaf = null; } else { this.found ??= null; this.deaf ??= at; }
+    })().finally(() => { this.seeing = null; });
+  }
+
+  // Whether phones may come in from the home network now, and all that follows. Open lines go first: they wait for no file.
+  // most: how often to wait 25 ms for another program that holds authorized_keys; the next look tries again.
+  weigh(most = 0) {
+    if (this.stopped || !this.begun || this.found === undefined) return;
+    let h = this.book.home(), net = null;
+    const now = this.d.now(), v = judge(this.found, h), was = this.net, stay = h && was === h.net ? was : null;
+    if (v.here || v.sure) this.unsure = null;
+    else if (v.now) this.unsure ??= now;
+    if (h && !(this.deaf && Math.abs(now - this.deaf) >= DEAF)) { // abs: a clock that's set back makes no wait longer
+      if (v.here) net = v.here.net;
+      else if (!v.now || (!v.sure && Math.abs(now - this.unsure) < WHOLE)) net = stay;
+    }
+    if (h) {
+      const at = v.here ? { net: v.here.net, at: v.here.at } : {}, is = { ...h, ...at, name: this.found ? this.found.name : h.name };
+      if (JSON.stringify(is) !== JSON.stringify(h)) try { this.book.changeHome((x) => (x && x.router === h.router && x.hw === h.hw ? is : undefined), 0); h = is; } catch {}
+    }
+    this.net = net;
+    if (was !== net) this.d.log(net ? "phones may come in from the home network" : "phones may come in over Tailscale only");
+    for (const [id, set] of this.lines) for (const line of set) if (this.shut(id, line) || (line.from === null && was && was !== net && !this.home.free.has(id))) line.end("home");
+    const said = JSON.stringify(this.homeFor(h));
+    if (this.homeSaid !== undefined && this.homeSaid !== said) this.reads.gate.nudge("home");
+    this.homeSaid = said;
+    this.setEntries(most);
+  }
+
+  how() { return { dir: this.d.dir, from: this.d.from, ranges: this.d.ranges }; }
+  // The phones whose entries follow: those that came in with their own key, and removed ones, so they hear so at home too.
+  homePhones() { return new Map(this.book.phones().filter((p) => p.confirmed || p.removed).map((p) => [p.id, p])); }
+  entries() { return [...entriesIn(textOf(this.d.keysFile), this.homePhones(), this.how()).values()]; }
+  setEntries(most) {
+    const net = this.net;
+    let why = null;
+    try {
+      const phones = this.homePhones(), look = () => entriesIn(textOf(this.d.keysFile), phones, this.how());
+      let all = look();
+      const wrong = () => [...all.values()].some((x) => x.nets.some((n) => n !== net));
+      if (wrong()) try { change(this.d.keysFile, (text) => withRange(text, phones, net, this.how()), this.book.lock, { most }); all = look(); } catch (e) { why = said(e); }
+      const rows = [...all];
+      this.home.open = net ? !wrong() : rows.some(([, x]) => x.nets.some(Boolean));
+      this.home.hand = rows.filter(([id, x]) => x.hand && onList(phones.get(id))).map(([id]) => id);
+      this.home.free = new Set(rows.filter(([, x]) => !x.nets.length && !x.mark).map(([id]) => id));
+    } catch (e) { why = said(e); if (net) this.home.open = false; }
+    if (why && why !== this.home.why) this.d.log("the home network in authorized_keys:", why);
+    this.home.why = why;
+  }
+
+  // Whether a line may not go on: it came neither over Tailscale nor from the home network while that's open. An SSH
+  // connection from before keeps what it signed in with, so sshd's own look at the address isn't enough. A phone whose
+  // entries were all changed by hand, with no mark of ours, is let in as sshd does. One that was added and hasn't come in
+  // yet comes over Tailscale only, or it would be confirmed over home.
+  shut(id, line) {
+    if (!this.d.network || !line.from || inside(this.d.from, line.from)) return false;
+    if (this.pending.has(id)) return true;
+    if (this.home.free.has(id)) return false;
+    return !(this.net && inside(this.net, line.from));
+  }
+
+  // What a phone is told in hello.
+  homeFor(h) { return h ? { net: h.net, at: h.at, name: h.name, port: this.d.port } : null; }
+  homeState() {
+    const h = this.d.network ? this.book.home() : null, v = judge(this.found, h);
+    return { on: Boolean(h), router: h?.router ?? null, here: Boolean(v.here), open: this.home.open, now: v.now, hand: this.home.hand };
+  }
+
+  // The switch: "on" takes the network this Mac is in, "here" another one instead of the one it has, "off". "on" while
+  // it's on changes nothing, and neither does "here" while it's off.
+  async setHome(to) {
+    const no = (why) => ({ ok: false, why }), turn = ++this.home.turn;
+    if (!this.d.network) return no("none");
+    const put = (fn) => { try { this.book.changeHome(fn, 40); return true; } catch (e) { this.d.log("the home network's switch:", said(e)); return false; } };
+    if (to === "off") { if (!put(() => null)) return no("keys"); }
+    else if (Boolean(this.book.home()) === (to === "here")) {
+      await this.seeing; // one that began before the press may not know this network yet
+      await this.seeNetwork();
+      if (this.stopped) return no("not-running");
+      const { pick, now } = this.deaf ? {} : judge(this.found, null);
+      if (!pick) return no(now?.why ?? "none");
+      // Not when the switch was pressed again meanwhile: the last press counts.
+      if (turn === this.home.turn && !put((h) => (Boolean(h) === (to === "here") ? { v: 1, on: true, router: pick.router, hw: pick.hw, net: pick.net, at: pick.at, name: this.found.name } : undefined))) return no("keys");
+    }
+    if (!this.begun) { await this.ready; if (this.stopped) return no("not-running"); }
+    this.found ??= null;
+    this.weigh(40);
+    this.writeState();
+    return this.home.why ? no("keys") : { ok: true, home: this.homeState() };
   }
 
   // The experiment in the settings file. Off there counts at once; a file that's gone or can't be read, after two looks
@@ -162,11 +293,11 @@ export class Worker {
   // the worker look too, so the number of looks says nothing. An empty file, one that isn't there and one that can't be
   // read remove nobody. But one that stays empty or gone lets no phone in, also none that's connected: someone who empties
   // it may mean just that.
-  takenOut(list) {
+  takenOut(list, held) {
     let there;
     try { there = lookAt(this.d.keysFile); this.trouble.keys = null; }
     catch (e) { if (!this.trouble.keys) this.d.log("authorized_keys can't be read:", said(e)); this.trouble.keys = said(e); this.missed.clear(); this.notEmptied(); return; }
-    const now = this.d.now(), was = this.missed;
+    const now = this.d.now(), was = this.missed, gone = [];
     this.missed = new Map();
     if (there.empty && list.some(onList)) {
       this.emptySince ??= now;
@@ -177,17 +308,28 @@ export class Worker {
       if (!onList(p) || there.lines.has(p.id)) continue;
       const m = was.get(p.id), since = m?.stamp === there.stamp ? m : { at: now, stamp: there.stamp };
       this.missed.set(p.id, since);
-      if (now - since.at < GONE) continue;
-      this.d.log(`${p.id}: its line was taken out of authorized_keys, so it's removed`);
-      this.book.edit(p.id, (x) => { if (!x.removed) Object.assign(x, { removed: this.d.now(), how: "line" }); });
+      if (now - since.at >= GONE) gone.push(p.id);
     }
+    if (!gone.length) return;
+    try {
+      this.book.change((l) => { for (const x of l) if (gone.includes(x.id) && !x.removed) Object.assign(x, { removed: this.d.now(), how: "line" }); }, TRIES);
+      for (const id of gone) this.d.log(`${id}: its line was taken out of authorized_keys, so it's removed`);
+    } catch (e) { this.notNow(e, held); }
+  }
+
+  // Something of the looks above couldn't be written; the next look tries again. Another program holds the lock for a moment
+  // now and then, so that's said only once it has done so for long. held: since when, as the look before this one had it.
+  notNow(e, held) {
+    const now = this.d.now();
+    if (e.held) this.held ??= held ?? now;
+    if (!e.held || Math.abs(now - this.held) >= HELD) this.trouble.keys = said(e);
   }
 
   notEmptied() { this.emptySince = null; this.emptied = false; }
 
   // Our lines that shouldn't be as they are: what a code or a half-added phone left goes, a removed phone's says so. No
   // line is added here, and the line of a phone that may come in isn't touched.
-  tidy(list) {
+  tidy(list, held) {
     if (this.trouble.keys) return;
     const want = new Map();
     try {
@@ -202,14 +344,15 @@ export class Worker {
         if (p && !p.removed) continue;
         // The same phone may be here again under a new id, and sshd takes the first line with a key: then the old one goes.
         const again = p && list.some((x) => !x.removed && x.lineKey === p.lineKey);
-        const line2 = p && !again ? lineFor({ id, key: p.lineKey, kind: "removed", dir: this.d.dir, from: this.d.from }) : null;
+        if (p && !again && entryOf(line, p, this.how())?.kind === "removed") continue; // weigh() sees to the range in it
+        const line2 = p && !again ? lineFor({ id, key: p.lineKey, kind: "removed", dir: this.d.dir, from: opened(this.d.from, this.net) }) : null;
         if (line !== line2) want.set(id, line2);
       }
-      if (want.size) this.keys(want);
-    } catch (e) { this.trouble.keys = said(e); }
+      if (want.size) this.keys(want, false, TRIES);
+    } catch (e) { this.notNow(e, held); }
   }
 
-  keys(want, add = false) { return change(this.d.keysFile, want instanceof Map ? want : new Map(want), this.book.lock, { add }); }
+  keys(want, add = false, most = undefined) { return change(this.d.keysFile, want instanceof Map ? want : new Map(want), this.book.lock, { add, most }); }
 
   async see() {
     if (this.stopped) return;
@@ -223,7 +366,8 @@ export class Worker {
     try { phones = this.open() && this.book.phones().some(onList); } catch {}
     const { tailscale, remoteLogin } = this.things;
     for (const k of this.outages.look(this.d.now(), { tailscale: tailscale.state === "on", login: remoteLogin.on }, phones)) {
-      this.d.notify(k === "tailscale" ? "Tailscale is off on this Mac" : "Remote Login is off on this Mac", "Your phones can't reach it, and you can't switch it on from away.", `phone-${k}`);
+      const home = k === "tailscale" && remoteLogin.on && this.d.network && this.book.home();
+      this.d.notify(k === "tailscale" ? "Tailscale is off on this Mac" : "Remote Login is off on this Mac", home ? "Your phones get in only at home now, and you can't switch it on from away." : "Your phones can't reach it, and you can't switch it on from away.", `phone-${k}`);
     }
     this.writeState();
   }
@@ -236,7 +380,7 @@ export class Worker {
       tailscale: { state: tailscale.state, ends: tailscale.ends }, remoteLogin, plugged,
       code: c ? { id: c.id, by: c.by, state: c.state, end: c.end ?? null, kind: c.kind ?? null, why: c.why ?? null, phone: c.phone ?? null } : null,
       online: [...this.lines].filter(([, set]) => [...set].some((l) => l.hello && !l.over)).map(([id]) => id),
-      emptied: this.emptied, typing: this.trial.typing(), trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {},
+      emptied: this.emptied, typing: this.trial.typing(), trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {}, home: this.homeState(),
     };
   }
   writeState() {
@@ -293,12 +437,20 @@ export class Worker {
     line.start((f) => {
       const begins = first;
       first = false;
+      if (begins) {
+        // Where it came from, in the script's own first frame, which nothing of a phone's can come before. null: the script
+        // from before, which says its number alone. Anything else than a number and one address is "?", which is nowhere.
+        const [, n, a] = (f.kind === 0 && /^(\d{8})(?: (\S+))?$/.exec(f.payload.toString("latin1"))) || [];
+        line.from = n && a === undefined ? null : net.isIP(a ?? "") ? a : "?";
+        if (this.shut(id, line)) return line.end(this.refuse(id) ?? "home");
+      }
       if (f.kind === 0) { if (begins) this.left.heard(line, id, f.payload).catch(() => {}); return; }
       if (f.kind !== CALL) return line.onFrame?.(f);
       const o = callOf(f.payload);
       if (!o) return line.close();
       const word = this.refuse(id); // an SSH connection from before keeps the command it signed in with, so it's asked here too
       if (word) return word === "removed" ? line.cut(word) : line.end(word);
+      if (this.shut(id, line)) return line.end("home");
       if (o.call === "hello") line.hello = true;
       // Until its hello confirms it, a phone gets nothing else: it isn't on the list, and nobody was told of it.
       else if (!this.phone(id)?.confirmed) return line.say({ re: o.id, error: "unconfirmed" });
@@ -329,14 +481,13 @@ export class Worker {
     } else this.last.set(phone.id, now);
     this.did.connected(phone, was, [...this.lines.get(phone.id) ?? []].filter((l) => l.hello && !l.over).length > 1);
     setImmediate(() => this.writeState());
-    return { v: 1, now: this.d.now(), phone: phone.id, name: phone.name, can: this.gate.names(), herdr: await this.reads.engine.known() };
+    return { v: 1, now: this.d.now(), phone: phone.id, name: phone.name, can: this.gate.names(), herdr: await this.reads.engine.known(), home: this.homeFor(this.d.network ? this.book.home() : null) };
   }
   // When it last connected: kept in memory until the next look, one write for all.
   noteLast() {
     if (!this.last.size || this.trouble.list) return;
     const now = [...this.last];
-    this.last.clear();
-    try { this.book.change((l) => { let any = false; for (const [id, at] of now) { const p = l.find((x) => x.id === id); if (p && !p.removed && at > (p.last ?? 0)) { p.last = at; any = true; } } return any ? l : false; }); } catch {}
+    try { this.book.change((l) => { let any = false; for (const [id, at] of now) { const p = l.find((x) => x.id === id); if (p && !p.removed && at > (p.last ?? 0)) { p.last = at; any = true; } } return any ? l : false; }, 0); this.last.clear(); } catch {} // another program holds the list: at the next look
   }
 
   // --- adding a phone ---
@@ -505,6 +656,7 @@ export class Worker {
       if (mine) this.dropCode();
       return { ok: true, stopped: mine };
     }
+    if (o.op === "home" && ["on", "off", "here"].includes(o.to)) return this.setHome(o.to);
     if (o.op === "look") { this.look(); if (!this.stopped) await this.see(); return { ok: true, state: this.state() }; }
     return { ok: false, why: "unknown" };
   }

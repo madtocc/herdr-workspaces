@@ -14,11 +14,16 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { locked, read, write } from "./book.js";
+import { isNet } from "./homenet.js";
 
 const OURS = /^(?![ \t]*#).* herdr-phone:([cp][0-9a-f]{10})\r?$/;
 // One of ours that was altered on the way: it starts our `line` for an id of ours, whatever stands behind it.
-const LIKE_OURS = /^(?![ \t]*#).*\/line' [cp][0-9a-f]{10}/;
+const LIKE_OURS = /^(?![ \t]*#).*\/line' ([cp][0-9a-f]{10})/;
 export const FROM = "100.64.0.0/10,fd7a:115c:a1e0::/48"; // Tailscale's addresses, nothing else gets as far as the key
+// Behind them, while a phone may come in from the home network: this mark and that network's range. The mark lets nobody
+// in, it's a pattern that can only refuse. It says that the range is from here, so that it can be taken out again.
+const MARK = "!herdr-home", RANGE = new RegExp(`,${MARK},([\\d./]+)"`);
+export const opened = (from, range) => (range ? `${from},${MARK},${range}` : from);
 
 // kind: "live" starts `line` for this id; "used" and "removed" only say so.
 export function lineFor({ id, key, kind, dir, from = FROM, end = null }) {
@@ -55,6 +60,41 @@ export function look(file) {
   return { lines, empty: !text.trim(), stamp: st ? `${st.ino} ${st.mtimeNs} ${st.size} ${text.length}` : "none" };
 }
 export const ours = (file) => look(file).lines;
+
+// A phone's entry when it's exactly as lineFor() writes it: { kind, net (the home network's range in it, or null) }. null:
+// somebody changed it by hand. how: { dir, from, ranges }.
+export function entryOf(line, p, { dir, from = FROM, ranges }) {
+  const net = RANGE.exec(line)?.[1] ?? null;
+  if (net && !isNet(net, ranges)) return null;
+  for (const kind of ["live", "removed"]) {
+    try { if (line === bytes(lineFor({ id: p.id, key: p.lineKey, kind, dir, from: opened(from, net) }))) return { kind, net }; } catch {}
+  }
+  return null;
+}
+// The same phone's entry may be there more than once (someone copied it), and sshd goes on to the next when one refuses:
+// so each is looked at by itself. phones: Map id -> phone. Answers Map id -> { nets (of each that's ours), hand (one was
+// changed by hand), mark (one has our mark) }.
+export function entriesIn(text, phones, how) {
+  const all = new Map();
+  for (const l of text.split("\n")) {
+    const id = (OURS.exec(l) ?? LIKE_OURS.exec(l))?.[1], p = phones.get(id);
+    if (!p) continue;
+    const e = entryOf(l, p, how), x = all.get(id) ?? { nets: [], hand: false, mark: false };
+    if (e) x.nets.push(e.net); else x.hand = true;
+    if (l.includes(MARK)) x.mark = true;
+    all.set(id, x);
+  }
+  return all;
+}
+// The same text with this range (null: none) in each entry that's ours, in its place. Nothing is added or taken out.
+export function withRange(text, phones, range, how) {
+  if (range && !isNet(range, how.ranges)) throw new Error("not a range for authorized_keys");
+  return text.split("\n").map((l) => {
+    const p = phones.get(OURS.exec(l)?.[1]), e = p ? entryOf(l, p, how) : null;
+    return e && e.net !== range ? bytes(lineFor({ id: p.id, key: p.lineKey, kind: e.kind, dir: how.dir, from: opened(how.from ?? FROM, range) })) : l;
+  }).join("\n");
+}
+export const textOf = (file) => (read(target(file)) ?? Buffer.alloc(0)).toString("latin1");
 
 // want: Map id -> line (null: take it out). Ids not in it stay as they are. The same id twice (someone copied the line)
 // becomes one.
@@ -122,20 +162,26 @@ function carryOver({ fd, before, file, lock, carried }, last) {
 
 // The old files that are still to be looked at once more. A program that ends before that does it on its way out.
 const old = new Set();
-function lastLook(o) {
-  if (!old.delete(o)) return;
+// most: 0 in a worker that runs, which has lines to end meanwhile: it tries again a second later, for 10 seconds.
+function lastLook(o, most) {
+  if (!old.has(o)) return;
   clearTimeout(o.timer);
-  try { locked(o.lock, () => carryOver(o, true)); } catch (e) { console.error(`authorized_keys: a change another program made just now may be missing: ${e.message}`); }
-  finally { try { fs.closeSync(o.fd); } catch {} }
+  let why = null;
+  try { locked(o.lock, () => carryOver(o, true), most); } catch (e) { why = e; }
+  if (why && most === 0 && ++o.tries < 10) { o.timer = setTimeout(() => lastLook(o, 0), LATER); return; }
+  old.delete(o);
+  if (why) console.error(`authorized_keys: a change another program made just now may be missing: ${why.message}`);
+  try { fs.closeSync(o.fd); } catch {}
 }
 process.on("exit", () => { for (const o of [...old]) lastLook(o); });
 // For a program that's about to end: how long it should wait for that look (ms).
 export const settling = () => (old.size ? LATER + 100 : 0);
 const LATER = 1000;
 
-// Changes the file, or leaves it exactly as it was and throws. between and renamed: for tests, called right before the last
+// Changes the file, or leaves it exactly as it was and throws. want: as for edit(), or what makes the new text of the one
+// that's there. most: as for locked(). between and renamed: for tests, called right before the last
 // look and right after the rename (with the old file, open for writing at its end).
-export function change(file, want, lock, { add = false, between = () => {}, renamed = null } = {}) {
+export function change(file, want, lock, { add = false, most, between = () => {}, renamed = null } = {}) {
   return locked(lock, () => {
     for (let tries = 1; tries <= 20; tries++) {
       const real = target(file);
@@ -146,7 +192,7 @@ export function change(file, want, lock, { add = false, between = () => {}, rena
       try {
         try { if (st) fd = fs.openSync(real, "r"); } catch (e) { if (e.code === "ENOENT") continue; throw e; } // gone just now
         const before = fd === null ? null : readOpen(fd);
-        const after = Buffer.from(edit((before ?? Buffer.alloc(0)).toString("latin1"), want, add), "latin1");
+        const text = (before ?? Buffer.alloc(0)).toString("latin1"), after = Buffer.from(typeof want === "function" ? want(text) : edit(text, want, add), "latin1");
         if (after.equals(before ?? Buffer.alloc(0))) return { tries, changed: false };
         if (!before && !fs.existsSync(path.dirname(file))) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
         const n = fs.openSync(tmp, "wx", 0o600);
@@ -158,15 +204,15 @@ export function change(file, want, lock, { add = false, between = () => {}, rena
         else try { fs.linkSync(tmp, real); } catch (e) { if (e.code === "EEXIST") continue; throw e; } // never over a file that's there now
         if (test !== null) { renamed(test); fs.closeSync(test); }
         if (before) {
-          const o = { fd, before, file, lock, carried: new Set() };
+          const o = { fd, before, file, lock, carried: new Set(), tries: 0 };
           kept = true;
           old.add(o);
-          o.timer = setTimeout(() => lastLook(o), LATER);
+          o.timer = setTimeout(() => lastLook(o, 0), LATER);
           try { carryOver(o, false); } catch {} // the look a second later tries again
         }
         return { tries, changed: true };
       } finally { fs.rmSync(tmp, { force: true }); if (fd !== null && !kept) fs.closeSync(fd); }
     }
     throw new Error("another program keeps writing authorized_keys");
-  });
+  }, most);
 }

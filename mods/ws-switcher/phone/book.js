@@ -7,6 +7,8 @@
 //                 never having been written. off: what it last said, for repairing it. marks: of each one that's off, what
 //                 its workspace.jsonc last said of its folders, so that it stays off under another folder name.
 //   switch        on | off
+//   home.json     { v: 1, on: true, router, hw, net, at, name }: the home network a phone may come in from without Tailscale.
+//                 Not there, or not to be read: none
 //
 // Times are milliseconds. confirmed: when it first came in with its own key; only then it's on the list. removed: it stays
 // here with both its keys. how: "page" (Remove), "line" (its line was taken out of authorized_keys by hand) or
@@ -22,6 +24,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { parseJsonc } from "../specfacts.js";
+import { homeIn } from "./homenet.js";
 
 export const fold = (id) => String(id).normalize("NFC").toLowerCase();
 
@@ -70,7 +73,7 @@ export function locked(lock, fn, most = 400) {
     try { fs.writeFileSync(lock, mine, { flag: "wx", mode: 0o600 }); break; }
     catch (e) {
       if (e.code !== "EEXIST") throw e;
-      const held = () => new Error("another program holds the list of phones");
+      const held = () => Object.assign(new Error("another program holds the list of phones"), { held: true });
       if (i > 400) throw held();
       let word = "", at = Date.now();
       try { word = read(lock)?.toString() ?? ""; at = fs.statSync(lock).mtimeMs; } catch {}
@@ -98,6 +101,7 @@ const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name 
 const alike = (a, b) => Boolean(a && b) && ((a.root !== "" && a.mark !== "root ." && a.mark === b.mark) || fold(a.name) === fold(b.name));
 const stampOf = (file, stat) => { try { const s = stat(file, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}`; } catch (e) { return e.code; } };
 const isFolder = (file) => { try { return fs.lstatSync(file).isDirectory(); } catch { return false; } };
+const aside = (file) => { if (isFolder(file)) fs.renameSync(file, `${file}.was-a-folder-${crypto.randomBytes(3).toString("hex")}`); };
 
 const isPhone = (p) => p && typeof p === "object" && /^p[0-9a-f]{10}$/.test(p.id) && typeof p.name === "string" && typeof p.lineKey === "string" && typeof p.signKey === "string";
 
@@ -110,7 +114,8 @@ export function parseList(text) {
 }
 
 export class Book {
-  constructor(dir) { this.dir = dir; this.lock = `${dir}/lock`; this.seen = null; this.list = []; this.recs = new Map(); }
+  // ranges: what a home network's range has to be in, for a test (homenet.js).
+  constructor(dir, ranges) { this.dir = dir; this.ranges = ranges; this.lock = `${dir}/lock`; this.seen = null; this.list = []; this.recs = new Map(); }
   file(name) { return `${this.dir}/${name}`; }
 
   // The list as the file has it now (read again only when the file changed). No file: no phones yet. Throws when it
@@ -127,19 +132,31 @@ export class Book {
     return this.list;
   }
 
-  // fn gets the list (its own copy) and changes it, or returns another one; false: nothing to write. Answers the list.
-  change(fn) {
+  // fn gets the list (its own copy) and changes it, or returns another one; false: nothing to write. Answers the list. most: as for locked().
+  change(fn, most) {
     return locked(this.lock, () => {
       const list = structuredClone(this.phones()), said = fn(list);
       if (said === false) return this.phones();
       write(this.file("phones.json"), `${JSON.stringify({ v: 1, phones: Array.isArray(said) ? said : list }, null, 1)}\n`);
       return this.phones();
-    });
+    }, most);
   }
   // One phone changed by its id. Answers it, or null when it isn't there.
   edit(id, fn) {
     const one = (l) => l.find((p) => p.id === id);
     return one(this.change((l) => { const p = one(l); return p ? fn(p) : false; })) ?? null;
+  }
+
+  // The home network, or null: the switch is off.
+  home() { try { return homeIn(JSON.parse(read(this.file("home.json"))), this.ranges); } catch { return null; } }
+  // fn gets what the file says then, and answers what it says from now on: null for off, undefined to leave it.
+  changeHome(fn, most) {
+    locked(this.lock, () => {
+      const h = fn(this.home()), file = this.file("home.json");
+      if (h !== undefined) aside(file);
+      if (h) write(file, `${JSON.stringify(h)}\n`);
+      else if (h === null) fs.rmSync(file, { force: true });
+    }, most);
   }
 
   on() { return (read(this.file("switch"))?.toString() ?? "").trim() === "on"; }
@@ -201,7 +218,7 @@ export class Book {
   put({ off, marks }, j) {
     const one = (name, text) => {
       const file = this.file(name);
-      if (isFolder(file)) fs.renameSync(file, `${file}.was-a-folder-${crypto.randomBytes(3).toString("hex")}`);
+      aside(file);
       write(file, text);
     };
     const options = () => j && one("options.json", `${JSON.stringify({ ...j, v: 1, off })}\n`);

@@ -1403,14 +1403,19 @@ locks (`lock`, `one`). Turning it
 on writes `~/Library/LaunchAgents/dev.herdr.ws-phone.plist` and loads it with `launchctl`, so that
 program (Node) runs from then on **also with Herdr closed**, and at each login; it turns on Keep
 running too. **Ports**: Herdr opens none. A phone comes in through macOS's Remote Login (SSH, port
-22), which you switch on yourself in System Settings, over Tailscale; Herdr changes neither's
-settings. **`~/.ssh/authorized_keys`**: adding a phone adds a line, ending in `herdr-phone:` and an
+22), which you switch on yourself in System Settings, over Tailscale (and from your home network, if
+you switch that on); Herdr changes neither's settings. **`~/.ssh/authorized_keys`**: adding a phone adds a line, ending in `herdr-phone:` and an
 id, that lets that phone's key start `~/.herdr/phone/line` and nothing else, from Tailscale's
-addresses only (and, while a code shows, one for the code, for at most 5 minutes). Emptying or
+addresses only (and, while a code shows, one for the code, for at most 5 minutes). If you switch on
+your home network (`herdr-ws-phone home on`; off until you do), the lines of phones you've added also
+get that network's address range, only while this Mac is in it, so they get in there without Tailscale.
+To know it again, Herdr keeps your router's address and hardware address in `~/.herdr/phone/home.json`.
+What that costs: a lost phone you remove on Tailscale's admin page still gets in from your home network
+until you remove it on this Mac. The switch leaves a line you changed by hand as it is. Emptying or
 deleting that file cuts the phones off after about 10 seconds. A removed phone's
 line stays and only says so. Your other lines are never touched, and a line you take out isn't put
-back. While on, every 10 seconds it runs `tailscale status`, `netstat`, `dseditgroup` (whether
-Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
+back. While on, every 3 seconds (every 30 while your home network is switched off) it asks `scutil` which networks this Mac is in, and every 10 seconds
+it runs `tailscale status`, `netstat`, `dseditgroup` (whether Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
 while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
 cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`), Herdr's own files
 about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
@@ -1430,7 +1435,8 @@ anywhere but to your phones, and nothing at all of a workspace you switched off.
 --uninstall`, which `install.sh --uninstall` runs, also takes all its lines out of
 `authorized_keys`. What's left is `~/.herdr/phone`. **Before you take the mods out by hand, run
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on
-getting in with no page to see or remove them.
+getting in with no page to see or remove them. **Before you go back to an older version, run
+`herdr-ws-phone home off`**: an older one doesn't know your home network's range in those lines and leaves it open.
 
 The launcher reads `meta.json` and `~/.herdr/settings.jsonc` when it starts an agent
 in a workspace, to list that workspace's secrets by name, note and rules in its

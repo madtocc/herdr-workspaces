@@ -15,7 +15,8 @@ import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
 import { qr } from "./qr.js";
 import { Frames, message } from "./line.js";
-import { lookAround, Awake, EVERY } from "./around.js";
+import { lookAround, network, Awake, EVERY } from "./around.js";
+import { readNetworks, isNet } from "./homenet.js";
 import { ask, verdict } from "./ask.js";
 import { Worker } from "./worker.js";
 import { socketOf } from "./engine.js";
@@ -30,6 +31,7 @@ function selftest() {
   is(qr(codeText({ end: 1e12, port: 22, address: "100.64.0.1", seed, hostKey: key, user: "sam" })).length >= 41, "the code");
   is(new Frames().feed(message({ call: "hello" })).length === 1, "frames");
   is(parseList('{"v":1,"phones":[]}').length === 0 && verdict('{"can":true,"ok":true}').ok && !verdict("").ok, "the list");
+  is(isNet("192.168.1.0/24") && !isNet("0.0.0.0/0") && readNetworks("<dictionary> {\n}\n").rows.length === 0, "the home network");
   is(typeof Worker === "function", "the worker");
   const spec = fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url));
   is(/herdr-ws-spec/.test(execFileSync(process.execPath, [spec, "help"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] })), "herdr-ws-spec");
@@ -80,12 +82,14 @@ async function main() {
     dir: p.dir, keysFile: p.keysFile, settingsFile: p.settingsFile, user: p.user, build: installedHash(p.dir), log,
     home: p.home, appHome: `${p.home}/.config/herdr-app`, socket: () => socketOf({ ...p, standin: p.own ? null : now() }),
     ...(s ? {
-      port: s.port ?? 22, ...(s.from ? { from: s.from } : {}), hostKey: async () => now().hostKey ?? "", tellText: true,
+      port: s.port ?? 22, ...(s.from ? { from: s.from } : {}), ...(s.ranges ? { ranges: s.ranges } : {}),
+      // network: { text (as scutil prints it), name }, or null for no answer. Without it there's no home network.
+      ...("network" in s ? { network: { key: () => JSON.stringify(now().network ?? null), look: async () => now().network ?? null } } : {}), hostKey: async () => now().hostKey ?? "", tellText: true,
       ask: async ({ signal }) => { const a = now().ask ?? { ok: false, why: "refused" }; for (let t = 0; t < (a.after ?? 0) && !signal.aborted; t += 50) await new Promise((r) => setTimeout(r, 50)); return signal.aborted ? { ok: false, why: "refused" } : a; },
       around: async () => ({ tailscale: null, remoteLogin: null, plugged: null, ...now().around }),
       notify: (title, body) => fs.appendFileSync(`${p.dir}/notified`, `${JSON.stringify({ at: Date.now(), title, body })}\n`),
       awake: { set: (on) => { if (on !== w.wasAwake) { w.wasAwake = on; fs.writeFileSync(`${p.dir}/awake`, String(on)); } } },
-    } : { ask, hostKey: () => hostKey(22), around: () => lookAround(p.user), notify: notifier(p.home), awake: new Awake() }),
+    } : { ask, hostKey: () => hostKey(22), around: () => lookAround(p.user), network, notify: notifier(p.home), awake: new Awake() }),
   });
   const updates = new Updates({ dir: p.dir, node: process.execPath, log });
   // Every fitted size is given back first, for which the engine gets 2 seconds. Then the last words go out.
