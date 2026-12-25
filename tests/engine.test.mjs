@@ -155,6 +155,7 @@ try {
     s.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+// (These were read in Herdr's source, not asked in its window.)
 test("a drawn shape is built and refused as Herdr does it, and window is there without an import", () => table([
   ['typeof PathBuilder.fill().move_to(0, 0).line_to("100%", 4).close().build()', '"object"'],
   ['typeof window.paint_path(PathBuilder.stroke(2).add_polygon([[0, 0], [4, 4]]).dash_array([2]).build(), "#000000").size_full', '"function"'],
