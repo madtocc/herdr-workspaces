@@ -14,8 +14,8 @@ import { div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, home, appHome, notify, readTextFile, settings, window as win } from "herdr";
 import { exec } from "./posix.js";
-import { phoneView, workspacesView, offOf, WORKSPACES, WORKSPACES_ABOUT, didView, DID, DID_ABOUT, DID_STEP, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
-import { group, page, row, cell, box, textLink } from "./look.js";
+import { phoneView, workspacesView, offOf, looseOf, WORKSPACES, WORKSPACES_ABOUT, didView, DID, DID_ABOUT, DID_STEP, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
+import { group, page, card, row, cell, box, textLink } from "./look.js";
 import { withAlpha } from "./alphafacts.js";
 import { workspaceMark } from "./browserfacts.js";
 
@@ -50,7 +50,7 @@ export function phoneInit(view, cx) {
     just: null,      // the phone that was just added, until it has its name
     named: null,     // the phone whose name is in the field: one field for the new phone and for Rename
     who: null,       // the phone whose menu, rename field or question is open (with picking)
-    gone: null, taken: [], kept: [], missing: [], lost: [], awakeAsk: null, wsAsk: {}, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
+    gone: null, taken: [], kept: [], missing: [], lost: [], awakeAsk: null, wsAsk: {}, looseAsk: null, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
     name: InputState.new({ value: "", placeholder: "A name for it" }), nameFocused: false,
   };
   view.wsx.ph = ph;
@@ -62,7 +62,11 @@ export function phoneInit(view, cx) {
 
 // A file of ~/.herdr/phone: its text, null when it isn't there, and `bad` when it can't be opened.
 const one = (n) => readTextFile(`${dir()}/${n}`).then((t) => ({ t: t ?? null }), () => ({ t: null, bad: true }));
-const offIn = (opts, switched) => offOf(opts.bad ? undefined : opts.t, switched.bad ? "" : switched.t);
+// What the switches of Workspaces on the phone say: { off, loose }.
+function switchesIn(opts, switched) {
+  const said = [opts.bad ? undefined : opts.t, switched.bad ? "" : switched.t];
+  return { off: offOf(...said), loose: looseOf(...said) };
+}
 
 // The page came up.
 export function phoneShown(view, cx) { view.wsx.ph.shown = true; look(view, cx, true); }
@@ -92,7 +96,7 @@ function look(view, cx, now = false) {
     const opt = opts.t ? json(opts.t) ?? {} : {};
     const was = ph.read, more = did.t !== ph.didText || Boolean(did.bad) !== ph.didBad; // up to 100 lines, so parsed only when it changed
     if (more) { const l = did.t === null ? [] : json(did.t)?.list; Object.assign(ph, { didText: did.t, didBad: Boolean(did.bad), did: Array.isArray(l) && !did.bad ? l : null }); }
-    ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, off: st?.trouble?.switches && Date.now() - st.at < FRESH ? null : offIn(opts, switched), homeOn: Boolean(house.t && json(house.t)?.on === true), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [], missing: (kept.t && json(kept.t)?.missing) || [], lost: (kept.t && json(kept.t)?.lost) || [] };
+    ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, ...(st?.trouble?.switches && Date.now() - st.at < FRESH ? { off: null, loose: false } : switchesIn(opts, switched)), homeOn: Boolean(house.t && json(house.t)?.on === true), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [], missing: (kept.t && json(kept.t)?.missing) || [], lost: (kept.t && json(kept.t)?.lost) || [] };
     if (view.section === "phone") follow(view, cx);
     const alive = Boolean(st && Date.now() - st.at < FRESH), code = codeStep(ph.code, st);
     const text = JSON.stringify([ph.read.on, ph.read.used, ph.read.homeOn, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, ph.missing, ph.lost, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
@@ -250,8 +254,22 @@ function flipWorkspace(view, id, on, cx) {
     const r = await call(["workspace", id, on ? "on" : "off"], 20000);
     if (!r.ok) notify({ title: "Couldn't change it", body: r.said ?? "", level: "error" });
     // What the file says now, or the switch would jump back until the next look.
-    else ph.read.off = offIn(...(await Promise.all(["options.json", "switched.json"].map(one))));
+    else Object.assign(ph.read, switchesIn(...(await Promise.all(["options.json", "switched.json"].map(one)))));
     delete ph.wsAsk[id];
+    cx.notify();
+  });
+}
+// The switch for conversations without a workspace: as a workspace's.
+function flipLoose(view, on, cx) {
+  const ph = view.wsx.ph;
+  if (ph.looseAsk !== null) return;
+  ph.looseAsk = on;
+  cx.notify();
+  cx.spawn(async (cx) => {
+    const r = await call(["loose", on ? "on" : "off"], 20000);
+    if (!r.ok) notify({ title: "Couldn't change it", body: r.said ?? "", level: "error" });
+    else Object.assign(ph.read, switchesIn(...(await Promise.all(["options.json", "switched.json"].map(one)))));
+    ph.looseAsk = null;
     cx.notify();
   });
 }
@@ -440,11 +458,13 @@ function innerPage(t, view, kit, v) {
       .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(r.on ? t.foreground : t.muted).child(r.name))
       .child(kit.toggle(t, `wsx-ph-ws-switch-${r.id}`, r.on, (_e, cx) => flipWorkspace(view, r.id, !r.on, cx), r.id in ph.wsAsk));
   };
-  const about = (text, color) => div().text_size(12).line_height("17px").text_color(color).child(text);
+  const about = (text, color) => div().text_size(12).line_height("17px").text_color(color).child(text), l = v.loose;
   return v_flex().w_full().gap(16)
     .child(wayBack(t, view))
     .child(group(t, WORKSPACES, v.sections.flatMap((s, i) => [s.title && head(s, i), ...s.rows.map(one)]), null,
-      { count: v.count, above: v_flex().px(2).pb(10).gap(4).child(about(WORKSPACES_ABOUT, t.muted)).when(Boolean(v.bad), (el) => el.child(about(v.bad, t.working))) }));
+      { count: v.count, above: v_flex().w_full().pb(12).gap(10)
+        .child(v_flex().px(2).gap(4).children(WORKSPACES_ABOUT.map((x) => about(x, t.muted))).when(Boolean(v.bad), (el) => el.child(about(v.bad, t.working))))
+        .child(card(t, [row(t, "wsx-ph-loose", l.title, l.about, l.line, kit.toggle(t, "wsx-ph-loose-switch", l.on, (_e, cx) => flipLoose(view, !l.on, cx), l.off))])) }));
 }
 
 export function phonePage(t, view, kit) {
@@ -456,7 +476,8 @@ export function phonePage(t, view, kit) {
   const v = phoneView({
     now, home: home(), on: ph.read.on, used: ph.read.used, alive: Boolean(ph.read.state && now - ph.read.state.at < FRESH), noNode: ph.read.noNode, homeOn: ph.read.homeOn, homeAsk: ph.homeAsk, homeBad: ph.homeBad, busy: ph.busy, error: ph.error,
     kr, krAsk: asked?.key === "on" && asked.want ? "turning" : kit.away(x) ? "away" : null, notices: ph.read.notices, state: ph.read.state, phones: ph.read.phones, awake: ph.awakeAsk ?? ph.read.awake,
-    workspaces: shared("workspaces.defs") ? workspacesView({ defs: shared("workspaces.defs"), order: shared("workspaces.order"), off: ph.read.off, asked: ph.wsAsk, open: ph.hid }) : null,
+    workspaces: shared("workspaces.defs") ? workspacesView({ defs: shared("workspaces.defs"), order: shared("workspaces.order"), off: ph.read.off, asked: ph.wsAsk, open: ph.hid,
+      loose: { on: ph.read.loose, asked: ph.looseAsk, count: ph.read.state && now - ph.read.state.at < FRESH ? ph.read.state.history?.loose ?? null : null, history: shared("workspaces.settings")?.features?.history } }) : null,
     did: didView(ph.did, { now, most: ph.most, bad: ph.did === null }),
     ui: { code: ph.code, just: ph.named === ph.just ? ph.just : null, gone: ph.gone, taken: ph.taken, kept: ph.kept, missing: ph.missing, lost: ph.lost, menu: pick(MENU), ren: pick(RENAME), rem: pick(ASK) },
   });

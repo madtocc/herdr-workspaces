@@ -770,6 +770,11 @@ try {
   if (cmd === "check") say(inspect(w, a1, a2, a3));
   else if (cmd === "wipe") {
     const r = cmdWipe(w, a1, a2, a3, a4);
+    // Done or still to finish: what the Mac's part for phones kept of them goes now, whether Phone is on or off.
+    if (r.tree?.length) {
+      try { (await import("../ws-history/forget.js")).forget(path.join(w.home, ".herdr", "phone", "history"), r.tree.map((id) => `antigravity/${id}`)); }
+      catch (e) { r.note = [r.note, `what the phone's part kept of it couldn't be deleted (${e?.code ?? e?.name})`].filter(Boolean).join("; "); }
+    }
     say(r);
     if (r.state === "failed" || r.state === "refused") process.exitCode = 2;
   } else if (cmd === "pending") say(cmdPending(w));

@@ -75,6 +75,7 @@ export class Worker {
     this.unread = 0;
     this.things = { tailscale: { state: "off", ends: null, address: null }, remoteLogin: { on: false, allowed: true }, plugged: false };
     this.reads = new Reads({ home: path.resolve(d.dir, "../.."), appHome: path.resolve(d.dir, "../../.config/herdr-app"), socket: () => null, node: process.execPath, bin: fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url)), ...d, options: () => this.book.options(), log: this.d.log });
+    this.reads.homes.keep = (found) => { try { this.book.keep(found); } catch {} }; // what one that's off was seen to have, tried again
     this.gate = this.reads.gate.add("hello", "none", (phone) => this.hello(phone)); // the only way to an answer
     const socket = () => this.reads.engine.socket(), typing = () => this.trial.typing();
     this.trial = new Trial({ socket, file: this.book.file("engine.json"), left: () => [...this.reads.engine.terminals.values()].filter(isTrial).map((t) => t.id), log: this.d.log });
@@ -416,6 +417,7 @@ export class Worker {
       code: c ? { id: c.id, by: c.by, state: c.state, end: c.end ?? null, kind: c.kind ?? null, why: c.why ?? null, phone: c.phone ?? null } : null,
       online: [...this.lines].filter(([, set]) => [...set].some((l) => l.hello && !l.over)).map(([id]) => id),
       emptied: this.emptied, typing: this.trial.typing(), trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {}, home: this.homeState(),
+      history: this.reads.history.state(),
     };
   }
   writeState() {

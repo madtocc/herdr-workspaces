@@ -187,6 +187,8 @@ c=\${HC_TERMINAL_SOCKET##*[/\\\\]}; c=\${c%.sock}; case "$HC_TERMINAL_SOCKET" in
 f=$d/$c/$t.session
 if [ ! -f "$f" ]; then set -- "$d"/*/"$t.session"; [ $# -eq 1 ] && [ -f "$1" ] || exit 0; f=$1; fi
 sed -n 1p "$f"`;
+// The agents whose conversations History knows: their runs are written into origins.
+const ORIGIN_AGENTS = new Set(["claude", "codex", "agy", "pi", "grok", "opencode"]);
 // Changes a files automation doesn't count: git's and dependency folders, dotfiles.
 const IGNORED = /\/(\.git|node_modules)(\/|$)|\/\.[^/]*$/;
 
@@ -810,7 +812,7 @@ export class Runner {
       if (ag?.app && r.app !== ag.app) this.patch(r.id, { app: ag.app });
       if (ag && !r.conv && !this.convAsked.has(r.id)) {
         this.convAsked.add(r.id);
-        cx.spawn(async () => { const conv = await this.conversation(r.terminal, ag.app); if (conv) this.patch(r.id, { conv }); });
+        cx.spawn(async () => { const conv = await this.conversation(r.terminal, ag.app); if (conv) this.learned(r, conv); });
       }
       const step = closeStep({
         // A run with a board card stays like `keep`: the card's pull request is followed by
@@ -864,6 +866,7 @@ export class Runner {
     cx.spawn(async () => {
       try {
         const conv = r.conv ?? (await this.conversation(r.terminal, app ?? r.app));
+        if (conv && !r.conv) this.origins([{ ...r, conv }]);
         // For the bell, and for the automations waiting on this one (with Notifications off, only for them).
         const report = r.reports && why === "finished" && (this.h.featureOn?.("notifications") !== false || this.hasFollowers(r.ws, r.name)) ? await this.report(r.terminal, r) : null;
         if (this.h.close) await this.h.close(r);
@@ -1022,6 +1025,34 @@ export class Runner {
     return /^[0-9A-Za-z-]{6,}$/.test(id) ? { provider, id } : null;
   }
 
+  // A run's conversation, once it's known: on the run, and in origins.
+  learned(r, conv) {
+    this.patch(r.id, { conv });
+    this.origins([{ ...r, conv }]);
+  }
+
+  // That these runs began, for good (~/.herdr/resume/origins, herdr-ws-resume --origin): the runs
+  // kept here are pruned. Each by its conversation, or by its folder while that isn't known (Codex,
+  // Pi, Grok and OpenCode: then by terminal, agent, folder and time). A run never waits for it, nor
+  // ends over it. True when all of them are written.
+  async origins(runs) {
+    try {
+      const words = runs.flatMap((r) => [
+        String(r.began ?? Date.now()), r.terminal ?? "", r.conv ? (r.conv.provider === "antigravity" ? "agy" : r.conv.provider) : r.agent,
+        r.conv ? r.conv.id : r.folder, r.ws, r.id, r.name].map((w) => String(w ?? "")));
+      if (!words.length) return true;
+      const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-resume`, ["--origin", "run", ...words], { timeout: 15000 });
+      return r?.code === 0;
+    } catch { return false; }
+  }
+  // Once, with the first version that writes them: the runs still known here.
+  async originsOnce() {
+    const runs = this.state.runs.filter((r) => r.conv?.id && r.kind !== "shell").map((r) => ({ ...r, began: r.at })).reverse();
+    for (let i = 0; i < runs.length; i += 50) if (!(await this.origins(runs.slice(i, i + 50)))) return;
+    this.state.origins = true;
+    this.save();
+  }
+
   // Every workspace's automations, read again (after the switcher's folder watch).
   async load(cx) {
     this.cx = cx;
@@ -1035,6 +1066,7 @@ export class Runner {
       this.state.runs = this.state.runs.map((r) => (r.status === "queued" ? { ...r, status: "skipped", note: "The runner stopped while it waited for a slot." }
         : r.status === "running" ? { ...r, status: "started", closed: now, closedWhy: "stopped", outcome: "failed", summary: "The runner stopped while its script ran." } : r));
       this.logsSwept = false; // once its runs are known (below)
+      if (!this.state.origins) this.originsOnce();
     }
     // Before the files: a save in the screen allows its check, then writes the file.
     this.approvals();
@@ -1601,6 +1633,9 @@ export class Runner {
       if (!preset && expects) first = withOutcome(first);
       const reports = Boolean(task) && (Boolean(preset) || expects);
       argv = withKnobs(argv, a.model, a.effort);
+      // Which agent, for origins: read before the launcher's own options go in (programOf() knows only
+      // --instructions); a preset's command that has some already: the first word that is an agent's.
+      const program = [programOf(argv), ...argv.slice(0, 12).map((w) => String(w).split("/").pop())].find((w) => ORIGIN_AGENTS.has(w));
       // Remote Control: off for a run, unless the automation shows its runs in the Claude app.
       argv = withRemote(argv, a.remote ? a.name : "off");
       // Its account, last (knobs.js finds the program past --instructions only).
@@ -1608,11 +1643,13 @@ export class Runner {
       // Its secrets went to its check only: the agent's tab is started as it always is. Their names stay
       // on the run, so its report is redacted before it's kept.
       const secret = this.secretFor(ws, a);
+      const began = Date.now();
       const made = this.h.open ? await this.h.open(ws, a.name, folder, argv, first) : await this.open(ws, a.name, folder, argv, first);
       if (card) await this.updateCard(card.file, { terminal: made.terminal ?? null, tab: made.tab ?? null, started: today() });
       const level = effectiveNotify(a);
-      this.log({ ws, name: a.name, at, why, status: "started", terminal: made.terminal ?? null, tab: made.tab ?? null, space: made.space ?? null, folder, card: card?.id ?? null, notify: level, ...(extra.chainDepth ? { chainDepth: extra.chainDepth } : {}), ...(made.adopt ? { adopt: true } : {}), ...(expects ? { expects: true } : {}), ...(reports ? { reports: true } : {}), ...(secret ? { secrets: secret.pairs.map((p) => p.name) } : {}) });
+      const id = this.log({ ws, name: a.name, at, why, status: "started", terminal: made.terminal ?? null, tab: made.tab ?? null, space: made.space ?? null, folder, card: card?.id ?? null, notify: level, ...(extra.chainDepth ? { chainDepth: extra.chainDepth } : {}), ...(made.adopt ? { adopt: true } : {}), ...(expects ? { expects: true } : {}), ...(reports ? { reports: true } : {}), ...(secret ? { secrets: secret.pairs.map((p) => p.name) } : {}) });
       release();
+      if (program) this.origins([{ began, terminal: made.terminal, agent: program, folder, ws, id, name: a.name }]);
       this.tidy(ws, a.name);
       // Said only at the level `all` (notify:): the run's end is what the others tell.
       if (shouldNotify(level, "started")) notify({

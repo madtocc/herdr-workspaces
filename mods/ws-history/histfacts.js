@@ -265,6 +265,15 @@ export function agyFacts(head, tail = "") {
 // working folder. Otherwise the folder Antigravity says it last ran in there
 // (`lastIn`), else the first of the rest, which is where it runs commands.
 export function agyCwd(uris, agyDir, rules, lastIn) {
+  const { named, rest } = agyPaths(uris, agyDir, rules);
+  return named.next().value ?? (lastIn && rest.includes(lastIn) ? lastIn : rest[0]) ?? null;
+}
+// Every folder it ran in, as far as it says: each one a rules folder names, and all the others.
+export function agyFolders(uris, agyDir, rules) {
+  const { named, rest } = agyPaths(uris, agyDir, rules);
+  return [...new Set([...named, ...rest])];
+}
+function agyPaths(uris, agyDir, rules) {
   const paths = [];
   for (const u of Array.isArray(uris) ? uris : []) {
     if (typeof u !== "string" || !u.startsWith("file://")) continue;
@@ -272,12 +281,13 @@ export function agyCwd(uris, agyDir, rules, lastIn) {
   }
   // Its rules folders: under agyDir, or anything shaped like one (another home's).
   const ours = (x) => inside(x, agyDir) || /\/\.herdr\/agy\/[^/]+\/[^/]+$/.test(x);
-  for (const p of paths.filter(ours)) {
-    const m = /Your working folder is (.+?)\. Run every command there/.exec(String(rules(p) ?? ""));
-    if (m) return m[1];
+  function* named() {
+    for (const p of paths.filter(ours)) {
+      const m = /Your working folder is (.+?)\. Run every command there/.exec(String(rules(p) ?? ""));
+      if (m) yield m[1];
+    }
   }
-  const rest = paths.filter((x) => !ours(x));
-  return (lastIn && rest.includes(lastIn) ? lastIn : rest[0]) ?? null;
+  return { named: named(), rest: paths.filter((x) => !ours(x)) };
 }
 
 // An Antigravity conversation, as a row of its conversation_summaries table, with

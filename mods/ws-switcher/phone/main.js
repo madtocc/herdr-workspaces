@@ -3,9 +3,10 @@
 // update is in place.
 //
 //   main.js              run
-//   main.js --selftest   whether these files load and work, touching nothing: "ok"
+//   main.js --selftest   whether these files load and work, touching nothing but a folder of its own: "ok"
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -38,6 +39,14 @@ function selftest() {
   // Asked for something it doesn't know, it does nothing and says so.
   const cli = fileURLToPath(new URL("../connectors/cli.js", import.meta.url));
   is(/^\{"ok":false,/.test(spawnSync(process.execPath, [cli, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "the connected accounts");
+  // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
+  const reader = fileURLToPath(new URL("../history/scan.js", import.meta.url));
+  if (!fs.existsSync(reader)) return;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-"));
+  try {
+    const out = execFileSync(process.execPath, [reader, "--phone", path.join(home, "history")], { cwd: home, env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }, encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+    is(JSON.parse(out.trim().split("\n").at(-1)).done?.notes.length === 0, "what reads the conversations");
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
 
 const two = (n) => String(n).padStart(2, "0");

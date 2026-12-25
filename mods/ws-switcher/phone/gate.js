@@ -3,9 +3,9 @@
 // the call only that, and looks once more just before the answer leaves. A workspace that's off can't be told from one that doesn't exist: the same word, found in the same way.
 //
 // A nudge is the other thing a phone hears: that something changed, never what. Its words are in NUDGES, some with a
-// workspace that's on or a conversation it may have ("home": hello would say another home network). watch() brings those of
-// ALWAYS, and those of `also`. A call added with `follows` brings its own word for the one thing it asked for: from
-// follow: true until follow: false, or its next one.
+// workspace that's on or a conversation it may have. watch() brings those in ALWAYS, and those of `also`. A call added with
+// `follows` brings its own word for the one thing it asked for: from follow: true until follow: false, or its next one.
+// "home": hello would say another home network.
 
 import { LONGEST, message, packed } from "./line.js";
 import { no } from "./homes.js";
@@ -35,7 +35,7 @@ export class Gate {
   // --- what's on ---
 
   // Every workspace, which of them are on, and whether what belongs to none may be seen (loose), all read now. A list of
-  // what's off that can't be read, or folders that can't be listed: none is on.
+  // what's off that can't be read, or folders that can't be listed: none is on, and `sure` is false.
   look() {
     try {
       const { off, was, loose } = this.options(), all = this.homes.view(off, was);
@@ -43,12 +43,12 @@ export class Gate {
         this.told.add(id);
         this.log(`${id} is off for phones and its workspace.jsonc can't be read or is gone, so what was in its folders stays off them. To forget it, take it out of "off" in ~/.herdr/phone/options.json`);
       }
-      return { all, on: off ? all.filter((d) => !all.isOff(d.id) && !d.gone) : [], isOff: all.isOff, loose: Boolean(off) && loose === true };
+      return { all, on: off ? all.filter((d) => !all.isOff(d.id) && !d.gone) : [], isOff: all.isOff, loose: Boolean(off) && loose === true, sure: Boolean(off) && !all.unsure };
     } catch (e) {
       const why = String(e?.message ?? e);
       if (why !== this.why) this.log("the workspaces can't be read:", why);
       this.why = why;
-      return { all: [], on: [], isOff: () => true, loose: false };
+      return { all: [], on: [], isOff: () => true, loose: false, sure: false };
     }
   }
   // One that's on, by its id, compared as text and never used as a path. Anything else: not_there.
@@ -183,7 +183,7 @@ export class Gate {
 
   // --- nudges ---
 
-  // also: words beside those of ALWAYS, for all they name. It replaces what the last one said. A conversation is only followed.
+  // also: words beside those in ALWAYS, for all they name. It replaces what the last one said. A conversation is only followed.
   watch(line, also) {
     this.hear(line);
     line.words = new Set([...ALWAYS, ...(Array.isArray(also) ? also : []).filter((w) => typeof w === "string" && Object.hasOwn(NUDGES, w) && NUDGES[w] !== "conv")]);

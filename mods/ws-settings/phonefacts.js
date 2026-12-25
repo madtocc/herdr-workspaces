@@ -211,12 +211,17 @@ export function offOf(text, written = null) {
   return Array.isArray(off) && off.every((x) => typeof x === "string") ? off : null;
 }
 const noneOff = (written) => { try { const { off } = JSON.parse(written); return Array.isArray(off) && off.length === 0; } catch { return false; } };
+// Whether phones get the conversations that belong to no workspace, by the same files: only when options.json says so and
+// says which workspaces are off.
+export function looseOf(text, written = null) { return Boolean(text) && offOf(text, written) !== null && JSON.parse(text).loose === true; }
 const fold = (id) => String(id).normalize("NFC").toLowerCase(); // as phone/book.js compares ids
 const names = (list) => `${joined(list)} ${list.length > 1 ? "are" : "is"}`;
 
 // defs, order: the switcher's list and order. off: offOf(); asked: { id: on } while a switch is on its way. open: Hidden is
-// unfolded. The row's words, and the inner page: { line, bad, count, sections: [{ title, link, rows: [{ id, name, on }] }] }.
-export function workspacesView({ defs, order, off, asked = {}, open = false }) {
+// unfolded. loose: { on: looseOf(), asked: on while its switch is on its way, count: how many belong to no workspace or null
+// while that isn't known, history: false while History is off in Features }. The row's words, and the inner page:
+// { line, bad, count, loose: { title, about, line, on, off }, sections: [{ title, link, rows: [{ id, name, on }] }] }.
+export function workspacesView({ defs, order, off, asked = {}, open = false, loose: free = {} }) {
   const list = (defs ?? []).filter((d) => d && d.id), n = list.length, dark = new Set((off ?? list.map((d) => d.id)).map(fold));
   const row = (d) => ({ id: d.id, name: d.name || d.id, on: asked[d.id] ?? !dark.has(fold(d.id)) });
   const away = new Set(cleanHidden(order?.hidden, list.map((d) => d.id), list.find((d) => d.scratch)?.id ?? null));
@@ -227,8 +232,9 @@ export function workspacesView({ defs, order, off, asked = {}, open = false }) {
     else { if (groups.at(-1)?.title !== it.group) groups.push({ title: it.group, rows: [] }); groups.at(-1).rows.push(row(d)); }
   }
   const all = [...groups.flatMap((g) => g.rows), ...loose, ...hidden], out = all.filter((r) => !r.on), on = n - out.length, gone = hidden.filter((r) => !r.on).length;
+  const few = out.length > 0 && out.length < 4, conv = looseView(free, off !== null), rest = free.history === false ? "History is off in Features, so phones see no conversations." : `${LOOSE} are ${conv.on ? "on" : `off${few ? " too" : ""}`}.`;
   return {
-    line: !out.length ? `All ${n}` : `${on} of ${n}${out.length < 4 && off ? `. ${names(out.map((r) => r.name))} off.` : ""}`, bad: off ? null : UNREAD, count: out.length ? `${on} of ${n}` : `${n}`,
+    line: off ? `${out.length ? `${on} of ${n}` : `All ${n}`}. ${few ? `${names(out.map((r) => r.name))} off. ` : ""}${rest}` : `${on} of ${n}`, loose: conv, bad: off ? null : UNREAD, count: out.length ? `${on} of ${n}` : `${n}`,
     sections: [
       ...groups,
       loose.length && { title: groups.length ? "No group" : null, rows: loose },
@@ -237,7 +243,15 @@ export function workspacesView({ defs, order, off, asked = {}, open = false }) {
   };
 }
 export const WORKSPACES = "Workspaces on the phone";
-export const WORKSPACES_ABOUT = "Of one that's off, a phone gets nothing: not its name, its sessions, its specs or its decisions. A terminal in another workspace can still open its files.";
+export const WORKSPACES_ABOUT = ["Of one that's off, a phone gets nothing: not its name, sessions, conversations, files, changes, specs or decisions.",
+  "What other conversations say about it, or did in its folders, still shows. A terminal in another workspace can still open its files."];
+const LOOSE = "Conversations without a workspace";
+// Their own switch, off at first. known: the switches can be read; until then these are off too. In the answer, off: it
+// can't be pressed. The mods' JavaScript has no grouping in toLocaleString.
+function looseView({ on = false, asked = null, count = null, history = true }, known) {
+  const is = asked ?? (known && on === true), many = Number.isFinite(count) ? (count > 0 ? String(count).replace(/\B(?=(\d{3})+$)/g, ",") : "None") : "Ones";
+  return { title: LOOSE, about: `${many} from folders outside all your workspaces.`, line: history === false ? "No phone sees any now: History is off in Features." : is ? "" : "Off: no phone sees them.", on: is, off: asked !== null || history === false };
+}
 
 // --- What phones did ---
 

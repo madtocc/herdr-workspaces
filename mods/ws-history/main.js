@@ -2472,7 +2472,10 @@ export default class History extends View {
       if (pane && panes().some((q) => q.pane === pane)) run("pane.close", { pane });
     }
     const r = await exec("sh", ["-c", TRASH, "sh", `${home()}/.herdr/trash`, ...list.flatMap((x) => x.targets)]);
+    // What the Mac's part for phones kept of them goes too, whether Phone is on or off (forget.js).
+    const f = await node([`${appHome()}/mods/ws-history/forget.js`, `${home()}/.herdr/phone/history`, ...list.map((x) => `${x.x.provider}/${x.x.id}`)]);
     if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim() || `moving it to the ${trashName()} failed`);
+    if (f.code !== 0) throw new Error(`it's in the ${trashName()}, but what your phone's part kept of it in ~/.herdr/phone/history couldn't be deleted (${String(f.stderr ?? "").trim() || `code ${f.code}`})`);
     return String(r.stdout ?? "").split("\n").map((l) => l.trim()).find((l) => l && l !== "Trash") ?? null;
   }
 

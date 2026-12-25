@@ -2,7 +2,7 @@
 // command starts the engine when it isn't running, and one started from here would be the wrong one. A socket nobody
 // listens on is an answer: it isn't running.
 //
-// Two connections, only while a phone is there: one hears every change, one asks. Of each terminal only what's named in
+// Two connections, while a phone is there and for a moment each minute (reads.js glance()): one hears every change, one asks. Of each terminal only what's named in
 // keep() stays in memory: the engine sends whole command lines, and they go no further than this file.
 
 import fs from "node:fs";

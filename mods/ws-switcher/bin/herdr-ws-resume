@@ -10,9 +10,14 @@
 #   herdr-ws-resume --status     whether it's on, how many come back, and whether it's set up
 #   herdr-ws-resume --agent      only this terminal's agent, if it has one, then return (Windows:
 #                                herdr-ws-resume.ps1, herdr-core's shell there, runs it)
-#   herdr-ws-resume --parent A F P [hooked]  the launcher's, in the background: notes who
-#                                started this terminal's agent (A, in folder F, preset P) when
-#                                it's an hc helper
+#   herdr-ws-resume --parent A F P [hooked|""] [remote]  the launcher's, in the background: notes
+#                                who started this terminal's agent (A, in folder F, preset P):
+#                                another agent (hc run), a person, or, with remote (it was started
+#                                with --remote, as an automation's runs are), nobody at the keyboard
+#   herdr-ws-resume --origin run MS T A X W R N ...  the automations' runner's: a run began (MS: when,
+#                                ms since 1970) in terminal T with agent A, X its conversation or its
+#                                folder, W its workspace, R the run's id, N the automation's name.
+#                                Several at once: these seven again
 #
 # herdr-core keeps a Herdr terminal through a reboot, a logout or a core crash: same
 # address, same folder, but a new shell instead of what ran there. herdr-ws-agent
@@ -43,6 +48,25 @@
 #         History matches it by agent, folder and time.
 #       The parent session is what the parent terminal holds then, by the notes of the agent
 #       hc says runs there (holds()), else -.
+#
+# And who began each conversation, for good:
+#
+#   ~/.herdr/resume/origins      lines are only added, nothing cuts it (parents is cut). Nine fields
+#                                with tabs, as in parents, "-" for what isn't known. A field that would
+#                                need a tab or a line break: that line isn't written. A folder begins
+#                                with "/", a conversation never does:
+#     <ms> session|start ...     the line that goes into parents, at the same moment
+#     <ms> person     <terminal> <agent> <conversation or folder> - - <hc name> <preset>
+#     <ms> unattended <terminal> <agent> <conversation or folder> - - <hc name> <preset>
+#       --parent's, when hc says that nobody's terminal started this one: a person did, or with
+#       --remote nobody was there. Only when hc answered, and not when the launcher was run from
+#       inside another agent (its shell has the terminal's address too): then nothing is written.
+#     <ms> run   <terminal> <agent> <conversation or folder> <workspace> <run id> <automation> -
+#     <ms> holds <terminal> <agent> <conversation> - - - -   the hook's: this terminal went on with
+#       it (each new one, also after /clear and /resume; not an Antigravity sub-agent's)
+#     <ms> place <terminal> <agent> <folder> <herdr.space> <ws.drawer> <ws.run> -   the terminal's
+#       labels when an agent began in it
+#   The first time, what parents has is taken over.
 #
 # <core> is the core's socket name ("default"), <terminal> is $HC_TERMINAL_ID ("t18").
 # Leaving Claude yourself (/exit, Ctrl-D, Ctrl-C twice) or logging out of it drops
@@ -153,8 +177,46 @@ ownsession() {
         printf '%s' "$j" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z-]*\)".*/\1/p' ;; esac ;;
   esac
 }
-# Adds a line to ~/.herdr/resume/parents, kept to the newest 2000 once it passes 4000.
+# The same as $session, looked for for 30 seconds, for the agents that have one (Claude without the
+# hook, Pi). $1: $PPID, which is the agent: the launcher runs --parent just before it execs it.
+waitown() {
+  session= i=0
+  case "$agent" in
+    claude | pi)
+      while [ "$i" -lt 30 ]; do
+        session=$(ownsession "$agent" "$1")
+        case "$session" in '' | *[!0-9A-Za-z-]*) session= ;; *) break ;; esac
+        kill -0 "$1" 2>/dev/null || break
+        sleep 1
+        i=$((i + 1))
+      done ;;
+  esac
+}
+# Adds a line to ~/.herdr/resume/origins, which nothing cuts. The first time it begins as a copy of
+# parents: a copy beside it, linked to the name, which fails when another start was faster. No file
+# and none can be made: nothing is written, so the next one takes parents over.
+origin() {
+  if [ ! -e "$dir/origins" ]; then
+    mkdir -p "$dir" 2>/dev/null
+    if [ -e "$dir/parents" ]; then cp "$dir/parents" "$dir/origins.new.$$" 2>/dev/null
+    else printf '' 2>/dev/null > "$dir/origins.new.$$"
+    fi && ln "$dir/origins.new.$$" "$dir/origins" 2>/dev/null
+    rm -f "$dir/origins.new.$$"
+    [ -e "$dir/origins" ] || return 1
+  fi
+  printf '%s\n' "$1" 2>/dev/null >> "$dir/origins"
+}
+# The same from its fields: kind, ms, terminal, agent and the five after them (none: -).
+# Not written with a tab or a line break in one.
+originof() {
+  case "$*" in *"$tab"* | *"$cr"* | *'
+'*) return 0 ;; esac
+  origin "$2$tab$1$tab${3:--}$tab${4:--}$tab${5:--}$tab${6:--}$tab${7:--}$tab${8:--}$tab${9:--}"
+}
+# Adds a line to ~/.herdr/resume/parents, kept to the newest 2000 once it passes 4000, and to
+# origins (first: taking parents over mustn't find this line there already).
 parents() {
+  origin "$1"
   printf '%s\n' "$1" >> "$dir/parents" 2>/dev/null || return 0
   if [ "$(wc -l < "$dir/parents" 2>/dev/null | tr -d ' ')" -gt 4000 ] 2>/dev/null; then
     tail -n 2000 "$dir/parents" > "$dir/parents.tmp.$$" 2>/dev/null && mv -f "$dir/parents.tmp.$$" "$dir/parents"
@@ -175,19 +237,74 @@ hcjson() {
   return "$r"
 }
 tab=$(printf '\t')
+cr=$(printf '\r')
+# The labels and the program of this terminal ($id), by its whole record (hc ls leaves them out):
+# spot, drawer, button and prog. Fails when hc doesn't say.
+terminal() {
+  spot= drawer= button= prog=
+  rec=$(hcjson get "$id" --json) || return 1
+  case "$rec" in *"\"address\":\"$id\""*) ;; *) return 1 ;; esac
+  # A quote inside a string is \", so ,"labels":{ is never inside one. An escape other than \" and
+  # \\ is a tab, a line break or the like: a tab, so that line isn't written.
+  rec=$(printf '%s\n' "$rec" | awk '{
+    key = ",\"labels\":{"
+    at = index($0, key)
+    s = at ? substr($0, at + length(key), 20000) : ""
+    on = 0; w = ""; name = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (!on) { if (c == "}") break; if (c == "\"") { on = 1; w = "" } continue }
+      if (c == "\\") { i++; c = substr(s, i, 1); w = w ((c == "\"" || c == "\\" || c == "/") ? c : "\t"); continue }
+      if (c != "\"") { w = w c; continue }
+      on = 0
+      if (substr(s, i + 1, 1) == ":") name = w; else v[name] = w
+    }
+    print v["herdr.space"]; print v["ws.drawer"]; print v["ws.run"]
+    p = ""
+    if (match($0, /"parent":(null|"[^"]*"),"pid":[0-9]+/)) { p = substr($0, RSTART, RLENGTH); sub(/.*:/, "", p) }
+    print p "."
+  }')
+  { IFS= read -r spot; IFS= read -r drawer; IFS= read -r button; IFS= read -r prog; } <<EOF
+$rec
+EOF
+  prog=${prog%.}
+}
+# Whether the launcher ($PPID) was run from inside another agent: one of the programs above it, up to
+# the terminal's own ($prog), is an agent. Also true when ps can't say.
+inagent() {
+  p=$PPID n=0
+  while [ "$p" != "$prog" ] && [ "$n" -lt 40 ]; do
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    case "$p" in '' | *[!0-9]*) return 0 ;; 0 | 1) return 1 ;; esac
+    c=$(ps -o comm= -p "$p" 2>/dev/null)
+    case "${c##*/}" in claude | codex | agy | pi | grok | opencode) return 0 ;; esac
+    n=$((n + 1))
+  done
+  return 1
+}
 
 # Antigravity: the conversation a sub-agent's belongs to, from its own database (the
-# sqlite3 program), so a restart continues the one you talked to.
+# sqlite3 program), so a restart continues the one you talked to. For several ids a line
+# each, asked in one go: the hook runs before every model call. It gets 2 seconds; then,
+# and when the database can't say, each id stands for itself.
 agyroot() {
-  id=$1 n=0
-  db=$HOME/.gemini/antigravity-cli/conversation_summaries.db
-  command -v sqlite3 >/dev/null 2>&1 && [ -r "$db" ] || { printf '%s' "$id"; return; }
-  while [ $n -lt 5 ]; do
-    up=$(sqlite3 -readonly "$db" "select parent_conversation_id from conversation_summaries where conversation_id = '$id'" 2>/dev/null)
-    case "$up" in '' | *[!0-9A-Za-z-]*) break ;; esac
-    id=$up n=$((n + 1))
+  db=$HOME/.gemini/antigravity-cli/conversation_summaries.db ids= n=0 up=
+  for id; do
+    case "$id" in *[!0-9A-Za-z-]*) ids=; break ;; esac
+    n=$((n + 1)) ids="$ids${ids:+, }($n, '$id', 0)"
   done
-  printf '%s' "$id"
+  if [ -n "$ids" ] && [ -r "$db" ] && command -v sqlite3 >/dev/null 2>&1; then
+    up=$(sqlite3 -readonly "$db" "with recursive up(k, id, n) as (values $ids union all
+      select k, parent_conversation_id, n + 1 from up join conversation_summaries on conversation_id = id
+      where n < 5 and parent_conversation_id <> '' and parent_conversation_id not glob '*[^0-9A-Za-z-]*')
+      select id from (select k, id, max(n) from up group by k) order by k" 2>/dev/null &
+      p=$!
+      ( sleep 2; kill "$p" ) >/dev/null 2>&1 &
+      w=$!
+      wait "$p" 2>/dev/null
+      kill "$w" 2>/dev/null)
+  fi
+  if [ -n "$up" ]; then printf '%s\n' "$up"; else printf '%s\n' "$@"; fi
 }
 
 case "${1:-}" in
@@ -199,23 +316,35 @@ case "${1:-}" in
     [ -f "$note.cmd" ] || exit 0
     # Claude's own subagents report under the main session's id.
     case "$input" in *'"agent_id"'*) exit 0 ;; esac
-    case "$(either hook_event_name hookEventName)" in
+    event=$(either hook_event_name hookEventName)
+    case "$event" in
       SessionStart | PreInvocation)
         session=$(either session_id conversationId)
         case "$session" in '' | *[!0-9A-Za-z-]*) exit 0 ;; esac
         # Antigravity's comes before every model call (a conversation it continues has
         # no start of its own): only a conversation not noted yet is written down.
-        [ "$(sed -n 1p "$note.session" 2>/dev/null)" = "$session" ] && exit 0
+        was=
+        [ -r "$note.session" ] && IFS= read -r was < "$note.session"
+        [ "$was" = "$session" ] && exit 0
         printf '%s\n%s\n' "$session" "$(either transcript_path transcriptPath)" > "$note.session.tmp" &&
           mv -f "$note.session.tmp" "$note.session"
+        # This terminal goes on with it (origins). Not an Antigravity sub-agent's, nor the
+        # conversation such a one just gave the word back to.
+        a=claude new=1
+        if [ "$event" = PreInvocation ]; then
+          a=agy
+          roots=$(agyroot "$session" ${was:+"$was"})
+          root=$(printf '%s\n' "$roots" | sed -n 1p)
+          [ "$root" = "$session" ] || new=
+          [ -n "$new" ] && [ -n "$was" ] && [ "$(printf '%s\n' "$roots" | sed -n 2p)" = "$session" ] && new=
+        fi
+        [ -n "$new" ] && originof holds "$(date +%s)000" "$id" "$a" "$session"
         # An hc helper (--parent noted its parent): who started this session, for History.
         # Not a conversation it went back to (/resume: maybe yours, or another's), nor an
         # Antigravity sub-agent's (it belongs to the conversation that's noted already).
         if [ -r "$note.parent" ] && IFS=$tab read -r pt pname ppreset pagent < "$note.parent" && [ -n "$pt" ]; then
-          a=claude
-          [ "$(either hook_event_name hookEventName)" = PreInvocation ] && a=agy
           if [ "$a" = claude ] && [ "$(field source)" = resume ]; then :
-          elif [ "$a" = agy ] && [ "$(agyroot "$session")" != "$session" ]; then :
+          elif [ "$a" = agy ] && [ "$root" != "$session" ]; then :
           else parents "$(date +%s)000$tab""session$tab$id$tab$a$tab$session$tab$(holds "$pt" "$pagent")$tab$pt$tab${pname:--}$tab${ppreset:--}"
           fi
         fi
@@ -239,8 +368,10 @@ case "${1:-}" in
     ;;
   --parent)
     # Run by herdr-ws-agent in the background as it starts an agent (never in its way):
-    # when hc says this terminal has a parent, note it for the hook and the History screen.
-    agent=${2:-} folder=${3:-} preset=${4:-} hooked=${5:-}
+    # when hc says this terminal has a parent, note it for the hook and the History screen. In any
+    # case who began it goes into origins.
+    agent=${2:-} folder=${3:-} preset=${4:-} hooked=${5:-} remote=${6:-}
+    began=$(date +%s)000
     id=${HC_TERMINAL_ID:-}
     case "$id" in '' | *[!A-Za-z0-9._-]*) exit 0 ;; esac
     command -v hc >/dev/null 2>&1 && mkdir -p "$dir/$core" 2>/dev/null || exit 0
@@ -249,22 +380,43 @@ case "${1:-}" in
     # object inside is "labels", emptied here so a label called name or parent can't count.
     live=$(hcjson ls --json) || exit 0
     case "$live" in *'"address"'*) ;; *) exit 0 ;; esac
-    me=$(printf '%s' "$live" | sed 's/},{/}\
-{/g' | grep "{\"address\":\"$id\"," | head -n 1 | sed 's/"labels":{[^}]*}/"labels":{}/')
+    me=$(printf '%s' "$live" | sed 's/},{"address"/}\
+{"address"/g' | grep "{\"address\":\"$id\"," | head -n 1 | sed 's/"labels":{[^}]*}/"labels":{}/')
     # A quote inside a string is \", so ,"parent":" is never inside one.
     pt=$(printf '%s' "$me" | sed -n 's/.*[,{]"parent":"\([A-Za-z0-9._-]*\)".*/\1/p')
     name=$(printf '%s' "$me" | sed -n 's/.*[,{]"name":"\([A-Za-z0-9_-]*\)".*/\1/p')
     # The parent's agent, as hc reports it, so only its own notes name its conversation.
     pagent=
-    [ -n "$pt" ] && pagent=$(printf '%s' "$live" | sed 's/},{/}\
-{/g' | grep "{\"address\":\"$pt\"," | head -n 1 | sed 's/"labels":{[^}]*}/"labels":{}/' | sed -n 's/.*[,{]"agent":"\([A-Za-z0-9._-]*\)".*/\1/p')
+    [ -n "$pt" ] && pagent=$(printf '%s' "$live" | sed 's/},{"address"/}\
+{"address"/g' | grep "{\"address\":\"$pt\"," | head -n 1 | sed 's/"labels":{[^}]*}/"labels":{}/' | sed -n 's/.*[,{]"agent":"\([A-Za-z0-9._-]*\)".*/\1/p')
     case "$preset" in *[!A-Za-z0-9._-]*) preset= ;; esac
+    case "$agent" in *[!A-Za-z0-9._-]*) agent= ;; esac
+    case "$folder" in /*) ;; *) folder= ;; esac
+    if [ -n "$me" ] && [ -n "$agent" ] && [ -n "$folder" ]; then
+      place() { terminal && originof place "$began" "$id" "$agent" "$folder" "$spot" "$drawer" "$button"; }
+      # Beside a helper's lines, which don't wait for it.
+      if [ -n "$pt" ]; then place &
+      else
+        place
+        # Nobody's terminal started this one (hc names no parent, not even one it can't read here).
+        kind=person
+        [ -n "$remote" ] && kind=unattended
+        case "$me" in *[,{]'"parent":"'*) kind= ;; esac
+        [ -n "$kind" ] && inagent && kind=
+        if [ -n "$kind" ]; then
+          session=
+          if [ -n "$hooked" ]; then session=$(sed -n 1p "$dir/$core/$id.session" 2>/dev/null)
+          else waitown "$PPID"
+          fi
+          case "$session" in '' | *[!0-9A-Za-z-]*) session=$folder ;; esac
+          originof "$kind" "$began" "$id" "$agent" "$session" - - "$name" "$preset"
+        fi
+      fi
+    fi
     if [ -n "$pt" ]; then
       printf '%s\t%s\t%s\t%s\n' "$pt" "${name:--}" "${preset:--}" "${pagent:--}" > "$dir/$core/$id.parent.tmp" && mv -f "$dir/$core/$id.parent.tmp" "$dir/$core/$id.parent"
-      case "$folder" in /*) ;; *) folder= ;; esac
       case "$folder" in *"$tab"* | *'
 '*) folder= ;; esac
-      case "$agent" in *[!A-Za-z0-9._-]* | '') agent= ;; esac
       if [ -n "$hooked" ]; then
         # The hook writes the session line; when it ran before this note was there, here.
         session=$(sed -n 1p "$dir/$core/$id.session" 2>/dev/null)
@@ -272,21 +424,9 @@ case "${1:-}" in
           [ -n "$agent" ] && parents "$(date +%s)000$tab""session$tab$id$tab$agent$tab$session$tab$(holds "$pt" "$pagent")$tab$pt$tab${name:--}$tab${preset:--}" ;;
         esac
       elif [ -n "$folder" ] && [ -n "$agent" ]; then
-        # The agent's own session, exactly: the launcher runs this just before it execs the
-        # agent, so $PPID is the agent. Looked for for 30 seconds (Claude without the hook,
-        # Pi); a start line (matched by folder and time) only when it isn't found.
-        own=$PPID session= i=0
+        # A start line (matched by folder and time) only when its session isn't found.
         held=$(holds "$pt" "$pagent") # the parent's conversation now, before any wait
-        case "$agent" in
-          claude | pi)
-            while [ "$i" -lt 30 ]; do
-              session=$(ownsession "$agent" "$own")
-              case "$session" in '' | *[!0-9A-Za-z-]*) session= ;; *) break ;; esac
-              kill -0 "$own" 2>/dev/null || break
-              sleep 1
-              i=$((i + 1))
-            done ;;
-        esac
+        waitown "$PPID"
         if [ -n "$session" ]; then parents "$(date +%s)000$tab""session$tab$id$tab$agent$tab$session$tab$held$tab$pt$tab${name:--}$tab${preset:--}"
         else parents "$(date +%s)000$tab""start$tab$id$tab$agent$tab$folder$tab$held$tab$pt$tab${name:--}$tab${preset:--}"
         fi
@@ -297,6 +437,19 @@ case "${1:-}" in
       [ -f "$f" ] || continue
       t=${f##*/}; t=${t%.parent}
       case "$live" in *"\"address\":\"$t\""*) ;; *) rm -f "$f" ;; esac
+    done
+    exit 0
+    ;;
+  --origin)
+    # The runner's lines: a run's, seven words each. A folder as the agent sees it (pwd -P).
+    [ "${2:-}" = run ] && [ $# -ge 9 ] || { echo "usage: herdr-ws-resume --origin run <ms> <terminal> <agent> <conversation or folder> <workspace> <run id> <automation> ..." >&2; exit 2; }
+    shift 2
+    while [ $# -ge 7 ]; do
+      case "$1" in '' | *[!0-9]*) shift 7; continue ;; esac
+      what=$4
+      case "$what" in /*) what=$(cd "$what" 2>/dev/null && pwd -P) || what=$4 ;; esac
+      originof run "$1" "$2" "$3" "$what" "$5" "$6" "$7" || exit 1
+      shift 7
     done
     exit 0
     ;;
@@ -336,7 +489,7 @@ case "${1:-}" in
   # (PowerShell is the terminal's shell there, so herdr-core follows its folder).
   --agent) agentonly=1 ;;
   *)
-    echo "usage: herdr-ws-resume [--hook | --list | --forget [terminal] | --on | --off | --status | --agent | --parent <agent> <folder> <preset>]" >&2
+    echo "usage: herdr-ws-resume [--hook | --list | --forget [terminal] | --on | --off | --status | --agent | --parent <agent> <folder> <preset> | --origin run ...]" >&2
     exit 2
     ;;
 esac

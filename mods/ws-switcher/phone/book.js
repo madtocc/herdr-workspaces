@@ -5,7 +5,9 @@
 //   options.json  { v: 1, awake, off: [workspace id], loose } (loose: also conversations that belong to no workspace)
 //   switched.json { off, marks }: there once a switch was written, so that options.json gone missing later isn't taken for
 //                 never having been written. off: what it last said, for repairing it. marks: of each one that's off, what
-//                 its workspace.jsonc last said of its folders, so that it stays off under another folder name.
+//                 its workspace.jsonc last said of its folders, so that it stays off under another folder name, and `had`:
+//                 every folder it had since it was switched off and doesn't name any more, or by where it really was, and
+//                 the names of those in its root. All of it is gone once it's switched on.
 //   switch        on | off
 //   home.json     { v: 1, on: true, router, hw, net, at, name }: the home network a phone may come in from without Tailscale.
 //                 Not there, or not to be read: none
@@ -110,11 +112,16 @@ function there(file) {
   try { return { text: read(file)?.toString() ?? null }; } catch { return { text: null }; }
 }
 const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
-const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name === "string" && typeof m.root === "string" && texts(m.listed) && texts(m.also) && (m.seen === undefined || texts(m.seen));
+const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name === "string" && typeof m.root === "string" && texts(m.listed) && texts(m.also) && (m.seen === undefined || texts(m.seen)) && (m.had === undefined || (texts(m.had?.at) && texts(m.had.names)));
 // Whether two may be the same workspace under another folder name: the same root, or the same name. Either is enough, so
 // that one whose code moved along with the rename is still found. A root that's the workspace's own folder says
 // nothing: every one of that kind has it.
 const alike = (a, b) => Boolean(a && b) && ((a.root !== "" && a.mark !== "root ." && a.mark === b.mark) || fold(a.name) === fold(b.name));
+// What one that's off had before, beside what its file says now: { had }, or nothing.
+function hadBy(rec, was) {
+  const at = [...new Set([...(was?.had?.at ?? []), ...(was ? [was.root, ...was.listed] : [])])].filter((p) => p.startsWith("/") && p !== rec.root && !rec.listed.includes(p)), names = was?.had?.names ?? [];
+  return at.length || names.length ? { had: { at: at.sort(), names } } : {};
+}
 const stampOf = (file, stat) => { try { const s = stat(file, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}`; } catch (e) { return e.code; } };
 const isFolder = (file) => { try { return fs.lstatSync(file).isDirectory(); } catch { return false; } };
 const aside = (file) => { if (isFolder(file)) fs.renameSync(file, `${file}.was-a-folder-${crypto.randomBytes(3).toString("hex")}`); };
@@ -246,6 +253,22 @@ export class Book {
     if (!later) options();
   }
 
+  // What homes.js saw of those that are off, by their marks' names: { at: folders, names }. It's added to their marks. Only
+  // when nobody else holds the lock, and never where no mark is.
+  keep(found) {
+    locked(this.lock, () => {
+      const s = this.switchedNow();
+      let more = false;
+      for (const [k, { at, names }] of s?.off ? found : []) {
+        const m = s.marks[k], had = m?.had ?? { at: [], names: [] }, next = { at: [...new Set([...had.at, ...at])].sort(), names: [...new Set([...had.names, ...names])].sort() };
+        if (!m || (next.at.length === had.at.length && next.names.length === had.names.length)) continue;
+        m.had = next;
+        more = true;
+      }
+      if (more) write(this.file("switched.json"), Book.switchedText(s.off, s.marks));
+    }, 0);
+  }
+
   // Every workspace now: { id, k (its id as it's compared), stamp (of its file), rec: what says which one it is, or null while that can't be
   // read }. A root in the workspace's own folder goes by where it is in there, so that a rename keeps it.
   present() {
@@ -264,7 +287,7 @@ export class Book {
           const at = expand(c.root), name = String(c.name || id), own = `${root}/${id}`;
           const listed = (Array.isArray(c.folders) ? c.folders : []).map((f) => { const e = expand(f); return e.startsWith("/") ? e : e === "." ? at : `${at}/${e}`; });
           const rel = at === own || at.startsWith(`${own}/`) ? `.${at.slice(own.length)}` : at;
-          rec = { mark: at ? `root ${fold(rel)}` : "no root", root: at, listed, name };
+          rec = { mark: at ? `root ${fold(rel)}` : "no root", root: at, listed, name, ...(c.scratch === true && { scratch: true }) };
         }
       } catch {}
       this.recs.set(file, { stamp, rec });
@@ -288,7 +311,7 @@ export class Book {
       // also: who was alike, or couldn't be read, while it was there. Those aren't it under another name. seen: everyone
       // who was there then: one of them whose file breaks later isn't taken for it.
       const others = present.filter((p) => p.k !== k), seen = others.map((p) => p.k).sort();
-      if (cur?.rec) marks[k] = { ...cur.rec, also: others.filter((p) => !p.rec || alike(p.rec, cur.rec)).map((p) => p.k).sort(), seen };
+      if (cur?.rec) marks[k] = { ...cur.rec, ...hadBy(cur.rec, was), also: others.filter((p) => !p.rec || alike(p.rec, cur.rec)).map((p) => p.k).sort(), seen };
       else if (was) marks[k] = cur ? { ...was, seen } : was;
     }
     return { off: out, unread, marks, added: out.length > off.length };

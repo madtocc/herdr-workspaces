@@ -1,10 +1,12 @@
-// The sessions of the workspaces that are on, as small records made field by field: never a command line, a folder or an
+// The sessions of the workspaces that are on, as small records made field by field: never a command line, a full path or an
 // account. Each workspace counts its own changes (`n`), so a phone asks for what's new since its last answer, and one
 // workspace's number says nothing about another's.
 
 import fs from "node:fs";
 import { short } from "./homes.js";
 import { places } from "./places.js";
+import { fold } from "./book.js";
+import { Spaces } from "./spaces.js";
 import { liveDir, ASSIGNED_FILE, parseRecord, liveOf } from "../windowfacts.js";
 
 const MOST = 900 * 1024; // of one workspace's records in one answer
@@ -12,7 +14,15 @@ const GONE = 500;        // how many that went are remembered; a phone that miss
 const NAMES = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", agy: "Antigravity", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", gemini: "Gemini" };
 const ASKS = ["permission", "question", "auth"];
 
-const json = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+// A file's JSON, kept until the file changes: the window's own is long, and it's asked for before each answer. Null when
+// it can't be read.
+const read = new Map();
+function json(f) {
+  let stamp;
+  try { const s = fs.statSync(f, { bigint: true }); stamp = `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { read.delete(f); return null; }
+  if (read.get(f)?.stamp !== stamp) { let value = null; try { value = JSON.parse(fs.readFileSync(f, "utf8")); } catch {} read.set(f, { stamp, value }); }
+  return read.get(f).value;
+}
 // What an agent's title says when it's more than its name: not a path, a prompt, or a shell's.
 function telling(title, app) {
   const s = title.replace(/[⠀-⣿✳✶✻✽✢·*⠂⠐]\s*/gu, "").trim();
@@ -20,8 +30,9 @@ function telling(title, app) {
 }
 
 // One terminal's record. where: { space, tab }: the names a person gave them. turn above herdr.seen: finished, and nobody
-// has looked yet.
-export function record(t, { space = null, tab = null, project = null, parent = null } = {}) {
+// has looked yet. folder: where it stands, from its workspace's folder on. holds: { conv, is } as a phone may know it: the
+// conversation it holds; null for a plain terminal.
+export function record(t, { space = null, tab = null, project = null, parent = null, folder = null, holds = null } = {}) {
   const s = t.status?.state ? t.status : null, label = t.labels["herdr.seen"], seen = /^\d+$/.test(label ?? "") ? Number(label) : null;
   const state = !s ? null : s.state === "blocked" ? "asks" : s.state === "error" ? "error" : s.state === "working" ? "works" : seen !== null && t.turn > seen ? "finished" : "idle";
   const panel = Boolean(t.labels["ws.drawer"]), named = panel ? t.labels["ws.drawer.name"] : tab;
@@ -35,13 +46,15 @@ export function record(t, { space = null, tab = null, project = null, parent = n
     project, state, ask: state === "asks" && ASKS.includes(s.kind) ? s.kind : null, line: s && s.msg ? short(s.msg, 300) || null : null,
     since: (s && t.at) || t.made, parent, space: space ? short(space, 80) : null, tab: tab ? short(tab, 80) : null,
     panel, pinned: Boolean(t.labels["herdr.pinned"]), turn: t.turn, seen,
+    folder, program: short(String(t.program ?? "").split("/").at(-1), 40) || null, conv: s ? holds?.conv ?? null : null, convIs: s ? holds?.is ?? "unknown" : null,
   };
 }
 
 export class Sessions {
-  // engine, homes, gate; runs(): the runner's open runs; appHome: where the window keeps shared.json.
-  constructor({ engine, homes, gate, home, appHome, runs = () => [], log = () => {} }) {
-    Object.assign(this, { engine, homes, gate, home, appHome, runs, log, born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, stood: { spaces: new Map(), sessions: new Map() } });
+  // engine, homes, gate; runs(): the runner's open runs; appHome: where the window keeps shared.json. holds, ties: holds.js
+  // and ties.js, which conversation a session holds and whether a phone may see it.
+  constructor({ engine, homes, gate, home, appHome, runs = () => [], holds = null, ties = null, log = () => {} }) {
+    Object.assign(this, { engine, homes, gate, home, appHome, runs, holds, ties, log, placed: new WeakMap(), born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, whose: new Spaces(`${home}/.herdr/phone/spaces.json`, log), stood: { spaces: new Map(), sessions: new Map() } });
   }
   forget() { this.kept.clear(); this.stood.spaces.clear(); this.stood.sessions.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
   // Where a terminal stands: in a workspace that's "on" (as the switches are at `now`), "off", or in "none".
@@ -93,8 +106,34 @@ export class Sessions {
     const barred = now.all.some(gone) ? (f) => { const d = f ? this.homes.owner(f, sure) : null; return gone(d) ? d.id : null; } : () => null;
     // Another machine's terminals ("name/t7") aren't this Mac's sessions. Until the spaces are known, nobody's is.
     const mine = new Map(spaces ? [...terminals].filter(([id]) => !id.includes("/")) : []);
-    const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred, broken: new Set(now.all.filter(gone).map((d) => d.id)), stood: this.stood });
+    const lost = new Set((now.all.lost ?? []).map(fold)), ifLost = (ws) => (ws && lost.has(fold(ws)) ? ws : null), told = (ws) => (ws === undefined ? undefined : ifLost(ws));
+    const last = (id, made) => (lost.size && this.holds ? told(this.holds.stoodIn(id, made)) : null), lastIn = (id) => (lost.size ? told(this.whose.get(id)) : null);
+    const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred, broken: new Set(now.all.filter(gone).map((d) => d.id)), stood: this.stood, last, lastIn });
     return { mine, on, p };
+  }
+  // The same as ties.js and holds.js ask it: where a session is, or for a moment longer was when it ended, and whose a space
+  // is, or null. Worked out once for each look. While it can't be read which workspaces are off, nobody can say: a space that
+  // a window gave away meanwhile would be noted as the other one's for good.
+  stand(now) {
+    if (!now.sure) return { where: () => null, space: () => null };
+    if (!this.placed.has(now)) { this.placed.set(now, this.placing(now)); this.noteSpaces(this.placed.get(now)); }
+    const { mine, p } = this.placed.get(now);
+    return { where: (id, made) => (mine.get(id)?.made === made ? p.of(id) : null), space: (id) => p.space(id) };
+  }
+  // What a phone may know of the conversation a session holds. One that's held back can't be told from one nobody knows.
+  holding(t, now) {
+    const h = this.holds?.at(t.id);
+    if (!h || h.made !== t.made) return null;
+    return h.is === "sure" && !this.ties?.may(h.conv, now) ? { conv: null, is: "unknown" } : h;
+  }
+  // Whose each space is, noted with no phone there too (a look each minute): once a workspace's file is gone, a window gives its
+  // spaces away by their folder. On or off, because it may be switched off and gone within that minute. It's asked only for one
+  // that's off and has no file (lastIn()), so it only ever holds something back, and it outlives the last phone, and a restart (spaces.js).
+  noteSpaces({ p }) {
+    if (!this.engine.spaces) return;
+    const there = this.engine.spaces.map((s) => s.id);
+    if (!there.length) return; // for one look the engine may name none: that's no reason to forget whose they were
+    this.whose.note(there, (id) => p.space(id) ?? (p.none(id) ? null : undefined));
   }
   // Notes where each stands, for when a file breaks: a place stays noted as it was before, until that file is whole again.
   // Only while somebody looks, so nothing is known of what was before.
@@ -124,7 +163,8 @@ export class Sessions {
   make(now = this.gate.look()) {
     this.asOf = this.said(); // before they're read: what's written meanwhile is news
     const def = new Map(now.on.map((d) => [d.id, d])), placed = this.placing(now), { mine, on, p } = placed, { spaces } = this.engine;
-    this.note(placed, now);
+    this.placed.set(now, placed);
+    if (now.sure) { this.noteSpaces(placed); this.note(placed, now); }
     const names = new Map((spaces ?? []).map((s) => [s.id, s])), projects = new Map();
     const by = new Map([...on].map((id) => [id, []])), where = new Map();
     for (const t of mine.values()) { const ws = t.live ? p.of(t.id) : null; if (ws && on.has(ws)) where.set(t.id, ws); }
@@ -132,8 +172,8 @@ export class Sessions {
       const t = mine.get(id), label = t.labels["herdr.space"], key = `${ws}\n${t.folder}`;
       // A bottom panel terminal can carry a space of another workspace: that one's name and tab stay here.
       const s = label && p.space(label) === ws ? names.get(label) : null;
-      if (!projects.has(key)) projects.set(key, this.homes.project(t.folder, def.get(ws), now.all));
-      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key), parent: where.has(t.parent) ? t.parent : null }));
+      if (!projects.has(key)) projects.set(key, [this.homes.project(t.folder, def.get(ws), now.all), this.homes.shown(t.folder, def.get(ws), now.all)]);
+      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), parent: where.has(t.parent) ? t.parent : null }));
     }
     this.by = by;
     this.where = where;

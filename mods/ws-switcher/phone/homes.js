@@ -15,6 +15,7 @@ import { workspaceIds, isId, fold } from "./book.js";
 
 export const BRIEF_MOST = 200 * 1024;
 const FOLDER_AGAIN = 60000; // how old what's known of a workspace's folders may get
+const KEEP = 1000;          // ms between two tries to write down what an off one was seen to have
 const SLOW = 2000;          // ms a read outside ~/.herdr may hold the others up
 const STUCK = 2;            // paths that may hang at once, and files being read: each holds one of node's four threads for files
 
@@ -28,6 +29,9 @@ const nfc = (p) => p.normalize("NFC");
 export const holds = (dir, at) => Boolean(dir && at) && under(nfc(at), nfc(dir));
 export const covers = (dir, at) => Boolean(dir && at) && under(fold(at), fold(dir));
 const deep = (p) => (p === "/" ? 0 : p.split("/").length - 1);
+const same = (a, b) => fold(a) === fold(b);
+// What of a path comes below a folder it's in ("/src", or "").
+const below = (p, d) => { const rest = p.split("/").slice(deep(d) + 1).join("/"); return rest && d !== "/" ? `/${rest}` : rest; };
 // Where a path is, also one that isn't there yet: the closest folder above it that is, by its real path, and the rest as
 // it's written. A link that leads to nothing yet is followed too.
 async function whereIs(p, links = 40) {
@@ -136,7 +140,8 @@ export function groupText(s) {
 }
 
 export class Homes {
-  constructor(home) { Object.assign(this, { home, root: `${home}/.herdr/workspaces`, seen: new Map(), good: new Map(), folders: new Map(), last: new Map(), gits: new Map(), stuck: new Set(), reading: new Map(), looking: null, hangs: false }); }
+  // keep(Map id -> { at, names }): writes down with the switches what an off one was seen to have (book.js), set by worker.js.
+  constructor(home) { Object.assign(this, { home, root: `${home}/.herdr/workspaces`, seen: new Map(), good: new Map(), folders: new Map(), last: new Map(), gits: new Map(), dark: new Map(), keptAt: 0, keep: () => {}, keys: new WeakMap(), stuck: new Set(), reading: new Map(), looking: null, hangs: false, n: 0, index: null }); }
 
   // Every workspace there is, on or off, in no order that means anything. Only the gate hands them on.
   all() {
@@ -154,32 +159,63 @@ export class Homes {
   // All of them as they count for who owns what. off: the ids switched off, or null when that isn't known. was: what
   // book.js noted of each one that's off. One that's off and whose workspace.jsonc is broken or gone keeps the folders it
   // had (a gone one is marked so: it's in no list). When none are known of one whose folder is still there, `unsure` is
-  // set: then no folder says whose anything is. lost: the ids that are off and have no file to read.
+  // set: then no folder says whose anything is. lost: the ids that are off and have no file to read. And each one that's
+  // off has every folder it had since it was switched off, whatever its file says now.
   view(off, was = {}) {
     const dark = off && new Set([...off].map(fold)), isOff = (id) => !dark || dark.has(fold(id));
     const all = this.all(), here = new Set(all.map((d) => fold(d.id))), lost = [];
     const had = (id) => this.good.get(fold(id)) ?? this.noted(id, was[fold(id)]);
     let unsure = false;
+    if (dark) for (const k of this.dark.keys()) if (!dark.has(k)) this.dark.delete(k);
+    const ever = (d) => (off ? this.ever(d, was[fold(d.id)]) : d);
     const out = all.map((d) => {
-      if (!d.error || !isOff(d.id)) return d;
+      if (!isOff(d.id)) return d;
+      if (!d.error) return ever(d);
       const w = had(d.id);
       if (off) lost.push(d.id);
       if (!w) unsure = true;
-      return w ? { ...w, id: d.id, dir: d.dir, error: true } : d;
+      return w ? { ...ever(w), id: d.id, dir: d.dir, error: true } : d;
     });
     for (const id of off ?? []) {
       if (here.has(fold(id)) || !isId(id)) continue;
       const w = had(id);
       lost.push(id);
-      if (w) out.push({ ...w, id, gone: true });
+      if (w) out.push({ ...ever(w), id, gone: true });
       else if (isThere(`${this.root}/${id}`)) unsure = true;
     }
+    this.tell(was);
     return Object.assign(out, { isOff, unsure, lost });
+  }
+  // One that's off, with what it had since it was switched off, as its mark says it and as it was seen here: the folders, by
+  // where they really were too, that its file doesn't name any more are listed ones, and `names` are those of the folders its
+  // root had, which say whose a worktree is once that's gone. The same object while nothing of that changes.
+  ever(d, mark) {
+    const k = fold(d.id), was = this.dark.get(k), a = this.about(was?.def ?? d);
+    if (was && was.of === d && was.mark === mark && was.about === a) return was.def;
+    const at = new Set([...(was?.at ?? []), ...(mark?.had?.at ?? [])]), names = new Set([...(was?.names ?? []), ...(mark?.had?.names ?? []), ...a.children]), now = new Set();
+    for (const f of [d.root, ...d.listed]) for (const w of f?.startsWith("/") ? [f, a.real[f] ?? f] : []) { at.add(w); now.add(fold(w)); if (a.own) names.add(base(w)); }
+    const gone = [...at].filter((p) => !now.has(fold(p))), def = { ...d, listed: [...d.listed, ...gone], names: [...names] };
+    this.dark.set(k, { of: d, mark, about: a, at, names, def });
+    return def;
+  }
+  // What the marks don't say yet. One that can't be written is tried again, and counts all the same.
+  tell(marks) {
+    if (Math.abs(Date.now() - this.keptAt) < KEEP) return;
+    const found = new Map();
+    for (const [k, { at, names }] of this.dark) {
+      const m = marks[k];
+      if (!m) continue;
+      const more = { at: [...at].filter((p) => p !== m.root && !m.listed.includes(p) && !m.had?.at.includes(p)), names: [...names].filter((n) => !m.had?.names.includes(n)) };
+      if (more.at.length || more.names.length) found.set(k, more);
+    }
+    if (!found.size) return;
+    this.keptAt = Date.now();
+    this.keep(found);
   }
   // A workspace as book.js noted it, for one that was never read here. Its folders are read like any other's from now on.
   noted(id, m) {
     if (!m) return null;
-    const def = { id, dir: `${this.root}/${id}`, name: m.name ?? id, color: null, root: m.root, listed: m.listed, group: null, scratch: false, board: null, error: false };
+    const def = { id, dir: `${this.root}/${id}`, name: m.name ?? id, color: null, root: m.root, listed: m.listed, group: null, scratch: m.scratch === true, board: null, error: false };
     this.good.set(fold(id), def);
     return def;
   }
@@ -198,7 +234,11 @@ export class Homes {
 
   // What's in the folders and where they really are: { children, own (the root is the project itself), real: path -> real
   // path, checkouts: those the root and the listed folders are in }. Known a moment after a workspace is first seen, and looked at again each minute.
-  key(def) { return [def.id, def.root, ...def.listed].join("\n"); }
+  key(def) {
+    let k = this.keys.get(def);
+    if (k === undefined) this.keys.set(def, k = [def.id, def.root, ...def.listed].join("\n")); // it's asked for each folder of each conversation
+    return k;
+  }
   // What was known of the same folders, else, while a change to them is being read, what was known before it.
   about(def) { return this.folders.get(this.key(def)) ?? this.last.get(def.id) ?? { at: 0, children: [], own: false, real: {}, checkouts: [] }; }
   // Whether every one's folders were read as they're written now. Until then nothing is compared and no file is read.
@@ -207,9 +247,9 @@ export class Homes {
   // also with the folders one had before its file broke.
   look(now = Date.now()) {
     this.looking ??= (async () => {
-      const defs = [...new Map([...this.all(), ...this.good.values()].map((d) => [this.key(d), d])).values()];
+      const defs = [...new Map([...this.all(), ...this.good.values(), ...[...this.dark.values()].map((x) => x.def)].map((d) => [this.key(d), d])).values()];
       const keep = new Set(defs.map((d) => this.key(d))), old = defs.filter((d) => !(Math.abs(now - (this.folders.get(this.key(d))?.at ?? 0)) < FOLDER_AGAIN));
-      for (const k of this.folders.keys()) if (!keep.has(k)) this.folders.delete(k);
+      for (const k of this.folders.keys()) if (!keep.has(k)) { this.folders.delete(k); this.n++; }
       // One after another, so that a share that doesn't answer holds two threads at most.
       const found = [];
       for (const d of old) {
@@ -219,14 +259,16 @@ export class Homes {
       }
       const tops = new Map();
       for (const [d, a] of found) {
-        const inRoot = d.root ? await this.list(d.root) : [];
+        const inRoot = d.root ? await this.list(d.root) : [], ever = d.names ?? [];
         a.checkouts = (await this.checkouts([d.root, ...d.listed].filter(Boolean).map((f) => a.real[f] ?? f), tops)) ?? a.checkouts;
         if (inRoot) {
           a.children = inRoot.filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort();
+          if (ever.length) a.children = [...new Set([...a.children, ...ever])].sort();
           a.own = !d.listed.length && !d.scratch && await this.isProject(d.root, inRoot, a.children); // no folders listed: the root may be the project itself
         }
         this.folders.set(this.key(d), a);
         this.last.set(d.id, a);
+        this.n++;
       }
     })().catch(() => {}).finally(() => { this.looking = null; });
     return this.looking;
@@ -279,41 +321,83 @@ export class Homes {
   // How deep the folder lies in which one of these holds a path, or -1.
   depth(at, ways, off = false) { return Math.max(-1, ...ways.filter((w) => (off ? covers : holds)(w, at)).map(deep)); }
 
-  // Whose folder a path is in: the deepest root or listed folder that holds it, a root before another's listed folder, else
-  // a worktree of Herdr's: by the repo its .git file names, else by its repo's name (main.js match()). Deep is meant of where the folder really is, not of how
-  // it's written: a short link may lead far down. Where two have the same claim and one is off, it's that one's. Answers the workspace, or null, also while an off one's folders aren't known.
+  // Who has the deepest claim on a path: [{ d, rooted }], more than one on a tie. The deepest root or listed folder that holds
+  // it, else a worktree of Herdr's: by the repo its .git file names, else by its repo's name (main.js match()). Deep is meant
+  // of where the folder really is, not of how it's written: a short link may lead far down. rooted: by its root.
+  claims(at, defs) {
+    const list = this.claimed(defs), held = at && this.up(fold(at), (p) => list.get(p));
+    if (held) return held.map((x) => ({ ...x }));
+    const trees = `${this.home}/.herdr/worktrees`;
+    if (!this.isTree(at)) return [];
+    const of = repoOf(at, trees), from = of && !this.isTree(of) ? this.claims(of, defs) : [];
+    if (from.length) return from;
+    const repo = below(at, trees).split("/")[1];
+    return defs.filter((d) => this.about(d).children.some((c) => same(c, repo)) || this.foldersOf(d).some((f) => this.ways(d, f).some((w) => same(base(w), repo)))).map((d) => ({ d, rooted: false }));
+  }
+  // Whether it's a worktree Herdr made, or in one.
+  isTree(at) { const trees = `${this.home}/.herdr/worktrees`; return covers(trees, at) && below(at, trees) !== ""; }
+  // Every folder somebody claims, by where it is: folded path -> [{ d, rooted }]. The same as long as the workspaces and what's
+  // known of their folders are.
+  claimed(defs) {
+    if (this.index?.defs === defs && this.index.n === this.n) return this.index.at;
+    const at = new Map();
+    for (const d of defs) for (const f of [d.root, ...this.foldersOf(d)]) for (const w of f ? this.ways(d, f).map(fold) : []) {
+      if (!at.has(w)) at.set(w, []);
+      const had = at.get(w).find((x) => x.d === d);
+      if (had) had.rooted ||= f === d.root;
+      else at.get(w).push({ d, rooted: f === d.root });
+    }
+    this.index = { defs, n: this.n, at };
+    return at;
+  }
+  // The first answer on the way from a path up to the top.
+  up(at, find) {
+    for (let p = at; p;) {
+      const r = find(p), i = p.lastIndexOf("/");
+      if (r) return r;
+      p = i > 0 ? p.slice(0, i) : i === 0 && p !== "/" ? "/" : "";
+    }
+    return null;
+  }
+  // Whose folder a path is in: of those with the deepest claim the one that's off, then the one with it as its root. Answers the workspace, or null, also while an off one's folders aren't known.
   owner(at, defs = this.all()) {
     if (defs.unsure) return null;
-    const off = (d) => defs.isOff?.(d.id) === true;
-    let best = null, length = -1, rooted = false;
-    for (const d of defs) for (const f of [d.root, ...this.foldersOf(d)]) {
-      const depth = f ? this.depth(at, this.ways(d, f), off(d)) : -1;
-      if (depth < 0) continue;
-      const isRoot = f === d.root, tie = depth === length;
-      if (depth > length || (tie && off(d) && !off(best)) || (tie && off(d) === off(best) && isRoot && !rooted)) { best = d; length = depth; rooted = isRoot; }
-    }
-    if (best) return best;
-    const trees = `${this.home}/.herdr/worktrees/`;
-    if (!at?.startsWith(trees)) return null;
-    const of = repoOf(at, trees), from = of && !of.startsWith(trees) ? this.owner(of, defs) : null;
-    if (from) return from;
-    const repo = at.slice(trees.length).split("/")[0];
-    const named = defs.filter((d) => { const is = (n) => (off(d) ? fold(n) === fold(repo) : nfc(n) === nfc(repo)); return this.about(d).children.some(is) || this.foldersOf(d).some((f) => this.ways(d, f).some((w) => is(base(w)))); });
-    return named.find(off) ?? named[0] ?? null;
+    const list = this.claims(at, defs), off = list.filter(({ d }) => defs.isOff?.(d.id) === true), of = off.length ? off : list;
+    return (of.find((x) => x.rooted) ?? of[0])?.d ?? null;
+  }
+  // All of them, for what has to be asked of each one. While an off one's folders aren't known: none, as above.
+  owners(at, defs = this.all()) { return defs.unsure ? [] : this.claims(at, defs).map((x) => x.d); }
+  // The workspace whose own folder in ~/.herdr/workspaces a path is in, by its id, or null. Also of one that isn't there any
+  // more. owner() doesn't know that folder.
+  own(at, defs = this.all()) {
+    if (typeof at !== "string") return null;
+    const d = defs.find((x) => this.ways(x, x.dir).some((w) => covers(w, at)));
+    if (d) return d.id;
+    try { this.rootReal ??= fs.realpathSync(this.root); } catch {}
+    for (const r of [this.root, this.rootReal]) if (r && covers(r, at) && below(at, r)) { const id = below(at, r).split("/")[1]; return isId(id) ? id : null; }
+    return null;
   }
   // The project a path is in, by its folder's name. Only in the workspace itself: any other name would tell of another
   // one. A folder this one lists and an off one lists too is this one's to name: who the session is was said by its space.
-  project(at, def, defs = this.all()) {
+  project(at, def, defs = this.all()) { return short(this.inside(at, def, defs)?.name, 60) || null; }
+  // The same path from the workspace's folder on ("acme-app/src"), or null.
+  shown(at, def, defs = this.all()) {
+    const mine = at && this.own(at, [def]) === def.id ? this.ways(def, def.dir).find((w) => covers(w, at)) : null;
+    return short(this.inside(at, def, defs)?.from ?? (mine ? `${def.id}${below(at, mine)}` : ""), 300) || null;
+  }
+  inside(at, def, defs) {
     if (!at) return null;
-    const trees = `${this.home}/.herdr/worktrees/`, o = this.owner(at, defs), off = Boolean(o && defs.isOff?.(o.id));
-    const held = this.foldersOf(def).flatMap((f) => this.ways(def, f).filter((w) => holds(w, at)).map((w) => [deep(w), f, w])).sort((a, b) => b[0] - a[0])[0];
+    const o = this.owner(at, defs);
+    const held = this.foldersOf(def).flatMap((f) => this.ways(def, f).filter((w) => covers(w, at)).map((w) => [deep(w), f, w])).sort((a, b) => b[0] - a[0])[0];
     if (o?.id !== def.id) {
-      const both = o && held && this.foldersOf(o).some((f) => this.ways(o, f).some((w) => (off ? covers(w, held[2]) : holds(w, held[2])) && deep(w) === held[0]));
-      if (!both || this.depth(at, [o.root, ...this.foldersOf(o)].flatMap((f) => (f ? this.ways(o, f) : [])), off) > held[0]) return null;
+      const both = o && held && this.foldersOf(o).some((f) => this.ways(o, f).some((w) => same(w, held[2])));
+      const theirs = both ? [o.root, ...this.foldersOf(o)].flatMap((f) => (f ? this.ways(o, f) : [])).filter((w) => covers(w, at)).map(deep) : [];
+      if (!both || Math.max(...theirs) > held[0]) return null;
     }
-    if (held) return short(base(held[1]), 60) || null;
-    for (const w of def.root ? this.ways(def, def.root) : []) if (holds(w, at)) return short(at.split("/").slice(deep(w) + 1)[0], 60) || null;
-    return at.startsWith(trees) ? short(at.slice(trees.length).split("/")[0], 60) || null : null;
+    if (held) return { name: base(held[1]), from: base(held[1]) + below(at, held[2]) };
+    for (const w of def.root ? this.ways(def, def.root) : []) if (covers(w, at)) { const from = below(at, w).replace(/^\//, ""); return { name: from.split("/")[0], from: from || base(def.root) }; }
+    const tree = this.isTree(at) ? below(at, `${this.home}/.herdr/worktrees`).slice(1) : null;
+    return tree ? { name: tree.split("/")[0], from: tree } : null;
   }
 
   // The list as the switcher shows it. defs: only those that are on. So a mark without a colour of its own, and a group

@@ -2047,7 +2047,10 @@ export default class Agents extends View {
         if (running()) throw new Error("it's still running");
         if (f.pane && panes().some((x) => x.pane === f.pane)) run("pane.close", { pane: f.pane });
         const r = await exec("sh", ["-c", TRASH, "sh", `${home()}/.herdr/trash`, ...targets]);
+        // What the Mac's part for phones kept of it goes too, whether Phone is on or off.
+        const kept = await node([`${appHome()}/mods/ws-history/forget.js`, `${home()}/.herdr/phone/history`, `${f.kind}/${f.session}`]);
         if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim() || `moving it to the ${trashName()} failed`);
+        if (kept.code !== 0) throw new Error(`it's in the ${trashName()}, but what your phone's part kept of it in ~/.herdr/phone/history couldn't be deleted (${String(kept.stderr ?? "").trim() || `code ${kept.code}`})`);
         const elsewhere = String(r.stdout ?? "").split("\n").map((l) => l.trim()).find((l) => l && l !== "Trash");
         notify({ title: `Wiped ${f.name}`, body: elsewhere ? `Its conversation is in ${tilde(elsewhere)}.` : `Its conversation is in the ${trashName()}.`, level: "success" });
         closeOverlay(p.overlay);

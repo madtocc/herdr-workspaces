@@ -24,6 +24,10 @@ const BESIDE = [
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
 ];
+// These too, when they're there: a copy that needs one it didn't get fails its --selftest.
+const MAYBE = ["filesfacts.js"];
+// What reads the agents' conversations, from the package's other mod beside this one: history/<name> in the copy.
+const HISTORY = ["scan.js", "forget.js", "histfacts.js", "treefacts.js", "totalfacts.js", "numfacts.js"];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A file or folder by what it is and not by its name: macOS takes a path in small letters, and one
@@ -79,9 +83,15 @@ function trusted(mod, names) {
 // The files a copy is made of: [name in the copy, its text].
 function files(mod) {
   const own = fs.readdirSync(`${mod}/phone`).filter((n) => n.endsWith(".js") || n === "line" || n === "serve").sort().map((n) => `phone/${n}`);
-  const all = [...new Set([...BESIDE.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
+  const beside = [...BESIDE, ...MAYBE.filter((n) => fs.existsSync(`${mod}/${n}`))];
+  const all = [...new Set([...beside.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
   trusted(mod, [...new Set([...all, ...all.map((n) => path.dirname(n))])]);
-  return all.map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
+  const list = all.map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
+  // Without the History mod a copy is made too, and a phone gets no history.
+  const history = path.join(path.dirname(path.resolve(mod)), "ws-history");
+  if (!fs.existsSync(history)) return list;
+  trusted(history, [...HISTORY, "."]);
+  return [...list, ...HISTORY.map((n) => [`history/${n}`, fs.readFileSync(`${history}/${n}`)])];
 }
 const hashOf = (list) => { const h = crypto.createHash("sha256"); for (const [n, b] of list) h.update(`${n} ${b.length}\n`).update(b); return h.digest("hex").slice(0, 16); };
 // The package's files as one word, or null while they can't be read (gone, or being replaced).

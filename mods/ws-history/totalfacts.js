@@ -162,6 +162,15 @@ export function merged(intervals) {
   }
   return s === null ? ms : ms + e - s;
 }
+// The same stretches as a list, those that touch made into one.
+export function joined(intervals) {
+  const out = [];
+  for (const [a, b] of intervals.filter((x) => x[1] > x[0]).sort((x, y) => x[0] - y[0])) {
+    const l = out[out.length - 1];
+    if (l && a <= l[1]) l[1] = Math.max(l[1], b); else out.push([a, b]);
+  }
+  return out;
+}
 export const workOf = (t) => turnsOf(t).reduce((ms, [a, b]) => ms + (b - a), 0);
 
 // --- Claude Code ---
@@ -357,5 +366,21 @@ export function treeTotals(entries) {
   out.cost = any ? round(cost) : null;
   out.costKind = !any ? null : kinds.size > 1 ? "mixed" : [...kinds][0];
   out.workMs = merged(turns);
+  return out;
+}
+
+// Families added up: each { totals, turns } is one conversation with its own Claude sub-agents (what scan.js --phone
+// tells as `family` and `turns`). Gives what treeTotals() gives for the tree they make.
+export function addFamilies(list) {
+  const out = { in: 0, cacheWrite: 0, cacheRead: 0, out: 0, calls: 0, cost: null, costKind: null, workMs: 0 };
+  const kinds = new Set();
+  for (const { totals: t } of list) {
+    if (!t) continue;
+    for (const k of ["in", "cacheWrite", "cacheRead", "out", "calls"]) out[k] += t[k];
+    if (t.cost != null) { out.cost = (out.cost ?? 0) + t.cost; kinds.add(t.costKind); }
+  }
+  out.cost = round(out.cost);
+  out.costKind = !kinds.size ? null : kinds.size > 1 ? "mixed" : [...kinds][0];
+  out.workMs = merged(list.flatMap((x) => (x.totals ? x.turns ?? [] : [])));
   return out;
 }
