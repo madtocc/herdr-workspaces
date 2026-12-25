@@ -3,7 +3,7 @@
 // leaves. A workspace that's off can't be told from one that doesn't exist: the same word, found in the same way.
 //
 // A nudge is the other thing a phone hears: that something changed, never what. Its words are "workspaces", "needs",
-// "sessions" and "specs", the last two with a workspace that's on.
+// "sessions" and "specs", the last two with a workspace that's on, and "home": hello would say another home network.
 
 import { LONGEST, message } from "./line.js";
 import { no } from "./homes.js";
@@ -11,7 +11,7 @@ import { no } from "./homes.js";
 const KINDS = ["none", "all", "one", "session"];
 // What an error may say. A sentence could hold a name, so its reason only goes to worker.log.
 const WORDS = new Set(["not_there", "too_long", "unreadable", "failed", "removed", "busy"]);
-const NUDGES = { workspaces: false, needs: false, sessions: true, specs: true }; // whether it names a workspace
+const NUDGES = { workspaces: false, needs: false, home: false, sessions: true, specs: true }; // whether it names a workspace
 const APART = 500;        // ms between two nudges that say the same
 const FULL = 256 * 1024;  // with more than this waiting for a phone it gets no nudge until that's through
 const WAIT = 8;           // calls of one name that may wait on one line

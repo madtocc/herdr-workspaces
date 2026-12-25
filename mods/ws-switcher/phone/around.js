@@ -1,7 +1,9 @@
 // What a phone needs around the worker, looked at every 10 seconds: Tailscale, Remote Login, whether this account may use
 // it, and power. It only reads. And what follows: one notification when something went off, and keeping the Mac awake.
+// Which network it's in is looked at by itself (network), because Tailscale's command hangs just when that changes.
 
 import fs from "node:fs";
+import os from "node:os";
 import { execFile, spawn } from "node:child_process";
 
 const run = (cmd, args, env) => new Promise((done) => {
@@ -43,6 +45,21 @@ export async function lookAround(user) {
     plugged: power.late || !power.out ? null : /'AC Power'/.test(power.out),
   };
 }
+
+// The networks this Mac is in, for homenet.js. key(): another text as soon as an address here changed, asked each second.
+// look(): what scutil says of them ({ text, name }: the Mac's own .local name, or null), or null for no answer.
+const NETWORKS = "show (State:/Network/(Global/IPv4|Service/[^/]+/IPv[46])|Setup:/Network/(Global/IPv4|HostNames)) pattern\n";
+export const network = {
+  key() { try { return JSON.stringify(os.networkInterfaces()); } catch { return ""; } },
+  look: () => new Promise((done) => {
+    const c = execFile("/usr/sbin/scutil", [], { timeout: 2000, killSignal: "SIGKILL", maxBuffer: 4e6 }, (e, out) => {
+      const name = /^ {4}LocalHostName : ([A-Za-z0-9-]{1,63})$/m.exec(out)?.[1];
+      done(e ? null : { text: String(out), name: name ? `${name}.local` : null });
+    });
+    c.stdin.on("error", () => {});
+    c.stdin.end(NETWORKS);
+  }),
+};
 
 export const EVERY = 10000;
 const SETTLE = 30000; // after waking up, and after the start: Tailscale takes a moment to come back
