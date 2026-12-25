@@ -27,11 +27,12 @@ export class Left {
   // dir: ~/.herdr/phone, where the script is. first, then: ms, for a test.
   constructor({ dir, log = () => {}, me = process.getuid(), first = FIRST, then = THEN }) { Object.assign(this, { dir, log, me, first, then, open: new Map(), stopped: false }); }
 
-  // The script's own first frame: its number, eight digits. A phone can't put one in front of it, and one that says a
+  // The script's own first frame: its number, eight digits, and behind it where the phone came from. A phone can't put one in front of it, and one that says a
   // number anyway names a process that isn't this phone's script, or is.
   async heard(line, id, payload) {
-    if (!/^\d{8}$/.test(payload.toString("latin1"))) return;
-    const found = this.find(Number(payload), id).then((x) => { if (x) this.open.set(line, x); }, () => {});
+    const pid = /^(\d{8})(?: |$)/.exec(payload.toString("latin1"))?.[1];
+    if (!pid) return;
+    const found = this.find(Number(pid), id).then((x) => { if (x) this.open.set(line, x); }, () => {});
     line.onEnd(() => found.then(() => this.after(line)));
     await found;
   }

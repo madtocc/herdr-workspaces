@@ -11,6 +11,8 @@
 //   herdr-ws-phone remove ID         take a phone out: it's cut off at once
 //   herdr-ws-phone seen ID           dismiss its row in Needs you
 //   herdr-ws-phone told ID           the page showed that its line was taken out
+//   herdr-ws-phone home on|off       let your phones in from the home network this Mac is in now, without Tailscale too
+//   herdr-ws-phone home here         take the network this Mac is in now as the home network instead
 //   herdr-ws-phone awake on|off      keep this Mac awake while it's plugged in
 //   herdr-ws-phone workspace ID on|off   whether phones get anything of a workspace. Each is on until you switch it off
 //   herdr-ws-phone --uninstall       off, out of launchd, and all its lines out of ~/.ssh/authorized_keys
@@ -38,12 +40,18 @@ if (process.platform !== "darwin") fail("mac", "this part is for a Mac");
 
 const { place, install, installedHash, packageHash, setSource, Job } = await import("../phone/install.js");
 const { Book, onList, cleanName, freeName, write, workspaceIds, folderIds } = await import("../phone/book.js");
-const { change, lineFor, ours } = await import("../phone/keysfile.js");
+const { change, lookBack, heard, lineFor, ours, edit, FROM, opened, entryOf, entriesIn, withRange, textOf } = await import("../phone/keysfile.js");
 
 const mod = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
 let at;
 try { at = place(); } catch (e) { fail("home", e.message); }
-const book = new Book(at.dir);
+const book = new Book(at.dir, at.standin?.ranges);
+const how = { dir: at.dir, from: at.standin?.from, ranges: at.standin?.ranges }; // how an entry of ours is written
+// Ended from outside (a terminal that's closed): on its way out it still looks at the keys file it just replaced.
+for (const [s, n] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(s, () => process.exit(128 + n));
+// What came into one that was replaced a while ago, by a command or a worker that has ended: it's said. A worker that runs
+// sees to its own.
+try { lookBack(at.keysFile, book.lock); } catch {}
 // launchd's labels are for the whole login, so a home that isn't the account's own never reaches it: there the worker
 // is a plain program, or a stand-in for launchctl takes the calls.
 const job = at.own ? new Job(at) : at.standin.launchctl ? new Job({ ...at, launchctl: (a) => new Promise((r) => execFile(at.standin.launchctl, a, (e, o, err) => r({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: o, err }))) }) : null;
@@ -97,6 +105,17 @@ async function off() {
   if (codes.length) change(at.keysFile, new Map(codes.map((i) => [i, null])), book.lock);
 }
 
+// The home network's switch off without the worker: it isn't running, or it's one from before this switch.
+function homeOff() {
+  try {
+    book.changeHome(() => null);
+    const phones = new Map(book.phones().filter((p) => p.confirmed || p.removed).map((p) => [p.id, p]));
+    change(at.keysFile, (text) => withRange(text, phones, null, how), book.lock);
+    const hand = [...entriesIn(textOf(at.keysFile), phones, how)].filter(([id, x]) => x.hand && onList(phones.get(id))).map(([id]) => id);
+    return { ok: true, home: { on: false, router: null, here: false, open: false, now: state()?.home?.now ?? null, hand, looking: false } };
+  } catch (e) { return { ok: false, why: "keys", said: e.message }; }
+}
+
 const keepRunning = () => new Promise((done) => execFile(path.join(mod, "bin", "herdr-ws-runner"), ["--on"], { timeout: 30000 }, (e, _o, err) => done(e ? (String(err).trim().split("\n")[0] || "herdr-ws-runner --on failed") : null)));
 const one = (id) => { const p = book.phones().find((x) => x.id === id); if (!p || !p.confirmed) fail("phone", `no phone ${id ?? ""} on the list`.replace("  ", " ")); return p; };
 const word = args.filter((a) => a !== "--json");
@@ -118,6 +137,7 @@ try {
     await off();
     const mine = [...ours(at.keysFile).keys()];
     if (mine.length) change(at.keysFile, new Map(mine.map((i) => [i, null])), book.lock);
+    book.changeHome(() => null);
     // Out of the file, so out of the list too: turned on again, nobody is on it by surprise.
     book.change((l) => { for (const p of l) if (!p.removed) Object.assign(p, { removed: Date.now(), how: "uninstall" }); });
     out({ ok: true, lines: mine.length }, `off, and ${mine.length} of its lines taken out of ~/.ssh/authorized_keys. What's left is ~/.herdr/phone, which you can move to the Trash`);
@@ -126,6 +146,7 @@ try {
     const list = phones.map(({ id, name, kind, added, last, removed, how, seen }) => ({ id, name, kind, added, last, removed, how, seen, online: here && Boolean(s.online?.includes(id)) }));
     const text = [book.on() ? (here ? "on, running" : "on, not running") : "off",
       ...(here ? [`Tailscale ${s.tailscale.state}, Remote Login ${s.remoteLogin.on ? "on" : "off"}${s.experiment ? "" : ", its experiment in Settings is off, so no phone gets in"}`] : []),
+      ...(here && s.home?.on ? [`home network: ${s.home.open ? "phones get in from it" : s.home.here ? "not open, this Mac's list for Remote Login can't be changed" : "off here, this Mac is in another network"}`] : []),
       ...list.filter((p) => !p.removed).map((p) => `${p.id}  ${p.name}  ${p.online ? "connected now" : p.last ? `last connected ${new Date(p.last).toLocaleString()}` : ""}`)].join("\n");
     const { awake, off } = book.options();
     out({ ok: true, on: book.on(), running: here, state: s, awake, off: off && [...off], phones: list }, text); // off: null when it can't be read, so none is on
@@ -149,15 +170,26 @@ try {
     if (!p.removed) book.edit(p.id, (x) => { if (!x.removed) Object.assign(x, { removed: Date.now(), how: "page" }); });
     await tell({ op: "look" });
     let said = null;
-    try { change(at.keysFile, new Map([[p.id, lineFor({ id: p.id, key: p.lineKey, kind: "removed", dir: at.dir, from: at.standin?.from })]]), book.lock); } catch (e) { said = e.message; }
+    try {
+      change(at.keysFile, (text) => {
+        const e = entryOf(text.split("\n").find((l) => l.endsWith(` herdr-phone:${p.id}`)) ?? "", p, how); // the home network's range stays, so it hears it at home too
+        return edit(text, new Map([[p.id, lineFor({ id: p.id, key: p.lineKey, kind: "removed", dir: at.dir, from: opened(how.from ?? FROM, e?.net) })]]));
+      }, book.lock);
+    } catch (e) { said = e.message; }
     out({ ok: true, said }, `${p.name} is removed${said ? `, but its line in ~/.ssh/authorized_keys couldn't be changed: ${said}` : ""}`);
-  } else if (word[0] === "told" && word[1] === "keys") { // the page has said what keys-kept.json had
-    fs.rmSync(book.file("keys-kept.json"), { force: true });
+  } else if (word[0] === "told" && word[1] === "keys") { // the page has said what keys-kept.json had: these, or all of it
+    if (word[2]) heard(book.lock, JSON.parse(word[2])); else fs.rmSync(book.file("keys-kept.json"), { force: true });
     out({ ok: true }, "done");
   } else if (word[0] === "seen" || word[0] === "told") {
     one(word[1]);
     book.edit(word[1], (p) => { if (p[word[0]]) return false; p[word[0]] = Date.now(); });
     out({ ok: true }, "done");
+  } else if (word[0] === "home" && ["on", "off", "here"].includes(word[1])) {
+    let r = await tell({ op: "home", to: word[1] }, 10000);
+    if (!r || r.why === "unknown") r = word[1] === "off" ? homeOff() : { ok: false, why: "not-running" };
+    if (r.why === "unanswered") r.why = "unknown"; // of the network; a part from before says "unknown" of the command itself
+    const WHY = { public: "this network gives out public addresses", ipv6: "this network has only IPv6 addresses", router: "this network has no router to know it by", none: "this Mac is in no network", unknown: "macOS doesn't say which network this is, try again in a moment", "not-running": "the part for phones isn't running, or is one from before an update", keys: "this Mac's list for Remote Login can't be changed" };
+    out(r, !r.ok ? `not done: ${WHY[r.why] ?? r.said ?? r.why}` : r.home.on ? `on: phones on your list get in ${r.home.open ? "from this network" : "from your home network, which this Mac isn't in now"}` : "off: phones get in over Tailscale only");
   } else if (word[0] === "awake" && ["on", "off"].includes(word[1])) {
     book.setOptions({ awake: word[1] === "on" }, folders);
     await tell({ op: "look" });

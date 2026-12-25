@@ -1,6 +1,6 @@
 // One phone's line, as the worker has it: a connection to the socket of that phone's key (the script `line` is the other
 // end, started by sshd). The first thing a phone reads is "HRDRPH1" and a line break, and then frames follow, or
-// "HRDRPH1 <word>", which says why there's nothing: off, not-running, no-node, used, ended, removed, busy.
+// "HRDRPH1 <word>", which says why there's nothing: off, not-running, no-node, used, ended, removed, busy, home (this Mac isn't open to that network).
 //
 // A frame: the kind (1 byte), the length (4 bytes, the smallest first), and at most 1 MB. Kind 32 is a call, an answer or
 // the end, as JSON: { call, id, … } from the phone, { re: id, ok } or { re: id, error } back, { end: word } before the Mac

@@ -9,9 +9,11 @@
 //   state      state.json (worker.js state()), or null
 //   phones     phones.json's list, or null when it can't be read
 //   busy       "on" | "off" | "start" while that runs; error: { what, text } of the last one that failed
+//   homeOn     home.json says that phones may come in from the home network too
+//   homeAsk    "on" | "off" | "here" while that runs; homeBad: { to, why } of the last one that was refused
 //   did        what didView() makes of did.json, or null while it isn't read
 //   workspaces what workspacesView() makes of the switches, or null while the switcher's list isn't there
-//   ui         { code, just, ren, rem, menu, gone, taken, kept }: what's open on the page
+//   ui         { code, just, ren, rem, menu, gone, taken, kept, missing, lost }: what's open on the page
 
 import { arrange } from "./arrange.js";
 import { cleanHidden } from "./hiddenwsfacts.js";
@@ -40,17 +42,83 @@ export function lastWords(at, now) {
 }
 export const leftWords = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `Ends in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
+const joined = (list) => (list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list.at(-1)}` : list[0]);
+// When it happened, once or more often: "today at 10:32", "on 2 December and today at 10:32", "between … and …".
+function timesWords(ats, now) {
+  const all = [...new Set([...ats].sort((a, b) => a - b).map((at) => (daysAgo(at, now) > 1 ? `on ${dateWords(at, now)}` : whenWords(at, now))))];
+  return all.length > 2 ? `between ${all[0].replace(/^on /, "")} and ${all.at(-1).replace(/^on /, "")}` : joined(all);
+}
 export const listed = (phones) => (Array.isArray(phones) ? phones : []).filter((p) => p && p.confirmed && !p.removed);
 // Phones whose line was taken out of Remote Login's list by hand, and the page hasn't said so yet.
 export const takenOut = (phones) => (Array.isArray(phones) ? phones : []).filter((p) => p && p.confirmed && p.removed && p.how === "line" && !p.told);
 
 const SHARING = "Anyone on your Wi-Fi can then try this Mac's password too, unless you set it to accept keys only.";
 
-// What's off, first Tailscale, then Remote Login.
-function offRows(st) {
+// --- the home network ---
+
+// The switch "Also on my home network", as state.json has it. When home.json says off, that counts: the command may have
+// switched it off after the worker's last word. While the worker isn't there, home.json also says that it's on. null: a
+// part from before this switch.
+function homeOf(s) {
+  const h = s.state?.home;
+  if (h?.on && s.homeOn === false) return { ...h, on: false, here: false, open: false };
+  return h ? (s.alive ? h : { ...h, on: s.homeOn ?? h.on }) : null;
+}
+const loginFine = (st) => Boolean(st.remoteLogin?.on) && st.remoteLogin.allowed !== false;
+
+const NETS = { none: "this Mac is in no network", public: "this network gives out public addresses", ipv6: "this network has only IPv6 addresses", router: "this network has no router to know it by" };
+const UNKNOWN = "macOS doesn't say which network this is";
+const cantHome = (why) => `Can't be turned on ${why === "none" || why === "unknown" ? "now" : "here"}: ${why === "unknown" ? UNKNOWN : NETS[why] ?? "this network can't be used"}.`;
+const HOME_FAILS = { ...NETS, unknown: `${UNKNOWN}. Try again in a moment`, keys: "this Mac's list for Remote Login can't be changed", "not-running": "Herdr's part for phones didn't answer. Try again in a moment" };
+// Why a press was refused.
+const homeFail = ({ to, why }) => (to === "on" && NETS[why] ? cantHome(why) : `${{ on: "Not turned on", off: "Not turned off" }[to] ?? "Not changed"}: ${HOME_FAILS[why] ?? "something went wrong on this Mac"}.`);
+
+const LOOKING = "Looking which network this is…";
+const HOME_ABOUT = "At home, your phones get in without Tailscale.";
+const HOME_ADDING = "Adding a phone still needs Tailscale once, on this Mac and on the phone.";
+const HOME_CAPTION = HOME_ADDING + " Phones you've added already hear of this switch the next time they connect over Tailscale, so open the app there once with Tailscale on.";
+
+// The row: { title, about, line, tone, hand, far, link, on, off, caption }, or null when it isn't there. tone: "amber", "red"
+// or null, for the line. off: it can't be pressed. far: phones that weren't told of this network yet. With Tailscale off
+// their app can only say that it's off.
+export function homeView(s) {
+  const h = homeOf(s);
+  if (!h || !s.on || s.busy === "on" || s.busy === "off") return null;
+  const row = { title: "Also on my home network", about: HOME_ABOUT, line: "", tone: null, hand: "", far: "", link: null, on: h.on, off: false, caption: HOME_CAPTION };
+  const say = (line, tone = null, more = {}) => Object.assign(row, { line, tone }, more);
+  if (s.homeAsk) return say({ on: "Turning it on…", off: "Turning it off…" }[s.homeAsk] ?? "Taking this network…", null, { on: s.homeAsk !== "off", off: true });
+  const { now } = h, link = { label: "Use this network instead", act: "home-here" };
+  if (!s.alive) row.off = !h.on; // the box at the top says why; off works without the worker
+  else if (h.on) {
+    if (h.looking) say(LOOKING);
+    else if (now?.why === "unknown") say(`Off for now: ${UNKNOWN}.`, "amber");
+    else if (h.here && h.open) say(`On in this network, with the router ${h.router}.`);
+    else if (h.here) say("Not open yet: this Mac's list for Remote Login can't be changed.", "amber");
+    else if (!now) say("This Mac is in no network now.");
+    else if (now.why) say(`Off here: this Mac isn't in your home network, with the router ${h.router}.`, "amber");
+    else if (now.router === h.router) say(`Off here: the router has the same address as yours, ${h.router}, but it's another one. Do you have a new router?`, "amber", { link });
+    else say(`Off here: this Mac isn't in your home network. Yours has the router ${h.router}, this one ${now.router}.`, "amber", { link });
+    const hand = listed(s.phones).filter((p) => h.hand?.includes(p.id)).map((p) => p.name);
+    if (hand.length) row.hand = hand.length > 1 ? `${joined(hand)} have entries in ~/.ssh/authorized_keys that were changed by hand. This switch leaves them as they are.` : `${hand[0]} has an entry in ~/.ssh/authorized_keys that was changed by hand. This switch leaves it as it is.`;
+    const far = listed(s.phones).filter((p) => h.far?.includes(p.id) && !h.hand?.includes(p.id)).map((p) => p.name), both = s.state.tailscale && s.state.tailscale.state !== "on";
+    if (far.length) Object.assign(row, { far: `${joined(far)} ${far.length > 1 ? "haven't" : "hasn't"} heard of this yet. Open Herdr there once with Tailscale on${both ? ", on this Mac too" : ""}.`, caption: HOME_ADDING });
+  } else {
+    if (h.looking) say(LOOKING, null, { off: true });
+    else if (!now || now.why) say(cantHome(now ? now.why : "none"), null, { off: true });
+    else say(`Takes the network this Mac is in now, with the router ${now.router}.`);
+    if (h.open) say("Off, but this Mac's list for Remote Login can't be changed yet.", "amber");
+  }
+  if (s.homeBad) say(homeFail(s.homeBad), s.homeBad.to === "on" && NETS[s.homeBad.why] ? null : "red");
+  return row;
+}
+
+// What's off, first Tailscale, then Remote Login. home: phones get in from the home network meanwhile (its `here`:
+// this Mac is in it now, unless it's still `looking`), or null.
+function offRows(st, home) {
   const ts = st.tailscale?.state, rl = st.remoteLogin ?? {}, rows = [];
-  if (ts === "missing") rows.push({ id: "tailscale", title: "Tailscale isn't on this Mac", about: "Your phone reaches this Mac through Tailscale. Get it, and sign in with the account your phone uses.", button: { label: "Get Tailscale", act: "get-tailscale" } });
-  else if (ts !== "on") rows.push({ id: "tailscale", title: "Tailscale is off on this Mac", about: "Your phone reaches this Mac through Tailscale. Open it and switch it on.", button: { label: "Open Tailscale", act: "open-tailscale" } });
+  const AT_HOME = "In your home network they get in without it. Everywhere else they need it, so";
+  if (ts === "missing") rows.push({ id: "tailscale", title: "Tailscale isn't on this Mac", about: home ? `${AT_HOME} get it, and sign in with the account your phone uses.` : "Your phone reaches this Mac through Tailscale. Get it, and sign in with the account your phone uses.", button: { label: "Get Tailscale", act: "get-tailscale" } });
+  else if (ts !== "on") rows.push({ id: "tailscale", title: "Tailscale is off on this Mac", about: !home ? "Your phone reaches this Mac through Tailscale. Open it and switch it on." : home.here || home.looking ? `${AT_HOME} open it and switch it on.` : "This Mac isn't in your home network now, so nobody gets in until Tailscale is on. Open it and switch it on.", button: { label: "Open Tailscale", act: "open-tailscale" } });
   if (!rl.on) rows.push({ id: "login", title: "Remote Login is off", about: `In System Settings, under General and Sharing, switch on Remote Login. ${SHARING}`, button: { label: "Open Sharing", act: "open-sharing" } });
   else if (rl.allowed === false) rows.push({ id: "account", title: "Remote Login doesn't let this account in", about: "Add it in System Settings, under General and Sharing.", button: { label: "Open Sharing", act: "open-sharing" } });
   rows.forEach((r, i) => { r.button.kind = i ? "plain" : "primary"; });
@@ -106,6 +174,7 @@ function updateWhy(said, home) {
 
 // Amber boxes, at the top, only when something is wrong.
 function boxes(s) {
+  const keyNames = (l) => (l.length > 20 ? `${l.slice(0, 20).join(", ")} and ${l.length - 20} more` : l.join(", "));
   const out = [], err = (what) => (s.error?.what === what ? s.error.text : null);
   if (s.on && !s.alive && !s.busy) out.push({ id: "dead", title: "Herdr's part for phones isn't running", body: err("start") ?? (s.noNode ? "It needs Node 20.6 or newer, and there's none on this Mac. No phone gets in until it runs." : "No phone gets in until it runs."), button: { label: "Start it", act: "start", kind: "primary" } });
   else if (s.on && s.busy === "start") out.push({ id: "dead", title: "Herdr's part for phones isn't running", body: "Starting it…" });
@@ -114,10 +183,12 @@ function boxes(s) {
   if (s.phones === null || trouble?.list) out.push({ id: "list", title: "The list of your phones can't be read", body: "No phone gets in until it can. It's the file ~/.herdr/phone/phones.json." });
   if (trouble?.keys) out.push({ id: "keys", title: "This Mac's list for Remote Login can't be changed", body: "Until it can, no phone can be added. It's the file ~/.ssh/authorized_keys." });
   if (s.alive && s.state?.emptied) out.push({ id: "emptied", title: "No phone can get in", body: "~/.ssh/authorized_keys, the file that lets them in, is empty or gone. Put it back and they get in again. Adding a phone instead takes the ones listed here off the list." });
-  if (s.ui.kept?.length) out.push({ id: "kept", title: "A key may still be in ~/.ssh/authorized_keys", body: `It changed while Herdr was writing it, so a key you took out or changed just then may still be in it: ${s.ui.kept.join(", ")}. Remove that line if you meant to.` });
+  if (s.ui.kept?.length) out.push({ id: "kept", title: "A key may still be in ~/.ssh/authorized_keys", body: `It changed while Herdr was writing it, so a key you took out or changed just then may still be in it: ${keyNames(s.ui.kept)}. Remove that line if you meant to.` });
+  if (s.ui.missing?.length) out.push({ id: "missing", title: "A key may be missing from ~/.ssh/authorized_keys", body: `It changed ${timesWords(s.ui.missing.map((m) => m.at), s.now)} while Herdr was writing it, so a key you added then may not be in it: ${keyNames(s.ui.missing.map((m) => m.name))}. Look in the file first, and add it if it isn't there.` });
+  if (s.ui.lost?.length) out.push({ id: "lost", title: "A change to ~/.ssh/authorized_keys was lost", body: `Another program saved this file in the same moment as Herdr, ${timesWords(s.ui.lost, s.now)}, and that was lost. Check that a key you added is there, and that one you took out is gone.` });
   if (s.alive && s.state?.typing?.ok === false && s.state.typing.why === "engine") out.push({ id: "typing", title: "Phones can't type right now", body: "An update of Herdr changed its live sessions. You can still look at them, and answer specs and decisions. An update of Workspaces brings typing back.", button: { label: "Open Updates", act: "open-updates" } });
   if (trouble?.update) out.push({ id: "update", title: "Herdr's part for phones wasn't updated", body: `Your phones get in as before. ${updateWhy(trouble.update, s.home)}` });
-  for (const p of s.ui.taken ?? []) out.push({ id: `taken-${p.id}`, title: `${p.name}'s line was taken out`, body: "It's gone from this Mac's list for Remote Login, so this phone can't get in any more. You can add it again." });
+  for (const p of s.ui.taken ?? []) out.push({ id: `taken-${p.id}`, title: `${p.name}'s line was taken out`, body: `It's gone from this Mac's list for Remote Login, so this phone can't get in any more${homeOf(s)?.on ? ", not even in your home network, where Tailscale's admin page wouldn't have cut it off" : ""}. You can add it again.` });
   return out;
 }
 
@@ -141,7 +212,7 @@ export function offOf(text, written = null) {
 }
 const noneOff = (written) => { try { const { off } = JSON.parse(written); return Array.isArray(off) && off.length === 0; } catch { return false; } };
 const fold = (id) => String(id).normalize("NFC").toLowerCase(); // as phone/book.js compares ids
-const names = (list) => (list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list.at(-1)} are` : `${list[0]} is`);
+const names = (list) => `${joined(list)} ${list.length > 1 ? "are" : "is"}`;
 
 // defs, order: the switcher's list and order. off: offOf(); asked: { id: on } while a switch is on its way. open: Hidden is
 // unfolded. The row's words, and the inner page: { line, bad, count, sections: [{ title, link, rows: [{ id, name, on }] }] }.
@@ -214,12 +285,17 @@ function lastDid(x, now) {
   return `Last: ${e.name}, ${today ? clock(e.at) : on}, ${what[0].toLowerCase()}${what.slice(1)}`;
 }
 
-export const REMOVE_WORDS = (name) => `Remove ${name}? It's cut off within seconds, and what it kept is wiped the next time it reaches this Mac. What it typed into a terminal stays. Other apps on that phone keep their own access.`;
+// home: the switch for the home network is on.
+export const REMOVE_WORDS = (name, home = false) => `Remove ${name}? It's cut off within seconds${home ? ", in your home network too, where Tailscale's admin page doesn't cut it off. What" : ", and what"} it kept is wiped the next time it reaches this Mac. What it typed into a terminal stays. Other apps on that phone keep their own access.`;
 
 export function phoneView(s) {
   const { now, ui } = s, list = listed(s.phones), n = list.length, st = s.state ?? {};
   const live = s.on && s.alive && s.busy !== "on" && s.busy !== "off";
-  const off = live ? offRows(st) : [], ready = live && !off.length;
+  const home = homeOf(s), homeOn = Boolean(home?.on);
+  // Whether phones on the list get in from the home network, whatever becomes of Tailscale: null when nobody does. An entry
+  // changed by hand may not let its phone in there. The worker's notification goes by the same (worker.js atHome()).
+  const at = live && homeOn && loginFine(st) && !st.emptied && home.now?.why !== "unknown" && (home.open || !home.here || home.looking) && list.some((p) => !home.hand?.includes(p.id) && !home.far?.includes(p.id)) ? home : null;
+  const off = live ? offRows(st, at) : [], ready = live && !off.length;
   const kr = s.kr;
   const line = s.busy === "on" ? "Turning it on…" : s.busy === "off" ? "Turning it off…"
     : s.on ? (kr === true ? "Keep running is on too, so automations run with Herdr closed." : "")
@@ -231,7 +307,7 @@ export function phoneView(s) {
     boxes: boxes(s),
     main: { title: "Herdr on your phone", about: n ? "" : "See what waits, open your sessions and answer, from an iPhone or an Android phone.", line: failed ?? line, bad: Boolean(failed), on: s.busy === "on" || (s.on && s.busy !== "off"), off: Boolean(s.busy),
       caption: s.on && s.notices === false ? { text: "Desktop notifications are off, so none comes when a phone is added, or when Tailscale or Remote Login goes off.", link: { label: "Turn them on in Features", act: "open-features" } } : null },
-    needs: null, off: null, gone: null, phones: null, awake: null, workspaces: null, did: null,
+    home: homeView(s), needs: null, off: null, gone: null, phones: null, awake: null, workspaces: null, did: null,
   };
   if (!s.used && !s.on && !n) {
     if (!s.busy) view.needs = [
@@ -242,21 +318,21 @@ export function phoneView(s) {
     ];
     return view;
   }
-  if (off.length) view.off = { title: n ? "Your phones can't connect" : "Before a phone can connect", rows: off };
-  if (ui.gone) view.gone = { title: `${ui.gone} is removed`, body: "It can't get in any more. If it's lost, remove it on Tailscale's admin page too." };
+  if (off.length) view.off = { title: at ? "Your phones get in only at home" : n ? "Your phones can't connect" : "Before a phone can connect", rows: off };
+  if (ui.gone) view.gone = { title: `${ui.gone} is removed`, body: homeOn ? "It can't get in any more, not even in your home network, where Tailscale's admin page wouldn't have cut it off. If it's lost, remove it on that page too." : "It can't get in any more. If it's lost, remove it on Tailscale's admin page too." };
 
   const step = live ? codeStep(ui.code, st) : null, just = list.some((p) => p.id === ui.just) ? ui.just : null;
   const rows = list.map((p) => {
-    const ask = ui.rem === p.id ? REMOVE_WORDS(p.name) : null;
+    const ask = ui.rem === p.id ? REMOVE_WORDS(p.name, homeOn) : null;
     if (just === p.id) return { k: "name", id: p.id, name: p.name, title: "What should this phone be called?", about: `Added ${whenWords(p.added, now)}. Not yours?`, link: "Remove it", ask };
     if (ui.ren === p.id) return { k: "rename", id: p.id, name: p.name };
-    const here = ready && st.online?.includes(p.id);
+    const here = (ready || at?.here || at?.looking) && st.online?.includes(p.id);
     return { k: "phone", id: p.id, name: p.name, about: `Added ${whenWords(p.added, now)} · ${here ? "Connected now" : lastWords(p.last, now)}`, quiet: !s.on, menu: ui.menu === p.id, ask };
   });
   const ends = ready && st.tailscale?.ends > now ? dateWords(st.tailscale.ends, now) : null;
   if (just) {
-    rows.push({ k: "note", id: "lost", title: "If it's lost while you're out", about: "First remove it on Tailscale's admin page, from any browser. That cuts it off at once. Then remove it here too as soon as you're back, because whoever has its code could sign it in again." });
-    if (ends) rows.push({ k: "note", id: "ends", title: `This Mac's sign-in at Tailscale ends on ${ends}`, about: "After that your phone can't reach it. On the same page, switch off “key expiry” for this Mac.", button: { label: "Open the admin page", act: "open-admin", kind: "plain" } });
+    rows.push({ k: "note", id: "lost", title: "If it's lost while you're out", about: homeOn ? "First remove it on Tailscale's admin page, from any browser. That cuts it off at once, but not in your home network: only removing it here does that. So do it as soon as you're back." : "First remove it on Tailscale's admin page, from any browser. That cuts it off at once. Then remove it here too as soon as you're back, because whoever has its code could sign it in again." });
+    if (ends) rows.push({ k: "note", id: "ends", title: `This Mac's sign-in at Tailscale ends on ${ends}`, about: `After that your phone ${homeOn ? "gets in only at home" : "can't reach it"}. On the same page, switch off “key expiry” for this Mac.`, button: { label: "Open the admin page", act: "open-admin", kind: "plain" } });
   }
   const adding = step && step.k !== "added" ? addRow(step, now) : null;
   if (adding) rows.push({ ...adding, add: true });
@@ -270,7 +346,7 @@ export function phoneView(s) {
     count: n > 1 ? n : null, rows,
     add: n && s.on && s.busy !== "off" && !adding && !just && !open ? { label: "Add a phone", act: "code", kind: "plain", off: !ready } : null,
     captions: n && s.on && !adding && !just ? [
-      { text: "Lost one while you're out? Remove it on Tailscale's admin page first, from any browser, then here." },
+      { text: homeOn ? "Lost one while you're out? Remove it on Tailscale's admin page first, from any browser. That doesn't cut it off in your home network: only removing it here does." : "Lost one while you're out? Remove it on Tailscale's admin page first, from any browser, then here." },
       ends && { text: `This Mac's sign-in at Tailscale ends on ${ends}, unless you switch off “key expiry” for it there.`, link: { label: "Open the admin page", act: "open-admin" } },
     ].filter(Boolean) : [],
   };
