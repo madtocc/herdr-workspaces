@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runs, install, bring, shortFile } from "./load.mjs";
-import { El, makers, finish, isRow, walk } from "./elements.mjs";
+import { El, makers, finish, isRow, walk, paintPath } from "./elements.mjs";
 import { Person } from "./person.mjs";
 import { Files, norm, up } from "./files.mjs";
 import { answer, isRead } from "./programs.mjs";
@@ -413,11 +413,11 @@ export class Host extends Person {
     }
     const no = (name, use) => () => { throw new TypeError(`\`${name}\` is not available in Herdr: ${use}`); };
     const log = (...a) => { this.ask("log", oneLine(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" "), 400)); };
-    this.world ??= { Date: this.Clock, console: { log, info: log, warn: log, error: log, debug: log }, window: { viewport_size: () => ({ ...this.window }), mouse_position: () => ({ x: this.window.width / 2, y: this.window.height / 2 }) } };
+    this.world ??= { Date: this.Clock, console: { log, info: log, warn: log, error: log, debug: log }, window: { viewport_size: () => ({ ...this.window }), mouse_position: () => ({ x: this.window.width / 2, y: this.window.height / 2 }), paint_path: paintPath } };
     const g = this.world;
     g.global = g.globalThis = g;
     return {
-      globalThis: g, global: undefined, Date: this.Clock, console: g.console, localStorage: this.stores.get(mod),
+      globalThis: g, global: undefined, window: g.window, Date: this.Clock, console: g.console, localStorage: this.stores.get(mod),
       fetch: async (url) => { const a = this.ask("fetch", String(url)); const f = this.state.fetch?.[String(url)]; a.answered = f ? f.status ?? 200 : null; if (!f) throw new Error(`drive: nobody gave an answer for ${url}`); const t = typeof f === "string" ? f : f.text ?? JSON.stringify(f.json ?? null); return { ok: (f.status ?? 200) < 400, status: f.status ?? 200, url: String(url), text: async () => t, json: async () => JSON.parse(t) }; },
       setTimeout: no("setTimeout", "use cx.timer.after(ms, callback)"), setInterval: no("setInterval", "use cx.timer.every(ms, callback)"), clearTimeout: no("clearTimeout", "cancel the handle cx.timer.after returns"), clearInterval: no("clearInterval", "cancel the handle cx.timer.every returns"),
       require: no("require", "use import"), Function: NoFunction,

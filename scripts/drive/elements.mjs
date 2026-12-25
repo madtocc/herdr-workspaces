@@ -85,6 +85,35 @@ export const makers = {
   h_resizable: (id) => fixed("h_resizable", id), v_resizable: (id) => fixed("v_resizable", id), resizable_panel: () => new El("resizable_panel"),
   v_virtual_list: virtual("v_virtual_list"), h_virtual_list: virtual("h_virtual_list"),
 };
+// A drawn shape: window.paint_path(PathBuilder.fill()….build(), color). Refused as the engine refuses it; it reads as nothing.
+const POINTS = { move_to: 2, line_to: 2, curve_to: 4, cubic_bezier_to: 6, arc_to: 7 };
+const pathOf = (fill) => {
+  const steps = [], b = {};
+  const spot = (v, what) => { if (!Number.isFinite(v) && !(typeof v === "string" && /^-?(\d+(\.\d*)?|\.\d+)%$/.test(v))) refuse(`${what} must be a finite pixel number or percentage string, not ${kindOf(v)}`); };
+  for (const [name, n] of Object.entries(POINTS)) b[name] = (...a) => {
+    if (a.length < n) refuse(`${name} expects at least ${n} argument(s)`);
+    if (name === "arc_to" && !Number.isFinite(a[2])) refuse("arc rotation must be finite");
+    for (const v of name === "arc_to" ? [a[0], a[1], a[5], a[6]] : a.slice(0, n)) spot(v, `${name} coordinate`);
+    steps.push([name, ...a]);
+    return b;
+  };
+  b.close = () => { steps.push(["close"]); return b; };
+  b.dash_array = (list) => {
+    if (fill) refuse("dash_array is only available on stroke paths");
+    if (!Array.isArray(list) || list.some((v) => !Number.isFinite(v) || v <= 0)) refuse("dash_array(values) expects positive finite pixel numbers");
+    steps.push(["dash_array", ...list]);
+    return b;
+  };
+  b.add_polygon = (points, closed = true) => {
+    if (!Array.isArray(points) || !points.length) refuse("add_polygon(points) expects a non-empty array");
+    points.forEach((p, i) => { if (!Array.isArray(p) || p.length < 2) refuse("each polygon point must be [x, y]"); b[i ? "line_to" : "move_to"](p[0], p[1]); });
+    return closed ? b.close() : b;
+  };
+  b.build = () => Object.freeze({ path_: Object.freeze(steps.slice()) });
+  return b;
+};
+makers.PathBuilder = { fill: () => pathOf(true), stroke: (width) => { if (!Number.isFinite(width) || width <= 0) refuse("stroke width must be a finite positive number"); return pathOf(false); } };
+export const paintPath = (path) => { if (!path?.path_) refuse("window.paint_path(path, background) expects a Path built by PathBuilder"); return new El("path", { source: path.path_ }); };
 const LIST_ROWS = 60; // the rows of a virtual list that are drawn, as a tall window shows
 
 // A drawn view's tree, ready to read: its virtual lists' rows made, its entities' own trees in place. draw(entity) is its tree.

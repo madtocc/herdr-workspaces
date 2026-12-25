@@ -42,8 +42,8 @@ function answer(spec, parent) {
 // engine has a `process` and a `Buffer` too; no mod uses them, and Node's process is the way to everything). Function's other
 // way in, (() => {}).constructor, is host.mjs's speak(). It keeps a mod honest; it isn't a wall around a hostile one.
 const GONE = ["process", "Buffer", "setImmediate", "clearImmediate", "structuredClone", "TextEncoder", "TextDecoder", "AbortController", "AbortSignal", "Intl", "WebAssembly", "WebSocket", "EventSource", "BroadcastChannel", "MessageChannel", "MessagePort", "MessageEvent", "Event", "EventTarget", "CustomEvent", "Headers", "Request", "Response", "FormData", "ReadableStream", "WritableStream", "TransformStream", "CompressionStream", "DecompressionStream", "Worker", "navigator", "Navigator", "performance", "Performance", "reportError", "module", "exports"];
-const OURS = ["globalThis", "global", "Date", "fetch", "localStorage", "console", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "require", "Function"];
-// On the file's first line, so its line numbers stay true. A name the file declares itself is left to it. The same text for
+const OURS = ["globalThis", "global", "window", "Date", "fetch", "localStorage", "console", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "require", "Function"];
+// On the file's first line, so its line numbers stay true. A name the file declares itself is left to it (of `window as win`, that's win). The same text for
 // every run (a run is told apart by the file's address), kept: a second run in this process reads no file again.
 const dressed = new Map();
 function dress(url) {
@@ -52,7 +52,7 @@ function dress(url) {
     const source = readFileSync(fileURLToPath(file), "utf8").replace(/^#!.*/, "");
     if (tool) dressed.set(key, `import drive_ from "drive:globals"; const {process, Date, console, fetch, Buffer} = drive_; ${source.replace(/import\.meta\.url/g, `drive_.here(${JSON.stringify(file)})`)}`);
     else {
-      const own = new Set([...source.matchAll(/^(?:export\s+)?(?:const|let|var|function|class|async function)\s+(\w+)/gm)].map((m) => m[1]).concat([...source.matchAll(/^import\b([^;"']*)\bfrom\b/gm)].flatMap((m) => m[1].match(/\w+/g) ?? [])));
+      const own = new Set([...source.matchAll(/^(?:export\s+)?(?:const|let|var|function|class|async function)\s+(\w+)/gm)].map((m) => m[1]).concat([...source.matchAll(/^import\b([^;"']*)\bfrom\b/gm)].flatMap((m) => m[1].replace(/[\w*]+\s+as\s+/g, "").match(/\w+/g) ?? [])));
       dressed.set(key, `import drive_ from "drive:globals"; const {${OURS.filter((n) => !own.has(n)).join(",")}} = drive_, ${GONE.filter((n) => !own.has(n)).map((n) => `${n} = undefined`).join(", ")}; ${source}`);
     }
   }

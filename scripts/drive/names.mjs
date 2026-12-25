@@ -4,7 +4,7 @@
 const words = (s) => s.trim().split(/\s+/);
 
 export const NAMES = {
-  "gpui-kit": words("View div svg image"),
+  "gpui-kit": words("View div svg image PathBuilder"),
   "gpui-base": words(`h_flex v_flex Input InputState Textarea TextareaState Editor EditorState Popup TextView ScrollHandle
     VirtualListScrollHandle Scrollbar h_resizable v_resizable resizable_panel v_virtual_list h_virtual_list`),
   herdr: words(`exec hc home appHome checking readTextFile writeTextFile knownAgents pickFolder pickFiles playSound run machines

@@ -13,7 +13,7 @@ async function asked(list) {
   const dir = mkdtempSync(join(tmpdir(), "engine-test-")), mod = join(dir, "mods/try");
   after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(mod, { recursive: true });
-  writeFileSync(join(mod, "main.js"), `import { View, div } from "gpui-kit";
+  writeFileSync(join(mod, "main.js"), `import { View, div, PathBuilder } from "gpui-kit";
 import * as fs from "fs/promises";
 import { exec, home, appHome, readTextFile, writeTextFile, watchFolder, setShared } from "herdr";
 export default class Try extends View {
@@ -155,3 +155,12 @@ try {
     s.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+test("a drawn shape is built and refused as Herdr does it, and window is there without an import", () => table([
+  ['typeof PathBuilder.fill().move_to(0, 0).line_to("100%", 4).close().build()', '"object"'],
+  ['typeof window.paint_path(PathBuilder.stroke(2).add_polygon([[0, 0], [4, 4]]).dash_array([2]).build(), "#000000").size_full', '"function"'],
+  ["PathBuilder.fill().line_to(1)", "threw line_to expects at least 2 argument(s)"],
+  ['PathBuilder.fill().move_to("4px", 0)', /^threw move_to coordinate must be a finite pixel number or percentage string/],
+  ["PathBuilder.fill().dash_array([2])", "threw dash_array is only available on stroke paths"],
+  ["PathBuilder.stroke(0)", "threw stroke width must be a finite positive number"],
+  ['window.paint_path({}, "#000000")', "threw window.paint_path(path, background) expects a Path built by PathBuilder"],
+]));
