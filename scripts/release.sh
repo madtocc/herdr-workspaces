@@ -38,7 +38,8 @@ for pair in mods/ws-switcher/preview.svg:preview.png mods/ws-board/preview.svg:p
             mods/ws-notifications/preview.svg:previews/notifications.png mods/ws-inbox/preview.svg:previews/inbox.png mods/ws-always/preview.svg:previews/always.png mods/ws-always/preview-assistant.svg:previews/assistant.png \
             mods/ws-vault/preview.svg:previews/vault.png \
             mods/ws-specs/preview.svg:previews/specs.png mods/ws-files/preview-floating.svg:previews/floating.png \
-            mods/ws-spaces/preview-settings.svg:previews/workspace-settings.png; do
+            mods/ws-spaces/preview-settings.svg:previews/workspace-settings.png \
+            mods/ws-settings/preview-phone.svg:previews/phone.png; do
   svg=${pair%%:*} png=${pair#*:}
   [ -e "$png" ] || { echo "release: $png is missing: run scripts/render-preview.sh" >&2; exit 1; }
   if [ -n "$last" ] && ! git diff --quiet "$last" -- "$svg" && git diff --quiet "$last" -- "$png"; then

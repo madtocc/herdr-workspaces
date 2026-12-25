@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// herdr-ws-inbox: everything waiting on you, in one workspace or every one, in six sections (the Needs
-// you screen's): blocked agents and failed runs, what always-on agents found, checks and scripts to allow, specs and decisions waiting
+// herdr-ws-inbox: everything waiting on you, in one workspace or every one, in seven sections (the Needs
+// you screen's): a phone that was added to this Mac, blocked agents and failed runs, what always-on agents found, checks and scripts to allow, specs and decisions waiting
 // for you, cards in Review to try, and pull requests needing attention. It only reads.
 //
 //   herdr-ws-inbox                 the workspace of the current folder
@@ -17,6 +17,7 @@
 //   specs and decisions: `herdr-ws-spec list --json` and `spec list --json` (Specs off, or the command
 //     missing: none)
 //   cards in Review: each workspace's tasks/*.md in the board's finish column, with ## To try
+//   This Mac: ~/.herdr/phone/phones.json, while Phone is on in Settings > Experimental (macOS)
 //   always-on agents: ~/.herdr/always-on/<workspace>/agents.json and each agent's state.json (a damaged
 //     file shows nothing and says so in a note); the assistant's tasks from its tasks.json
 // A row dismissed in the bell (~/.herdr/notifications.json) is left out, as the bell leaves it out; a run's red
@@ -27,6 +28,7 @@
 import * as I from "../inboxfacts.js";
 import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
 import { parseJsonc } from "../specfacts.js";
+import { parseSettings, experimentOn } from "../settingsfacts.js";
 import { parseAgentsFile, parseState, agentsPath, statePath, needsYouItems, gapItems, belongsTo } from "../alwaysfacts.js";
 import { assistantPath, parseAssistant, isAssistant, tasksPath, parseTasks, taskItems, projection } from "../assistfacts.js";
 import fs from "node:fs";
@@ -249,6 +251,7 @@ function main() {
   const mine = assistantNow(notes);
   const items = buildItems({ always: { assistant: mine?.shown }, agents, terminals, spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
   const sections = { ...I.emptySections(), ...I.bellSections(items, { runs: st.runs, prs: st.prs }) };
+  if (process.platform === "darwin" && experimentOn(parseSettings(read(`${HOME}/.herdr/settings.jsonc`)), "phone")) sections.mac = I.macSection(read(`${HOME}/.herdr/phone/phones.json`));
   const names = Object.fromEntries(defs.map((d) => [d.id, d.name]));
   // The assistant's tasks go by the workspace each is for, wherever it's kept.
   sections.agents.push(...I.alwaysSection(mine?.items ?? [], { names }));

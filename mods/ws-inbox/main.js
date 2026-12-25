@@ -1,10 +1,12 @@
-// ws-inbox: Needs you, everything waiting on you in six sections, full size. The layout holds one copy
+// ws-inbox: Needs you, everything waiting on you in seven sections, full size. The layout holds one copy
 // (the block `screen-inbox`, props { screen: true }); the bell's Open full list (ws-switcher.show/inbox) and
 // the command palette's Show Needs you (ws-tabs.inbox) show it in place of the tabs, through the switcher
 // (shared "workspaces.screen" { screen: "inbox" }). It goes with Notifications in Settings > Features: off,
 // neither opens it and the switcher sends it back to the terminals. herdr-ws-inbox prints the same sections.
 //
 // The sections (inboxfacts.js has the rules, a copy of ws-switcher's):
+//   This Mac, first and only with something in it: a phone that was added (~/.herdr/phone/phones.json, read every 2 s
+//     while the screen shows), with Dismiss (herdr-ws-phone seen); its row opens Settings > Phone. In both scopes
 //   Blocked agents & failed runs, Checks & scripts to allow, Pull requests needing attention: the bell's own
 //     Needs you rows (notif.js buildItems, from live state, a copy of the bell's), so the two never disagree;
 //     a row dismissed in the bell is left out here too. Blocked also takes the red updates of a run that ended
@@ -48,7 +50,7 @@ import {
   quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT, SIDEBAR_NOTE,
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
 } from "./notif.js";
-import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection } from "./inboxfacts.js";
+import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection, macSection, headed } from "./inboxfacts.js";
 // Always-on agents' active findings: the switcher's store publishes each agent's (alwaysfacts.js projectAgent items).
 import { STORE_KEY as ALWAYS_KEY } from "./alwaysfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
@@ -68,6 +70,9 @@ const switcherHere = () => Date.now() - Number(shared("workspaces.switcher.alive
 const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CARDS_EVERY = 20000;
+const PHONES_EVERY = 2000;
+// Phone's page is there while its experiment is on (macOS): without it nothing gets in, and a row would lead nowhere.
+const phonesOn = () => settings()?.experimental?.phone === true && window()?.platform === "macos";
 const SPECS_EVERY = 60000;
 const AWAY_WORDS = SIDEBAR_NOTE;
 const tilde = (p) => { const h = home(); return p === h ? "~" : String(p).startsWith(`${h}/`) ? `~${String(p).slice(h.length)}` : String(p); };
@@ -110,6 +115,7 @@ export default class Inbox extends View {
     this.cards = {};      // workspace -> Review items (reviewItem)
     this.readAt = { specs: {}, cards: {} }; // workspace -> when last read
     this.busy = { specs: new Set(), cards: new Set() };
+    this.phones = { rows: [], text: null, at: 0, busy: false, gone: new Set() }; // This Mac's rows; gone: dismissed here
     this.hover = null;    // the row under the pointer (its key)
     this.paged = null;    // the section "Show 20 more" / "Show 20 earlier" was last pressed on: { key, end } (longlistfacts.js)
     this.stepPaged = null; // the card whose To try steps "Show N more" / "Show N earlier" was last pressed on: { key, end }
@@ -153,6 +159,7 @@ export default class Inbox extends View {
     const now = Date.now();
     const seen = window()?.visible !== false;
     const ids = this.scopeIds();
+    if (back || now - this.phones.at >= PHONES_EVERY) this.readPhones(cx);
     // What's read by itself: when the screen comes back, for a workspace not read yet, and while it's seen.
     const changed = shared("workspaces.specs.changed")?.at ?? null;
     const specsAgain = changed !== this.specsChanged;
@@ -182,6 +189,35 @@ export default class Inbox extends View {
     const b = this.bell();
     // A pull request row's hand (its line, its button) counts too.
     return [...b.blocked, ...b.allow, ...b.prs].map((x) => `${x.key}|${x.text}|${x.detail ?? ""}|${x.bell?.handNote?.text ?? ""}|${x.bell?.hand ? 1 : 0}`).join("\n");
+  }
+
+  // The phones that were added and nobody dismissed yet.
+  readPhones(cx) {
+    const p = this.phones;
+    if (p.busy) return;
+    p.at = Date.now();
+    if (!phonesOn()) { p.rows = []; p.text = null; return; }
+    p.busy = true;
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(`${home()}/.herdr/phone/phones.json`).catch(() => null);
+      p.busy = false;
+      if (text === p.text) return;
+      p.text = text;
+      p.rows = macSection(text);
+      cx.notify();
+    });
+  }
+  // Dismiss: the row goes at once, and comes back with why when it couldn't be written down.
+  dismissPhone(it, cx) {
+    if (tooSoon(this.slidAt, Date.now()) || this.phones.gone.has(it.key)) return;
+    this.phones.gone.add(it.key);
+    delete this.notes[it.key];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec("env", [`HOME=${home()}`, `${appHome()}/mods/ws-switcher/bin/herdr-ws-phone`, "seen", it.id, "--json"], { timeout: 15000 }).catch(() => null);
+      if (r?.code !== 0) { this.phones.gone.delete(it.key); this.notes[it.key] = { text: "It couldn't be dismissed. Try again.", tone: "blocked" }; }
+      cx.notify();
+    });
   }
 
   // A workspace's waiting specs and decisions (Specs off, for it or everywhere: none, and nothing is run).
@@ -470,11 +506,12 @@ export default class Inbox extends View {
     ask("open", { target: b.target });
   }
 
-  // What the screen shows now: the scope's workspaces and the six sections kept for it.
+  // What the screen shows now: the scope's workspaces and the seven sections kept for it.
   view() {
     const all = this.everywhere();
     const ids = this.scopeIds();
     const sections = { ...emptySections(), ...this.bell() };
+    sections.mac = phonesOn() ? this.phones.rows.filter((r) => !this.phones.gone.has(r.key)) : [];
     // Specs turned off (everywhere, or for a workspace) counts at once, before the next read.
     sections.specs = specsOn() ? ids.filter((id) => defOf(id)?.specs === true).flatMap((id) => this.specs[id] ?? []) : [];
     sections.review = ids.flatMap((id) => this.cards[id] ?? []);
@@ -524,6 +561,7 @@ export default class Inbox extends View {
       ask("open", { item: it.key, target: { kind: "automation", ws: it.global || !it.workspace ? "*" : it.workspace, name: it.name }, pinned: true, group });
       return;
     }
+    if (sec === "mac") { ask("open", { target: { kind: "action", name: "ws-switcher.settings/phone" } }); return; }
     // An always-on agent's finding: its agent's screen, with its saved report (the check that found it may be long over).
     // The assistant's task: that one, open, on the assistant's page (kept in its own workspace, whatever the task's is).
     const home = it.home ?? it.workspace;
@@ -616,17 +654,18 @@ export default class Inbox extends View {
           .child("Agents waiting on you, what your always-on agents found, failed runs, checks to allow, specs waiting for you, cards in Review and pull requests needing attention show here.")));
     }
 
-    const tones = { blocked: t.blocked, agents: t.blocked, allow: t.blocked, specs: t.working, review: t.done, prs: t.blocked };
+    const tones = { mac: t.working, blocked: t.blocked, agents: t.blocked, allow: t.blocked, specs: t.working, review: t.done, prs: t.blocked };
     // A section's label (the bell's: small capitals, its count at the right).
     const label = (s, n) => h_flex().id(`inbox-sec-${s.key}`).h(28).flex_none().px(16).pt(10).pb(4).items_center().justify_between()
       .text_size(10.5).font_semibold().text_color(t.dim).child(s.title.toUpperCase()).child(String(n));
     const where = (it, sec) => {
+      if (sec === "mac") return it.place;
       const own = sec === "agents" ? it.agentName : sec === "specs" ? (it.kind === "decision" ? "Specs · Decisions" : "Specs") : sec === "review" ? "Board · Review"
         : sec === "prs" ? `Board · ${it.card ?? ""}` : it.bell?.place ?? "";
       return [all ? it.wsName || (it.global ? "Every workspace" : "") : "", own].filter(Boolean).join(" · ");
     };
-    const titleOf = (it, sec) => (sec === "agents" ? it.title : sec === "specs" ? it.title || it.id : sec === "review" ? `${it.id} ${it.title}` : sec === "prs" ? `PR #${it.number ?? "?"}${it.title ? ` ${it.title}` : ""}` : it.bell?.title ?? it.text);
-    const detailOf = (it, sec) => (sec === "agents" ? [it.reason, it.by ? `From ${it.by}` : "", it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" · ") : sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
+    const titleOf = (it, sec) => (sec === "agents" || sec === "mac" ? it.title : sec === "specs" ? it.title || it.id : sec === "review" ? `${it.id} ${it.title}` : sec === "prs" ? `PR #${it.number ?? "?"}${it.title ? ` ${it.title}` : ""}` : it.bell?.title ?? it.text);
+    const detailOf = (it, sec) => (sec === "mac" ? this.notes[it.key]?.text ?? it.reason : sec === "agents" ? [it.reason, it.by ? `From ${it.by}` : "", it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" · ") : sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
       : sec === "review" ? (it.toTryTotal ? `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked` : "No To try steps")
       : sec === "prs" ? it.reason : it.bell?.detail ?? "");
     // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
@@ -772,7 +811,8 @@ export default class Inbox extends View {
       const place = where(it, sec);
       const at = it.at ?? it.bell?.at ?? null;
       const b = it.bell ?? {};
-      const opener = sec === "agents" && it.findingId && !it.task ? smallBtn(`${id}-discuss`, "Discuss", false, (cx) => { if (!switcherHere()) { this.away = it.key; cx.notify(); return; } ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}/${it.findingId}` } }); })
+      const opener = sec === "mac" ? smallBtn(`${id}-dismiss`, "Dismiss", false, (cx) => this.dismissPhone(it, cx))
+        : sec === "agents" && it.findingId && !it.task ? smallBtn(`${id}-discuss`, "Discuss", false, (cx) => { if (!switcherHere()) { this.away = it.key; cx.notify(); return; } ask("open", { target: { kind: "action", name: `ws-switcher.show/agent/${it.workspace}/${it.agent}/${it.findingId}` } }); })
         : b.allow ? smallBtn(`${id}-show`, "Show", open === "allow", (cx) => this.toggle(it, "allow", cx))
         : b.reply ? smallBtn(`${id}-reply`, "Reply", open === "reply", (cx) => this.toggle(it, "reply", cx))
         : b.investigate ? smallBtn(`${id}-investigate`, "Investigate", false, (cx) => this.pressInvestigate(it, cx)).tooltip("Start a reviewer that says why it failed, changing nothing")
@@ -798,13 +838,14 @@ export default class Inbox extends View {
           .when(open === "allow" && Boolean(b.allow), (el) => el.child(allowPanel(it, id)))
           .when(open === "reply" && Boolean(b.reply), (el) => el.child(replyPanel(it, id))));
     };
-    // What's drawn: at most INBOX_CEILING rows across the six sections (inboxlistfacts.js), the row opened in place always
+    // What's drawn: at most INBOX_CEILING rows across the seven sections (inboxlistfacts.js), the row opened in place always
     // among them. Each section's count stays the full number.
     const drawn = inboxDraw(SECTIONS.map((s) => ({ key: s.key, items: shown[s.key] ?? [] })), { paged: this.paged, pin: this.open?.key ?? null,
       stepsOf: (x) => x?.toTryItems?.length ?? 0, stepPaged: this.stepPaged });
     const list = [];
     for (const [n, s] of SECTIONS.entries()) {
       const d = drawn.sections[n];
+      if (!headed(s, d.items.length)) continue;
       list.push(label(s, d.items.length));
       const earlier = this.earlierRow(`inbox-earlier-${s.key}`, d.w, t);
       if (earlier) list.push(earlier);

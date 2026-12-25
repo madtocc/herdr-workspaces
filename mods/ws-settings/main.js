@@ -2,7 +2,7 @@
 // frame/settings/main.js) with the Workspaces package's Features, Agents and Experimental sections (extras.js).
 // Written by the ws-switcher mod (settingsbuild.js) from Herdr 0.1.20's file, source 8890659e.
 // Patches: stand-ins for what only Herdr's own Settings can import, icons by full path, Features, Agents and Experimental after Herdr's sections with a line between, a section asked through shared state, their pages, their init, Workspaces' updates under Herdr's Updates (and its dot), a list of sections that scrolls.
-import { packagePage, packageInit, askedSection, updatesBlock, updatesDot, UPDATES_SECTION, PACKAGE_SECTIONS } from "./extras.js";
+import { packagePage, packageInit, packageClose, askedSection, sectionShown, updatesBlock, updatesDot, UPDATES_SECTION, PACKAGE_SECTIONS } from "./extras.js";
 // App-owned settings mod. Writes changes immediately; no Save step.
 
 import { View, div, svg, image } from "gpui-kit";
@@ -1120,7 +1120,7 @@ export default class Settings extends View {
       .gap(2)
       .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
       .children(
-        SECTIONS.map((s) => {
+        SECTIONS.filter((s) => !WS_SECTIONS.includes(s) || sectionShown(s)).map((s) => {
           const on = s.id === this.section;
           return h_flex().relative().when(s.id === WS_SECTIONS[0].id && HERDR_SECTIONS.length > 0, (el) => el.mt(11).child(div().absolute().top(-6).left(10).right(10).h(1).bg(t.border)))
             .id(`st-s-${s.id}`)
@@ -1235,6 +1235,12 @@ export default class Settings extends View {
   Settings.prototype.init = function (p, cx) {
     herdrInit.call(this, p, cx);
     packageInit(this, cx);
+  };
+  // However the window closes (Escape and its ×, and Herdr's own last call of close() when it goes).
+  const herdrClose = Settings.prototype.close;
+  Settings.prototype.close = function (...a) {
+    packageClose(this);
+    return herdrClose?.apply(this, a);
   };
   // Workspaces' own updates under Herdr's and herdr-core's.
   const herdrUpdates = Settings.prototype.updates;

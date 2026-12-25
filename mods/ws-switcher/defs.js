@@ -90,12 +90,13 @@ export async function loadOrder() {
 }
 
 // In the menu's order (arrange.js), Scratch last. saved: the order, read here if not given.
-export async function loadDefs(saved) {
+// noFile: gets the id of every folder there that has no workspace.jsonc (now), which is in no list.
+export async function loadDefs(saved, noFile = []) {
   const defs = [];
   for (const id of await subdirs(dir())) {
     const at = `${dir()}/${id}`;
     const text = await readTextFile(`${at}/workspace.jsonc`);
-    if (text === null) continue;
+    if (text === null) { noFile.push(id); continue; }
     try {
       const c = parseJsonc(text);
       const root = expand(c.root);

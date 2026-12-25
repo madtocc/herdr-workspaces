@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+// herdr-ws-phone: Herdr on your phone, the Mac's part. Settings > Phone runs it; it's for a Mac.
+//
+//   herdr-ws-phone --on              turn it on: its own program starts now and at each login. Also turns on Keep running
+//   herdr-ws-phone --off             turn it off: no phone gets in. Your phones stay on the list
+//   herdr-ws-phone --start           start it if it's on and doesn't run (Herdr does this when it opens)
+//   herdr-ws-phone status [--json]   what's on, what's off, and the phones
+//   herdr-ws-phone code [--json] [--as WORD]   ask for Touch ID or your password, then make a code for one phone
+//   herdr-ws-phone code --stop ID    end that code (or the one asked for with --as ID)
+//   herdr-ws-phone rename ID NAME    a phone's name
+//   herdr-ws-phone remove ID         take a phone out: it's cut off at once
+//   herdr-ws-phone seen ID           dismiss its row in Needs you
+//   herdr-ws-phone told ID           the page showed that its line was taken out
+//   herdr-ws-phone awake on|off      keep this Mac awake while it's plugged in
+//   herdr-ws-phone workspace ID on|off   whether phones get anything of a workspace. Each is on until you switch it off
+//   herdr-ws-phone --uninstall       off, out of launchd, and all its lines out of ~/.ssh/authorized_keys
+//
+// Its files are in ~/.herdr/phone. A phone comes in over Remote Login, with a key of its own that can only start
+// ~/.herdr/phone/line. What runs is a copy of ../phone (install.js), never the package itself.
+// Every command answers with --json too: { ok, … } or { ok: false, why }.
+
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { spawn, execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const args = process.argv.slice(2), json = args.includes("--json");
+const out = (o, text) => { console.log(json ? JSON.stringify(o) : text); if (!o.ok) process.exitCode = 1; };
+const fail = (why, text) => { if (json) console.log(JSON.stringify({ ok: false, why, said: text })); else console.error(`herdr-ws-phone: ${text}`); process.exit(1); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+if (!args.length || args.includes("--help") || args.includes("-h")) {
+  console.log(fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1).filter((l, i, a) => l.startsWith("//") && a.slice(0, i).every((x) => x.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  process.exit(args.length ? 0 : 2);
+}
+if (process.platform !== "darwin") fail("mac", "this part is for a Mac");
+
+const { place, install, installedHash, packageHash, setSource, Job } = await import("../phone/install.js");
+const { Book, onList, cleanName, freeName, write, workspaceIds, folderIds } = await import("../phone/book.js");
+const { change, lineFor, ours } = await import("../phone/keysfile.js");
+
+const mod = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
+let at;
+try { at = place(); } catch (e) { fail("home", e.message); }
+const book = new Book(at.dir);
+// launchd's labels are for the whole login, so a home that isn't the account's own never reaches it: there the worker
+// is a plain program, or a stand-in for launchctl takes the calls.
+const job = at.own ? new Job(at) : at.standin.launchctl ? new Job({ ...at, launchctl: (a) => new Promise((r) => execFile(at.standin.launchctl, a, (e, o, err) => r({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: o, err }))) }) : null;
+
+// One line of JSON to the worker and its answer; null: nobody answers.
+function tell(o, ms = 5000) {
+  return new Promise((done) => {
+    let text = "";
+    const s = net.connect(book.file("run/control.sock"));
+    const t = setTimeout(() => { s.destroy(); done(null); }, ms);
+    s.on("connect", () => s.write(`${JSON.stringify(o)}\n`));
+    s.on("data", (b) => { text += b; });
+    s.on("error", () => { clearTimeout(t); done(null); });
+    s.on("close", () => { clearTimeout(t); try { done(JSON.parse(text)); } catch { done(null); } });
+  });
+}
+const workspaces = () => workspaceIds(`${at.home}/.herdr/workspaces`);
+const folders = () => folderIds(`${at.home}/.herdr/workspaces`); // what a repair of options.json switches off
+const state = () => { try { return JSON.parse(fs.readFileSync(book.file("state.json"), "utf8")); } catch { return null; } };
+
+async function begin() {
+  // A commit's hooks may need what's on the person's PATH, and launchd's is bare: kept for a phone's answer (decide.js).
+  if (process.env.PATH) write(book.file("path"), `${process.env.PATH.split(":").filter((d) => d.startsWith("/") && !/[\r\n]/.test(d)).join(":")}\n`);
+  // A new copy only when nothing runs: a running worker takes an update by itself, when nobody is connected, from here.
+  if (installedHash(at.dir)) setSource(mod, at.dir);
+  if (await tell({ op: "look" }, 8000)) { if (job && !(await job.loaded())) await job.start(); return; }
+  if (!installedHash(at.dir) || installedHash(at.dir) !== packageHash(mod)) await install(mod, at.dir).catch((e) => { if (!installedHash(at.dir)) throw e; console.error(`herdr-ws-phone: ${e.message}`); });
+  if (job) await job.start();
+  else {
+    // As launchd: again after any end but a clean one.
+    const log = fs.openSync(book.file("worker.log"), "a", 0o600);
+    spawn("/bin/sh", ["-c", 'while [ -e "$1" ]; do /bin/sh "$1"; [ $? = 0 ] && exit; sleep 1; done', "serve", book.file("serve")], { detached: true, stdio: ["ignore", log, log], cwd: at.home }).unref();
+  }
+  for (let i = 0; i < 40; i++) { if (await tell({ op: "look" })) return; await wait(250); }
+  throw new Error("it doesn't answer yet; ~/.herdr/phone/worker.log may say why");
+}
+
+async function off() {
+  fs.mkdirSync(at.dir, { recursive: true, mode: 0o700 });
+  write(book.file("switch"), "off\n");
+  await tell({ op: "look" }); // it sees the switch, ends its lines with "off" and stops
+  if (job) await job.stop();
+  for (let i = 0; i < 30 && await tell({ op: "look" }, 500); i++) await wait(100);
+  // Whatever became of the worker: no socket is left, and a phone hears why.
+  fs.mkdirSync(book.file("run"), { recursive: true, mode: 0o700 });
+  for (const n of fs.readdirSync(book.file("run"))) if (n.endsWith(".sock")) fs.rmSync(book.file(`run/${n}`), { force: true });
+  write(book.file("run/why"), "off");
+  // What a code left. The phones' lines stay: they lead to "off".
+  let codes = [];
+  try { codes = [...ours(at.keysFile).keys()].filter((i) => i[0] === "c"); } catch {} // it can't be read: a code's line ends by itself
+  if (codes.length) change(at.keysFile, new Map(codes.map((i) => [i, null])), book.lock);
+}
+
+const keepRunning = () => new Promise((done) => execFile(path.join(mod, "bin", "herdr-ws-runner"), ["--on"], { timeout: 30000 }, (e, _o, err) => done(e ? (String(err).trim().split("\n")[0] || "herdr-ws-runner --on failed") : null)));
+const one = (id) => { const p = book.phones().find((x) => x.id === id); if (!p || !p.confirmed) fail("phone", `no phone ${id ?? ""} on the list`.replace("  ", " ")); return p; };
+const word = args.filter((a) => a !== "--json");
+
+try {
+  if (word[0] === "--on") {
+    fs.mkdirSync(at.dir, { recursive: true, mode: 0o700 });
+    write(book.file("switch"), "on\n");
+    try { await begin(); } catch (e) { if (!installedHash(at.dir)) await off(); throw e; }
+    const kept = await keepRunning();
+    out({ ok: true, keepRunning: !kept, said: kept }, `on: a phone you add can come in${kept ? `, but Keep running isn't on: ${kept}` : ". Keep running is on too"}`);
+  } else if (word[0] === "--off") {
+    await off();
+    out({ ok: true }, "off: no phone gets in. Keep running stays as it is");
+  } else if (word[0] === "--start") {
+    if (!book.on()) out({ ok: true, on: false }, "it's off");
+    else { await begin(); out({ ok: true, on: true }, "running"); }
+  } else if (word[0] === "--uninstall") {
+    await off();
+    const mine = [...ours(at.keysFile).keys()];
+    if (mine.length) change(at.keysFile, new Map(mine.map((i) => [i, null])), book.lock);
+    // Out of the file, so out of the list too: turned on again, nobody is on it by surprise.
+    book.change((l) => { for (const p of l) if (!p.removed) Object.assign(p, { removed: Date.now(), how: "uninstall" }); });
+    out({ ok: true, lines: mine.length }, `off, and ${mine.length} of its lines taken out of ~/.ssh/authorized_keys. What's left is ~/.herdr/phone, which you can move to the Trash`);
+  } else if (word[0] === "status") {
+    const s = state(), phones = book.phones().filter((p) => p.confirmed), here = Boolean(s && Date.now() - s.at < 30000 && book.on());
+    const list = phones.map(({ id, name, kind, added, last, removed, how, seen }) => ({ id, name, kind, added, last, removed, how, seen, online: here && Boolean(s.online?.includes(id)) }));
+    const text = [book.on() ? (here ? "on, running" : "on, not running") : "off",
+      ...(here ? [`Tailscale ${s.tailscale.state}, Remote Login ${s.remoteLogin.on ? "on" : "off"}${s.experiment ? "" : ", its experiment in Settings is off, so no phone gets in"}`] : []),
+      ...list.filter((p) => !p.removed).map((p) => `${p.id}  ${p.name}  ${p.online ? "connected now" : p.last ? `last connected ${new Date(p.last).toLocaleString()}` : ""}`)].join("\n");
+    const { awake, off } = book.options();
+    out({ ok: true, on: book.on(), running: here, state: s, awake, off: off && [...off], phones: list }, text); // off: null when it can't be read, so none is on
+  } else if (word[0] === "code" && word[1] === "--stop") {
+    const r = await tell({ op: "stop", id: word[2] });
+    out(r ?? { ok: false, why: "not-running" }, r?.stopped ? "ended" : "no such code");
+  } else if (word[0] === "code") {
+    const r = await tell({ op: "code", by: word[1] === "--as" ? word[2] : null }, 140000) ?? { ok: false, why: book.on() ? "not-running" : "off" };
+    // In a terminal: two rows of the code to a line of text, dark on light.
+    const draw = (rows) => { const w = rows.length + 4, all = [..."  "].map(() => "0".repeat(w)).concat(rows.map((x) => `00${x}00`), "0".repeat(w), "0".repeat(w)), t = []; for (let y = 0; y < all.length; y += 2) t.push(`\x1b[30;47m${[...all[y]].map((a, x) => " ▄▀█"[(a === "1" ? 2 : 0) + (all[y + 1]?.[x] === "1" ? 1 : 0)]).join("")}\x1b[0m`); return t.join("\n"); };
+    out(r, r.ok ? `${draw(r.rows)}\nScan this with the Herdr app on your phone. It works once, until ${new Date(r.end).toLocaleTimeString()}.` : `no code: ${r.why}`);
+  } else if (word[0] === "rename") {
+    let name = cleanName(word.slice(2).join(" "));
+    one(word[1]);
+    if (!name) fail("name", "a name has to have a letter in it");
+    book.change((l) => { const p = l.find((x) => x.id === word[1]); if (p) name = p.name = freeName(name, l.filter((x) => x !== p && x.confirmed)); }); // a name another phone has gets a number
+    out({ ok: true, name }, `it's called ${name} now`);
+  } else if (word[0] === "remove") {
+    const p = one(word[1]);
+    // The list first: from here on the worker refuses it, whatever becomes of its line.
+    if (!p.removed) book.edit(p.id, (x) => { if (!x.removed) Object.assign(x, { removed: Date.now(), how: "page" }); });
+    await tell({ op: "look" });
+    let said = null;
+    try { change(at.keysFile, new Map([[p.id, lineFor({ id: p.id, key: p.lineKey, kind: "removed", dir: at.dir, from: at.standin?.from })]]), book.lock); } catch (e) { said = e.message; }
+    out({ ok: true, said }, `${p.name} is removed${said ? `, but its line in ~/.ssh/authorized_keys couldn't be changed: ${said}` : ""}`);
+  } else if (word[0] === "told" && word[1] === "keys") { // the page has said what keys-kept.json had
+    fs.rmSync(book.file("keys-kept.json"), { force: true });
+    out({ ok: true }, "done");
+  } else if (word[0] === "seen" || word[0] === "told") {
+    one(word[1]);
+    book.edit(word[1], (p) => { if (p[word[0]]) return false; p[word[0]] = Date.now(); });
+    out({ ok: true }, "done");
+  } else if (word[0] === "awake" && ["on", "off"].includes(word[1])) {
+    book.setOptions({ awake: word[1] === "on" }, folders);
+    await tell({ op: "look" });
+    out({ ok: true, awake: word[1] === "on" }, word[1] === "on" ? "this Mac stays awake while it's plugged in and its lid is open" : "this Mac may fall asleep");
+  } else if (word[0] === "workspace" && ["on", "off"].includes(word[2])) {
+    if (!workspaces().includes(word[1])) fail("workspace", "there's no workspace with that id");
+    book.setOptions({ ws: word[1], on: word[2] === "on" }, folders);
+    await tell({ op: "look" }); // so it counts at once
+    out({ ok: true, workspace: word[1], on: word[2] === "on" }, word[2] === "on" ? "phones get this workspace" : "phones get nothing of this workspace");
+  } else fail("usage", `unknown command "${word.join(" ")}" (--help)`);
+} catch (e) { fail("failed", e.message); }
