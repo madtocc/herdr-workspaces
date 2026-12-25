@@ -260,7 +260,7 @@ function columns(list, cols) {
 // ---- Antigravity
 // It wraps at the very edge and draws a question's own list like its options. So nothing in the whole question may look
 // like an option but the options, unless the colours tell (its question is bold).
-const AGY = ["↑/↓ Navigate", "→ Next", "← Back", "enter Select", "enter Submit", "enter Submit All", "space Toggle", "tab Amend", "tab Complete", "ctrl+g edit/expand command", "esc Skip", "esc Back"];
+const AGY = ["↑/↓ Navigate", "→ Next", "← Back", "enter Select", "enter Submit", "enter Submit All", "space Toggle", "tab Amend", "tab Complete", "ctrl+g edit/expand command", "ctrl+r Review", "esc Skip", "esc Back"];
 const ANSWER = "  Your answer:";
 function agy({ rows, cols, cursor, at }) {
   const full = (r) => /^─{10,}$/.test(r) && wide(r) === cols, end = lastRow(rows);
