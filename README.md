@@ -1660,7 +1660,16 @@ Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
 
 `AGENTS.md` is the short checklist for a change (for you or your agent), and
 `sh scripts/check.sh` checks copied files (`scripts/copies.txt`), shared keys,
-syntax, pure modules, examples and drawings offline.
+syntax, pure modules, examples and drawings offline, and runs the tests in
+`tests/`.
+
+`node scripts/drive.mjs ws-worktrees` draws a screen's own code with no window
+and no Herdr, and lists what can be pressed on it; `press <id>`, `type <id>
+<text>` and `key <name>` run its handlers and list what they ask for (a
+program, a file, a dialog) without doing it. It shows two demo workspaces, or
+what a `--state` file says. The tests are written with the same thing, and the
+`verify` skill (`.claude/skills`, `.agents/skills`) has Claude Code and Codex
+press what they changed here.
 
 Edit the live files in `~/.config/herdr-app`, then copy them here with
 `scripts/sync-from-home.sh`.

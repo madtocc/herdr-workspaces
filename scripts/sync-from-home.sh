@@ -20,11 +20,12 @@ fi
 
 # Byte copies between mods (scripts/copies.txt, which scripts/check.sh also reads): the same in your home
 # before anything is copied, so a copy changed in one mod and not the others doesn't reach the package.
-# An `= <path> <repo-path>` line compares <path> in your home with <repo-path> here.
+# An `= mods/… <repo-path>` line compares mods/… in your home with <repo-path> here.
 set -f
 while read -r file from rest; do
   case $file in ''|'#'*) continue ;; esac
   if [ "$file" = = ]; then
+    case $from in mods/*) ;; *) continue ;; esac # two files of this repo's own: scripts/check.sh compares them
     set -- $rest
     cmp -s "$src/$from" "$dst/$1" || { echo "$from (in $src) and $1 differ: make them the same first" >&2; exit 1; }
     continue
