@@ -107,7 +107,7 @@ function homeOff() {
     const phones = new Map(book.phones().filter((p) => p.confirmed || p.removed).map((p) => [p.id, p]));
     change(at.keysFile, (text) => withRange(text, phones, null, how), book.lock);
     const hand = [...entriesIn(textOf(at.keysFile), phones, how)].filter(([id, x]) => x.hand && onList(phones.get(id))).map(([id]) => id);
-    return { ok: true, home: { on: false, router: null, here: false, open: false, now: state()?.home?.now ?? null, hand } };
+    return { ok: true, home: { on: false, router: null, here: false, open: false, now: state()?.home?.now ?? null, hand, looking: false } };
   } catch (e) { return { ok: false, why: "keys", said: e.message }; }
 }
 
@@ -182,7 +182,8 @@ try {
   } else if (word[0] === "home" && ["on", "off", "here"].includes(word[1])) {
     let r = await tell({ op: "home", to: word[1] }, 10000);
     if (!r || r.why === "unknown") r = word[1] === "off" ? homeOff() : { ok: false, why: "not-running" };
-    const WHY = { public: "this network gives out public addresses", ipv6: "this network has only IPv6 addresses", router: "this network has no router to know it by", none: "this Mac is in no network", "not-running": "the part for phones isn't running, or is one from before an update", keys: "this Mac's list for Remote Login can't be changed" };
+    if (r.why === "unanswered") r.why = "unknown"; // of the network; a part from before says "unknown" of the command itself
+    const WHY = { public: "this network gives out public addresses", ipv6: "this network has only IPv6 addresses", router: "this network has no router to know it by", none: "this Mac is in no network", unknown: "macOS doesn't say which network this is, try again in a moment", "not-running": "the part for phones isn't running, or is one from before an update", keys: "this Mac's list for Remote Login can't be changed" };
     out(r, !r.ok ? `not done: ${WHY[r.why] ?? r.said ?? r.why}` : r.home.on ? `on: phones on your list get in ${r.home.open ? "from this network" : "from your home network, which this Mac isn't in now"}` : "off: phones get in over Tailscale only");
   } else if (word[0] === "awake" && ["on", "off"].includes(word[1])) {
     book.setOptions({ awake: word[1] === "on" }, folders);

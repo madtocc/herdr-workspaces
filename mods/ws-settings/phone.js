@@ -50,7 +50,7 @@ export function phoneInit(view, cx) {
     just: null,      // the phone that was just added, until it has its name
     named: null,     // the phone whose name is in the field: one field for the new phone and for Rename
     who: null,       // the phone whose menu, rename field or question is open (with picking)
-    gone: null, taken: [], kept: [], awakeAsk: null, wsAsk: {}, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
+    gone: null, taken: [], kept: [], awakeAsk: null, wsAsk: {}, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
     name: InputState.new({ value: "", placeholder: "A name for it" }), nameFocused: false,
   };
   view.wsx.ph = ph;
@@ -65,7 +65,7 @@ const one = (n) => readTextFile(`${dir()}/${n}`).then((t) => ({ t: t ?? null }),
 const offIn = (opts, switched) => offOf(opts.bad ? undefined : opts.t, switched.bad ? "" : switched.t);
 
 // The page came up.
-export function phoneShown(view, cx) { look(view, cx, true); }
+export function phoneShown(view, cx) { view.wsx.ph.shown = true; look(view, cx, true); }
 
 // The page was left, or Settings closed: a code nobody scanned ends (a phone that already scanned it is still added),
 // and what the page said about the last visit goes.
@@ -73,7 +73,7 @@ export function phoneLeft(view) {
   const ph = view.wsx?.ph;
   if (!ph) return;
   const c = ph.code;
-  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], error: null, hid: false, most: DID_STEP });
+  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], error: null, homeBad: null, shown: false, hid: false, most: DID_STEP });
   if (c && (c.phase === "ask" || c.phase === "show")) call(["code", "--stop", c.tag], 10000);
 }
 
@@ -83,7 +83,7 @@ function look(view, cx, now = false) {
   if (ph.reading || (!now && !ph.code && Date.now() - (ph.readAt ?? 0) < 900)) return;
   ph.reading = true;
   cx.spawn(async (cx) => {
-    const [sw, list, state, opts, why, desk, kept, switched, did] = await Promise.all(["switch", "phones.json", "state.json", "options.json", "run/why", "../notify/switch", "keys-kept.json", "switched.json", "did.json"].map(one));
+    const [sw, list, state, opts, why, desk, kept, switched, did, house] = await Promise.all(["switch", "phones.json", "state.json", "options.json", "run/why", "../notify/switch", "keys-kept.json", "switched.json", "did.json", "home.json"].map(one));
     ph.reading = false;
     ph.readAt = Date.now();
     const json = (t) => { try { return JSON.parse(t); } catch { return undefined; } };
@@ -92,10 +92,10 @@ function look(view, cx, now = false) {
     const opt = opts.t ? json(opts.t) ?? {} : {};
     const was = ph.read, more = did.t !== ph.didText || Boolean(did.bad) !== ph.didBad; // up to 100 lines, so parsed only when it changed
     if (more) { const l = did.t === null ? [] : json(did.t)?.list; Object.assign(ph, { didText: did.t, didBad: Boolean(did.bad), did: Array.isArray(l) && !did.bad ? l : null }); }
-    ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, off: st?.trouble?.switches && Date.now() - st.at < FRESH ? null : offIn(opts, switched), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [] };
+    ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, off: st?.trouble?.switches && Date.now() - st.at < FRESH ? null : offIn(opts, switched), homeOn: Boolean(house.t && json(house.t)?.on === true), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [] };
     if (view.section === "phone") follow(view, cx);
     const alive = Boolean(st && Date.now() - st.at < FRESH), code = codeStep(ph.code, st);
-    const text = JSON.stringify([ph.read.on, ph.read.used, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
+    const text = JSON.stringify([ph.read.on, ph.read.used, ph.read.homeOn, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
     if (!was || more || text !== ph.text || Date.now() - ph.drawnAt > 30000) { ph.text = text; ph.drawnAt = Date.now(); cx.notify(); }
   });
 }
@@ -103,6 +103,7 @@ function look(view, cx, now = false) {
 // What a read changes on the page itself.
 function follow(view, cx) {
   const ph = view.wsx.ph, { phones, state } = ph.read;
+  if (ph.homeBad && JSON.stringify(state?.home) !== ph.homeBad.was) ph.homeBad = null; // the row says how it is now
   // A line taken out by hand is said once, here, until the page is left.
   for (const p of takenOut(phones)) if (!ph.taken.some((x) => x.id === p.id)) { ph.taken.push({ id: p.id, name: p.name }); call(["told", p.id], 15000); }
   // So are keys that stayed in authorized_keys although they were taken out while Herdr wrote it.
@@ -218,6 +219,22 @@ function flipAwake(view, cx) {
   });
 }
 
+// The home network's switch, and Use this network instead: "on", "off" or "here".
+function turnHome(view, to, cx) {
+  const ph = view.wsx.ph, was = JSON.stringify(ph.read?.state?.home); // the refusal goes once this has changed, also while the command runs
+  if (ph.homeAsk) return;
+  Object.assign(ph, { homeAsk: to, homeBad: null });
+  cx.notify();
+  cx.spawn(async (cx) => {
+    const r = await call(["home", to], 20000);
+    ph.homeAsk = null;
+    if (!r.ok) ph.homeBad = ph.shown ? { to, why: r.why, was } : null;
+    else { ph.read.homeOn = r.home.on; if (ph.read.state) ph.read.state.home = r.home; } // or the switch would jump back until the next look
+    look(view, cx, true);
+    cx.notify();
+  });
+}
+
 // A workspace's switch moves at once, and goes back when it couldn't be written. Each one goes by itself.
 function flipWorkspace(view, id, on, cx) {
   const ph = view.wsx.ph;
@@ -301,6 +318,7 @@ const waiting = (t, text, about) => h_flex().flex_1().min_w(0).gap(8).items_cent
 function press(view, kit, act, cx) {
   const acts = {
     code: () => askCode(view, cx), "code-stop": () => stopCode(view, cx), start: () => turn(view, "start", cx),
+    "home-here": () => turnHome(view, "here", cx),
     "keep-running": () => kit.askRunner(view.wsx, "on", true, cx),
     "open-tailscale": () => openIt(["-a", "Tailscale"]), "get-tailscale": () => openIt([GET_TAILSCALE_URL]), "open-admin": () => openIt([ADMIN_URL]),
     "open-sharing": () => openIt(["x-apple.systempreferences:com.apple.Sharing-Settings.extension"]),
@@ -365,6 +383,16 @@ function drawRow(t, view, kit, r, saveKind) {
   }
 }
 
+// "Also on my home network". Its lines are the row's extra text: how it stands, with a link after it, and whose entry was
+// changed by hand.
+function homeRow(t, view, kit, h) {
+  const words = (text, color) => div().max_w_full().text_color(color).child(text), lines = v_flex().w_full().gap(3)
+    .when(Boolean(h.line), (el) => el.child(h_flex().w_full().flex_wrap().gap_x(5).child(words(h.line, h.tone === "amber" ? t.working : h.tone ? t.blocked : t.muted))
+      .when(Boolean(h.link), (el) => el.child(textLink(t, "wsx-ph-home-here", h.link.label, (_e, cx) => press(view, kit, h.link.act, cx))))))
+    .when(Boolean(h.hand), (el) => el.child(words(h.hand, t.muted)));
+  return row(t, "wsx-ph-home", h.title, h.about, h.line || h.hand ? lines : "", kit.toggle(t, "wsx-ph-home-switch", h.on, (_e, cx) => turnHome(view, h.on ? "off" : "on", cx), h.off));
+}
+
 // A row that opens an inner page.
 const opens = (t, id, name, v, onClick) => row(t, id, name, v.line, v.bad, svg("mods/workspace-chrome/chevron-right.svg").size(14).text_color(t.dim), "amber").cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick);
 
@@ -421,7 +449,7 @@ export function phonePage(t, view, kit) {
   const kr = runner ? Boolean(runner.on) || now - ph.onAt < 20000 : null;
   const pick = (p) => (view.picking === p ? ph.who : null);
   const v = phoneView({
-    now, home: home(), on: ph.read.on, used: ph.read.used, alive: Boolean(ph.read.state && now - ph.read.state.at < FRESH), noNode: ph.read.noNode, busy: ph.busy, error: ph.error,
+    now, home: home(), on: ph.read.on, used: ph.read.used, alive: Boolean(ph.read.state && now - ph.read.state.at < FRESH), noNode: ph.read.noNode, homeOn: ph.read.homeOn, homeAsk: ph.homeAsk, homeBad: ph.homeBad, busy: ph.busy, error: ph.error,
     kr, krAsk: asked?.key === "on" && asked.want ? "turning" : kit.away(x) ? "away" : null, notices: ph.read.notices, state: ph.read.state, phones: ph.read.phones, awake: ph.awakeAsk ?? ph.read.awake,
     workspaces: shared("workspaces.defs") ? workspacesView({ defs: shared("workspaces.defs"), order: shared("workspaces.order"), off: ph.read.off, asked: ph.wsAsk, open: ph.hid }) : null,
     did: didView(ph.did, { now, most: ph.most, bad: ph.did === null }),
@@ -433,7 +461,8 @@ export function phonePage(t, view, kit) {
   const captionOf = (c, id) => ({ text: c.text, link: { id, label: c.link.label, onClick: (_e, cx) => press(view, kit, c.link.act, cx) } });
   return page(
     ...v.boxes.map((b) => box(t, `wsx-ph-box-${b.id}`, "amber", b.title, b.body, act(b.button, `wsx-ph-box-${b.id}-act`))),
-    group(t, "Phone", [row(t, "wsx-ph-main", v.main.title, v.main.about, v.main.line, kit.toggle(t, "wsx-ph-switch", v.main.on, (_e, cx) => turn(view, v.main.on ? "off" : "on", cx), v.main.off), v.main.bad)], v.main.caption && [captionOf(v.main.caption, "wsx-ph-features")]),
+    group(t, "Phone", [row(t, "wsx-ph-main", v.main.title, v.main.about, v.main.line, kit.toggle(t, "wsx-ph-switch", v.main.on, (_e, cx) => turn(view, v.main.on ? "off" : "on", cx), v.main.off), v.main.bad), v.home && homeRow(t, view, kit, v.home)],
+      [v.home?.caption, v.main.caption && captionOf(v.main.caption, "wsx-ph-features")]),
     v.needs && group(t, "What it needs", v.needs.map((r, i) => row(t, `wsx-ph-need-${i}`, r.title, r.about))),
     v.off && group(t, v.off.title, v.off.rows.map((r) => row(t, `wsx-ph-off-${r.id}`, r.title, r.about, "", act(r.button, `wsx-ph-off-${r.id}-act`)))),
     v.gone && box(t, "wsx-ph-gone", "green", v.gone.title, v.gone.body),

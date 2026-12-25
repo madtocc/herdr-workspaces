@@ -865,10 +865,13 @@ ours at the end, after Privacy:
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things, never what was typed.
+  - **At home without Tailscale too**, if you switch on Also on my home network: the phones
+    you've added get in from that one network, only while this Mac is in it. Adding one still
+    needs Tailscale, and a lost phone then has to be removed on this Mac.
   - The page says when Tailscale or Remote Login, which a phone comes in through, is
     off, and can keep this Mac awake while it's plugged in and its lid is open.
 
-  ![Settings, Phone: a code to scan, what keeps the Mac awake, and which workspaces a phone gets](previews/phone.png)
+  ![Settings, Phone: the switch for your home network, a code to scan, and what keeps the Mac awake](previews/phone.png)
 - **Experimental**: features that are new, or lean on things other programs don't
   promise to keep the same, each off until you turn it on and saying why it's
   experimental: wiping Antigravity conversations from the Agents list's menu,
@@ -1407,7 +1410,7 @@ running too. **Ports**: Herdr opens none. A phone comes in through macOS's Remot
 you switch that on); Herdr changes neither's settings. **`~/.ssh/authorized_keys`**: adding a phone adds a line, ending in `herdr-phone:` and an
 id, that lets that phone's key start `~/.herdr/phone/line` and nothing else, from Tailscale's
 addresses only (and, while a code shows, one for the code, for at most 5 minutes). If you switch on
-your home network (`herdr-ws-phone home on`; off until you do), the lines of phones you've added also
+your home network (Settings > Phone, or `herdr-ws-phone home on`; off until you do), the lines of phones you've added also
 get that network's address range, only while this Mac is in it, so they get in there without Tailscale.
 To know it again, Herdr keeps your router's address and hardware address in `~/.herdr/phone/home.json`.
 What that costs: a lost phone you remove on Tailscale's admin page still gets in from your home network

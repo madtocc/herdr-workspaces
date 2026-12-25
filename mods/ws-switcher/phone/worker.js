@@ -55,7 +55,7 @@ export class Worker {
     this.d = { now: Date.now, log() {}, notify() {}, port: 22, from: FROM, confirm: CONFIRM, ...d };
     this.book = new Book(d.dir, d.ranges);
     this.net = null;          // the home network's range while phones may come in from it
-    this.home = { open: false, hand: [], free: new Set(), turn: 0 }; // open, hand: what the entries say. free: phones that are let in as sshd does
+    this.home = { open: false, hand: [], free: new Set(), turn: 0, looking: false, lost: false }; // open, hand: what the entries say. free: phones that are let in as sshd does. looking, lost: weigh()
     this.lines = new Map();   // phone id -> Set of Line
     this.last = new Map();    // phone id -> when it last connected, not written down yet
     this.socks = new Map();   // id -> { server, ready }
@@ -167,7 +167,7 @@ export class Worker {
     }
     if (this.d.network) {
       const on = Boolean(this.book.home());
-      if (((this.deaf || this.unsure) && (on || Math.abs(now - this.movedAt) < DEAF)) || Math.abs(now - this.netAt) >= (on ? NETWORK : IDLE) || this.d.network.key() !== this.netKey) this.seeNetwork().then(() => this.weigh());
+      if (((this.deaf || this.unsure) && (on || Math.abs(now - this.movedAt) < DEAF || (this.deaf && Math.abs(now - this.deaf) < DEAF))) || Math.abs(now - this.netAt) >= (on ? NETWORK : IDLE) || this.d.network.key() !== this.netKey) this.seeNetwork().then(() => this.weigh());
       this.weigh();
     }
     this.noteLast();
@@ -198,12 +198,16 @@ export class Worker {
     if (this.stopped || !this.begun || this.found === undefined) return;
     let h = this.book.home(), net = null;
     const now = this.d.now(), v = judge(this.found, h), was = this.net, stay = h && was === h.net ? was : null;
+    const lost = Boolean(this.deaf) && Math.abs(now - this.deaf) >= DEAF; // abs: a clock that's set back makes no wait longer
     if (v.here || v.sure) this.unsure = null;
     else if (v.now) this.unsure ??= now;
-    if (h && !(this.deaf && Math.abs(now - this.deaf) >= DEAF)) { // abs: a clock that's set back makes no wait longer
+    const young = Boolean(this.unsure) && Math.abs(now - this.unsure) < WHOLE;
+    if (h && !lost) {
       if (v.here) net = v.here.net;
-      else if (!v.now || (!v.sure && Math.abs(now - this.unsure) < WHOLE)) net = stay;
+      else if (!v.now || (!v.sure && young)) net = stay;
     }
+    // For the page: not known yet which network this is, and no answer for so long that nothing counts any more.
+    Object.assign(this.home, { lost, looking: !lost && Boolean(this.deaf || (v.now && young)) });
     if (h) {
       const at = v.here ? { net: v.here.net, at: v.here.at } : {}, is = { ...h, ...at, name: this.found ? this.found.name : h.name };
       if (JSON.stringify(is) !== JSON.stringify(h)) try { this.book.changeHome((x) => (x && x.router === h.router && x.hw === h.hw ? is : undefined), 0); h = is; } catch {}
@@ -252,8 +256,13 @@ export class Worker {
   // What a phone is told in hello.
   homeFor(h) { return h ? { net: h.net, at: h.at, name: h.name, port: this.d.port } : null; }
   homeState() {
-    const h = this.d.network ? this.book.home() : null, v = judge(this.found, h);
-    return { on: Boolean(h), router: h?.router ?? null, here: Boolean(v.here), open: this.home.open, now: v.now, hand: this.home.hand };
+    const h = this.d.network ? this.book.home() : null, v = judge(this.found, h), { open, hand, looking, lost } = this.home;
+    return { on: Boolean(h), router: h?.router ?? null, here: !lost && Boolean(v.here), open, now: lost ? { router: null, why: "unknown" } : v.now, hand, looking };
+  }
+  // Whether phones on the list get in from the home network without Tailscale, by the page's conditions (ws-settings/phonefacts.js).
+  atHome(phones) {
+    const h = this.homeState(), rl = this.things.remoteLogin;
+    return h.on && rl.on && rl.allowed !== false && !this.emptied && h.now?.why !== "unknown" && (h.open || !h.here || h.looking) && phones.some((p) => !h.hand.includes(p.id));
   }
 
   // The switch: "on" takes the network this Mac is in, "here" another one instead of the one it has, "off". "on" while
@@ -268,7 +277,7 @@ export class Worker {
       await this.seeNetwork();
       if (this.stopped) return no("not-running");
       const { pick, now } = this.deaf ? {} : judge(this.found, null);
-      if (!pick) return no(now?.why ?? "none");
+      if (!pick) return no(this.deaf ? "unanswered" : now?.why ?? "none");
       // Not when the switch was pressed again meanwhile: the last press counts.
       if (turn === this.home.turn && !put((h) => (Boolean(h) === (to === "here") ? { v: 1, on: true, router: pick.router, hw: pick.hw, net: pick.net, at: pick.at, name: this.found.name } : undefined))) return no("keys");
     }
@@ -362,11 +371,11 @@ export class Worker {
     if (this.stopped) return;
     for (const k of ["tailscale", "remoteLogin", "plugged"]) if (r[k] !== null && r[k] !== undefined) this.things[k] = r[k];
     if (this.code && this.codes.has(this.code.id) && !this.code.got && this.cannot()) this.dropCode();
-    let phones = false;
-    try { phones = this.open() && this.book.phones().some(onList); } catch {}
+    let phones = [];
+    try { if (this.open()) phones = this.book.phones().filter(onList); } catch {}
     const { tailscale, remoteLogin } = this.things;
-    for (const k of this.outages.look(this.d.now(), { tailscale: tailscale.state === "on", login: remoteLogin.on }, phones)) {
-      const home = k === "tailscale" && remoteLogin.on && this.d.network && this.book.home();
+    for (const k of this.outages.look(this.d.now(), { tailscale: tailscale.state === "on", login: remoteLogin.on }, phones.length > 0)) {
+      const home = k === "tailscale" && this.atHome(phones);
       this.d.notify(k === "tailscale" ? "Tailscale is off on this Mac" : "Remote Login is off on this Mac", home ? "Your phones get in only at home now, and you can't switch it on from away." : "Your phones can't reach it, and you can't switch it on from away.", `phone-${k}`);
     }
     this.writeState();
