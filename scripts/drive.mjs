@@ -61,18 +61,23 @@ function stateOf(given) {
   if (keep) for (const k of KEYED) if (base[k] || s[k]) out[k] = { ...base[k], ...s[k] };
   return out;
 }
-// Where the layout puts a mod: its props and size there ({ screen: true } for a full-size screen).
-function placeOf(layout, mod) {
-  let best = null;
-  const go = (n, px) => {
+// The places the layout has for a mod: its props and size in each. A pane's header is told its pane, as Herdr does.
+function placesOf(layout, mod, pane = null) {
+  const all = [];
+  const go = (n, px, header = false) => {
     if (!n || typeof n !== "object") return;
     const row = n.type === "row", at = { ...px, ...(n.size?.px ? { px: n.size.px } : {}) };
-    if (n.mod === mod && (!best || (n.props?.screen && !best.props?.screen))) best = { props: n.props ?? null, width: at.across ? at.px : undefined, height: at.across === false ? at.px : undefined };
-    for (const [k, v] of Object.entries(n)) if (k !== "props") go(v, k === "children" ? { across: row } : at);
+    if (n.mod === mod) all.push({ props: header && pane ? { pane, ...n.props } : n.props ?? null, width: at.across ? at.px : undefined, height: at.across === false ? at.px : undefined });
+    for (const [k, v] of Object.entries(n)) if (k !== "props") go(v, k === "children" ? { across: row } : at, header || k === "header");
   };
   go(layout, {});
-  return best;
+  return all;
 }
+// Where it's drawn when nobody says: as a full-size screen ({ screen: true }), else its first place.
+const placeOf = (...a) => { const all = placesOf(...a); return all.find((p) => p.props?.screen) ?? all[0] ?? null; };
+const layoutIn = (root) => { try { return JSON.parse(readFileSync(join(root, "layouts/workspaces.json"), "utf8")); } catch { return {}; } }; // {}: a mod tried on its own
+// The props of a mod's other places in the layout (the sidebar's footer, say): check-screens.mjs draws those too.
+export const otherPlaces = (mod) => { const layout = layoutIn(ROOT), first = JSON.stringify(placeOf(layout, mod)?.props ?? null); return [...new Set(placesOf(layout, mod).map((p) => JSON.stringify(p.props)))].filter((p) => p !== first).map((p) => JSON.parse(p)); };
 
 class Failed extends Error {}
 class Screen {
@@ -136,13 +141,11 @@ class Screen {
 export async function open(mod, { state = null, workspace = null, props, size = null, mods = join(ROOT, "mods"), alone = false } = {}) {
   if (!existsSync(join(mods, mod, "main.js"))) throw new Failed(`there's no mod named ${mod}. In mods/: ${modsIn(mods).join(", ")}`);
   if (basename(realpathSync(mods)) !== "mods") throw new Failed(`the folder of the mods has to be called "mods", not ${mods}`);
-  let layout = {};
-  try { layout = JSON.parse(readFileSync(join(ROOT, "layouts/workspaces.json"), "utf8")); } catch { /* a mod tried on its own */ }
-  const s = stateOf(state), host = new Host(s, { mods: realpathSync(mods), layout, size });
+  const layout = layoutIn(ROOT), s = stateOf(state), host = new Host(s, { mods: realpathSync(mods), layout, size });
   for (const k of [...LISTS, "focused"]) s[k] = s[k] && JSON.parse(JSON.stringify(s[k]).replaceAll('"~/', `"${host.home}/`));
   host.repos = makeRepos(s.repos, host);
   for (const r of Object.values(s.github?.repos ?? {})) for (const p of r.prs ?? []) if (!p.headRefOid) for (const g of host.repos) { const id = g.refs.get(`refs/remotes/origin/${p.headRefName}`); if (id) p.headRefOid = id; }
-  const screen = new Screen(host, mod), place = placeOf(layout, mod), meta = host.meta(mod), given = props === undefined ? place?.props ?? null : props;
+  const screen = new Screen(host, mod), place = placeOf(layout, mod, s.focused?.pane), meta = host.meta(mod), given = props === undefined ? place?.props ?? null : props;
   const active = workspace ?? s.workspace ?? Object.keys(s.files ?? {}).map((f) => /^~\/\.herdr\/workspaces\/([^/.]+)\/workspace\.jsonc$/.exec(f)?.[1]).find(Boolean) ?? null, key = mod.replace(/^ws-/, "");
   if (active) { host.sharedKeys.set("workspaces.active", active); const sp = s.spaces?.find((x) => x.folder?.includes(`/work/${active}/`)); if (sp) for (const x of s.spaces) x.active = x === sp; }
   return host.als.run({ view: null, bg: false }, async () => {
@@ -150,7 +153,7 @@ export async function open(mod, { state = null, workspace = null, props, size = 
     if (beside) {
       // The package's settings as the Agents list reads them for every screen.
       const own = join(mods, "ws-agents/settingsfacts.js");
-      if (s.shared?.["workspaces.settings"] === undefined && existsSync(own)) { const { parseSettings } = await import(`${host.modsUrl()}ws-agents/settingsfacts.js?drive=${host.id}`); host.sharedKeys.set("workspaces.settings", parseSettings(host.files.read(`${host.home}/.herdr/settings.jsonc`))); }
+      if (s.shared?.["workspaces.settings"] === undefined && existsSync(own)) { const { parseSettings } = await host.bring(`${host.modsUrl()}ws-agents/settingsfacts.js?drive=${host.id}`); host.sharedKeys.set("workspaces.settings", parseSettings(host.files.read(`${host.home}/.herdr/settings.jsonc`))); }
       await host.mount("ws-switcher", placeOf(layout, "ws-switcher")?.props ?? null, { width: 260 });
       await host.settle();
       screen.check();
@@ -178,7 +181,7 @@ const answered = (a) => (a.kind !== "exec" && a.kind !== "fetch" ? (a.note ? `  
 export function report(screen, { from = 0, all = false, steps = true } = {}) {
   const out = [], views = screen.views();
   for (const v of views) {
-    if (v !== views[0]) out.push("", `${v.overlay.kind === "popup" ? "Menu" : v.overlay.kind === "window" ? "Window" : "Dialog"}: ${v.mod}`);
+    if (v !== views[0] || !v.main) out.push(...(v !== views[0] ? [""] : []), `${v.overlay.kind === "popup" ? "Menu" : v.overlay.kind === "window" ? "Window" : "Dialog"}: ${v.mod}`);
     out.push(...lines(v.tree));
     const cs = screen.host.controls(v);
     if (screen.host.covered(v)) out.push(`(${cs.length} controls, under the dialog)`);

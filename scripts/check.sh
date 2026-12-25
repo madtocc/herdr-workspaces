@@ -7,7 +7,8 @@
 #   HERDR_WS_PRIVATE_WORDS=~/private-words.txt scripts/check.sh   # also look for these words (one per line;
 #                                                                 # keep the file outside the repo)
 #
-# It also runs the tests in tests/ (scripts/drive.mjs: the mods' own screens, pressed with no window).
+# It also draws every mod and presses each control it shows (check-screens.mjs), and runs the tests in tests/: both with
+# scripts/drive.mjs, so with no window and nothing done for real.
 #
 # One line per failure, `check: <what> — <fix>`, and exit 1 when any failed. Every check runs, so one run
 # shows everything. The JavaScript ones (copies, look constants, examples, pure files, shared keys) are in
@@ -205,18 +206,23 @@ syntax() {
 # 19: no screen draws more rows than its ceiling for lists of 200 (check-long-lists.mjs, which names the screen).
 longlists() { node scripts/check-long-lists.mjs; }
 
-# 20: the tests in tests/, side by side, four processes at most (scripts/drive/reporter.mjs words a failure).
+# 20: the tests in tests/, side by side, two processes at most, since the screens take four (scripts/drive/reporter.mjs words a failure).
 tests() {
   ls tests/*.test.mjs >/dev/null 2>&1 || { bad "tests/ has no *.test.mjs" "put the tests back: node scripts/drive.mjs --help says how one is written"; return 1; }
-  ls tests/*.test.mjs | DRIVE_TRACE=1 xargs -P 4 -n 1 node --test --test-reporter=./scripts/drive/reporter.mjs --test-reporter-destination=stdout
+  ls tests/*.test.mjs | DRIVE_TRACE=1 xargs -P 2 -n 1 node --test --test-reporter=./scripts/drive/reporter.mjs --test-reporter-destination=stdout
 }
 
+# 21: every mod drawn, with nothing and with the demo workspaces, and each control it shows pressed (check-screens.mjs).
+screens() { node scripts/check-screens.mjs; }
+
+later 21 screens
 later 16 syntax
 later 19 longlists
 later 20 tests
 after16() { collect 16; }
 after19() { collect 19; }
 after20() { collect 20; }
+after21() { collect 21; }
 
 # 1-4, 7, 8a, 12: check-copies.mjs, which counts its own checks (its last line: tally <passed> <total>).
 out=$(node scripts/check-copies.mjs 2>&1)
@@ -238,6 +244,7 @@ wait
 step 16 after16
 step 19 after19
 step 20 after20
+step 21 after21
 
 if [ "$passed" -eq "$total" ]; then
   echo "check: all $total checks pass"

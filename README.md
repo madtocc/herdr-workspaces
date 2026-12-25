@@ -1660,8 +1660,9 @@ Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
 
 `AGENTS.md` is the short checklist for a change (for you or your agent), and
 `sh scripts/check.sh` checks copied files (`scripts/copies.txt`), shared keys,
-syntax, pure modules, examples and drawings offline, and runs the tests in
-`tests/`.
+syntax, pure modules, examples and drawings offline, draws every
+mod and presses each control it opens with (`scripts/check-screens.mjs`), and
+runs the tests in `tests/`.
 
 `node scripts/drive.mjs ws-worktrees` draws a screen's own code with no window
 and no Herdr, and lists what can be pressed on it; `press <id>`, `type <id>

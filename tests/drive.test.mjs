@@ -90,6 +90,26 @@ test("typing and keys reach the box that has the keyboard", async () => {
   await s.key("escape");
   assert.equal(s.asked("run", "app.help").length, 1);
 });
+test("text a mod sets leaves the cursor where Herdr does: at the end of an Input, at the start of a Textarea", async () => {
+  const s = await tried(`init() { this.one = InputState.new({ value: "abc" }); this.many = TextareaState.new({ value: "abc" }); }
+  render() { const at = (x) => x.selected_range().start; return v_flex().child(at(this.one)).child(at(this.many)).child(div().id("set").on_click((_e, cx) => { this.one.set_value("abcdef"); this.many.set_value("abcdef"); cx.notify(); }).child("Set")).child(div().id("end").on_click((_e, cx) => { this.many.set_selected_range({ start: 6, end: 6 }); this.many.replace("!"); cx.notify(); }).child(this.many.value())); }`, { head: `${HEAD}import { TextareaState } from "gpui-base";\n` });
+  assert.equal(s.text, "3\n0\nSet\nabc");
+  await s.press("set");
+  assert.equal(s.text, "6\n0\nSet\nabcdef");
+  await s.press("end");
+  assert.equal(s.text, "6\n7\nSet\nabcdef!");
+});
+test("a press moves the keyboard after on_mouse_down, unless that stops it", async () => {
+  const s = await tried(`init(_p, cx) { this.name = InputState.new({}); this.h = cx.focus_handle(); this.name.on("blur", () => { run("blurred"); }); this.name.focus(); }
+  render() { return v_flex().id("root").track_focus(this.h).child(Input.new(this.name))
+    .child(div().id("keeps").on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => { run("keeps", { focused: this.h.is_focused() }); }).child("Keeps"))
+    .child(div().id("moves").on_mouse_down("left", () => { run("down", { focused: this.h.is_focused() }); }).on_click(() => { run("moves", { focused: this.h.is_focused() }); }).child("Moves")); }`);
+  await s.press("keeps");
+  assert.deepEqual(s.asked("run").map((a) => [a.name, a.args]), [["keeps", { focused: false }]]);
+  await s.press("moves");
+  assert.deepEqual(s.asked("run").slice(1).map((a) => a.name), ["down", "blurred", "moves"]);
+  assert.deepEqual([s.asked("run", "down")[0].args, s.asked("run", "moves")[0].args], [{ focused: false }, { focused: true }]);
+});
 test("a mod gets at nothing of this computer's", async () => {
   for (const name of ["node:child_process", "child_process", "node:fs", "fs", "net"]) await assert.rejects(tried("render() { return div(); }", { head: `${HEAD}import * as x from "${name}";\n` }), new RegExp(`imports "${name}", which the stand-in doesn't have`));
   const s = await tried('render() { return div().child([typeof process, typeof globalThis.process, typeof Buffer].join()); }');

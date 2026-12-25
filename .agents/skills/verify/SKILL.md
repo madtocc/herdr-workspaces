@@ -34,7 +34,7 @@ It opens on two demo workspaces, Acme and Blog (`scripts/drive/demo.mjs`). `--wo
 1. Press what you changed, and look at the screen and the calls after it.
 2. Press what could go wrong with it: twice, cancelled, empty, with the program failing (`programs`).
 3. Keep it: a test in `tests/<screen>.test.mjs`, in the way of `tests/worktrees.test.mjs`, that fails without your change. Demo names only.
-4. Run `sh scripts/check.sh`. It runs every test.
+4. Run `sh scripts/check.sh`. It runs every test, and draws every mod and presses each control it opens with (`node scripts/check-screens.mjs <mod> --list` for one). That only catches what throws: whether a press does the right thing is your test's job.
 
 Can't be tried this way: how it looks, hover, drag, a real key press, the clipboard, the system's own dialogs, real accounts and agents.
 

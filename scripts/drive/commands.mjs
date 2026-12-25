@@ -88,7 +88,7 @@ export async function command(host, { file, args }, { cwd, env = {}, program }) 
   const n = (host.calls ??= new Map()).size + 1, call = { args, cwd, env, program, out: "", err: "", path: `${host.app}/mods/${file}` };
   host.calls.set(String(n), call);
   try {
-    await import(`${host.modsUrl()}${file}?drive=${host.id}&tool=${n}`);
+    await host.bring(`${host.modsUrl()}${file}?drive=${host.id}&tool=${n}`);
     // One that carries on after its first turn (main().then(…)) gets a moment to end.
     for (let i = 0; i < 20 && !call.left; i++) await new Promise((r) => setImmediate(r));
   } catch (e) {

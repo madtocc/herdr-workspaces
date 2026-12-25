@@ -4,7 +4,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { runs, install, shortFile } from "./load.mjs";
+import { runs, install, bring, shortFile } from "./load.mjs";
 import { El, makers, finish, controls, lines, pressHandler, walk } from "./elements.mjs";
 import { Files, gone } from "./files.mjs";
 import { answer, isRead } from "./programs.mjs";
@@ -18,10 +18,23 @@ const COLORS = { background: "#1e2127", surface: "#23272e", canvas: "#1a1d22", c
 ["#454c59", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf", "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#ffffff"].forEach((c, i) => { COLORS[`ansi${i}`] = c; });
 
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
-const copy = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+// A value as it comes out of Herdr: a new object each time, as JSON has it (what JSON leaves out is left out).
+const plain = (v) => {
+  if (v === null || typeof v !== "object") return typeof v === "number" && !Number.isFinite(v) ? null : v;
+  if (typeof v.toJSON === "function") return v.toJSON();
+  if (Array.isArray(v)) return v.map((x) => (x === undefined || typeof x === "function" ? null : plain(x)));
+  if (Object.getPrototypeOf(v) !== Object.prototype) return JSON.parse(JSON.stringify(v));
+  const out = {};
+  for (const k of Object.keys(v)) { const x = v[k]; if (x !== undefined && typeof x !== "function") out[k] = plain(x); }
+  return out;
+};
+const copy = (v) => (v === undefined || typeof v === "function" ? null : plain(v));
 const oneLine = (s, n = 160) => { const l = String(s).replace(/\s+/g, " ").trim(); return l.length > n ? `${l.slice(0, n - 1)}…` : l; };
 // A shell word as a person would type it.
 export const quoted = (a, i, all) => (all?.[i - 1] === "-c" && a.length > 200 ? `'${a.trim().split("\n")[0].slice(0, 80)}…'` : /^[\w@%+=:,./~^{}-]+$/.test(a) ? a : `'${a}'`);
+// Every promise that can go on has gone on: a tick comes only then. Not setImmediate, which goes round Node's event loop
+// for each of a screen's hundreds of turns, and waits there on a busy computer.
+const drained = () => new Promise((r) => process.nextTick(r));
 let count = 0;
 
 export class Host {
@@ -89,7 +102,7 @@ export class Host {
     const start = this.now;
     this.waiting = [];
     for (let turns = 0; ; turns++) {
-      do await new Promise((r) => setImmediate(r)); while (this.busy);
+      do await (this.busy ? new Promise((r) => setImmediate(r)) : drained()); while (this.busy);
       await this.draw();
       if (this.errors.length) return;
       const mine = this.events.filter((e) => !e.bg && (e.kind === "answer" || e.kind === "sleep" || (full && e.kind === "timer" && e.step)));
@@ -180,13 +193,14 @@ export class Host {
     this.busy++;
     try {
       if (!existsSync(join(this.modsDir, mod, "main.js"))) throw new Error(`there's no mod named ${mod} in mods/`);
-      const m = await import(`${this.modsUrl()}${mod}/main.js?drive=${this.id}`);
+      const m = await bring(`${this.modsUrl()}${mod}/main.js?drive=${this.id}`);
       if (typeof m.default !== "function") throw new Error(`mods/${mod}/main.js has no default export`);
       if (view.closed) return view;
       this.make(m.default, mod, props, view);
     } catch (e) { this.fail(this.loadError(e), view, "loading it"); } finally { this.busy--; }
     return view;
   }
+  bring(url) { return bring(url); }
   modsUrl() { return new URL(`file://${this.modsDir.replace(/%/g, "%25").replace(/\?/g, "%3F").replace(/#/g, "%23")}/`).href; }
   // Node says which file and name of a failed import only in its stack's first lines.
   loadError(e) {
@@ -242,7 +256,7 @@ export class Host {
           this.brief(v, "event", "on_size_change", (cx) => el.on_.on_size_change(size, cx));
         }
       }
-      await new Promise((r) => setImmediate(r));
+      await drained();
     }
   }
   sizeOf(el, view) {
@@ -316,13 +330,16 @@ export class Host {
   field(kind, o = {}) {
     if (["render", "layout"].includes(this.here.phase)) throw new Error(`${kind}State.new(...) cannot run during render; create it in init() or in an event handler`);
     const host = this, view = this.here.view, on = {};
-    let value = String(o.value ?? ""), sel = { start: value.length, end: value.length };
+    // Text the mod sets puts the cursor at its end in an Input, at its start in the others; typed text, after it.
+    const at = (n) => ({ start: n, end: n }), set = (v) => { value = v; sel = at(kind === "Input" ? v.length : 0); };
+    let value, sel;
+    set(String(o.value ?? ""));
     const s = {
       kind_: kind, placeholder_: o.placeholder ?? "",
-      value: () => value, set_value: (v) => { value = typeof v === "object" && v ? String(v.text ?? "") : String(v ?? ""); sel = { start: value.length, end: value.length }; },
+      value: () => value, set_value: (v) => set(typeof v === "object" && v ? String(v.text ?? "") : String(v ?? "")),
       on: (e, f) => { if (!["change", "submit", "focus", "blur", "paste_other"].includes(e)) throw new TypeError(`${kind}State has no "${e}" event`); (on[e] ??= []).push(f); return true; },
       fire: (e, ev = {}) => { for (const f of on[e] ?? []) host.brief(view, "event", `${kind} ${e}`, (cx) => f(ev, cx)); return (on[e] ?? []).length > 0; },
-      type_: (t) => { value = String(t); sel = { start: value.length, end: value.length }; s.fire("change"); },
+      type_: (t) => { value = String(t); sel = at(value.length); s.fire("change"); },
       focus: () => host.focusOn(self), blur: () => { if (host.focus === self) host.focusOn(null); }, release: () => true,
       selected_range: () => ({ ...sel }), set_selected_range: (r) => { sel = { start: r.start, end: r.end }; },
       replace: (t) => { value = value.slice(0, sel.start) + t + value.slice(sel.end); sel = { start: sel.start + t.length, end: sel.start + t.length }; },
@@ -436,10 +453,11 @@ export class Host {
   }
   ids() { return this.shown().filter((v) => !this.covered(v)).reverse().flatMap((v) => this.controls(v).filter((c) => !c.off).map((c) => c.id)); }
   // One event from an element up to its view's root, until a handler stops it.
-  bubble(view, el, name, ev) {
+  // (only: that element alone.)
+  bubble(view, el, name, ev, only = false) {
     this.stopped = false;
     let any = false;
-    for (let e = el; e && !this.stopped; e = e.parent_) {
+    for (let e = el; e && !this.stopped; e = only ? null : e.parent_) {
       const f = e.on_[name];
       if (!f || (name === "on_click" && e.is_.disabled)) continue;
       any = true;
@@ -461,9 +479,16 @@ export class Host {
     for (let e = at.el; e; e = e.parent_) path.add(e);
     const inside = new Set(walk(at.el));
     for (const v of this.shown()) for (const e of walk(v.tree)) if (e.on_.on_mouse_down_out && !path.has(e) && !inside.has(e)) this.brief(v, "event", "on_mouse_down_out", (cx) => e.on_.on_mouse_down_out(ev, cx));
-    const handle = [...path].find((e) => e.is_.track_focus)?.is_.track_focus;
-    if (at.el.state_) this.focusOn(at.el.state_); else if (handle) this.focusOn(handle); else if (this.focus?.kind_) this.focusOn(null);
-    this.bubble(view, at.el, `on_mouse_down:${button}`, ev);
+    // From the control outwards, each element's own on_mouse_down and then its focus, as gpui does: a handler that stops
+    // the press keeps the keyboard where it was, and the first one that takes the keyboard is the only one.
+    let taken = false;
+    this.stopped = false;
+    for (let e = at.el; e && !this.stopped && !this.errors.length; e = e.parent_) {
+      this.bubble(view, e, `on_mouse_down:${button}`, ev, true);
+      const to = e.state_ ?? e.is_.track_focus;
+      if (to && !taken && !this.stopped) { this.focusOn(to); taken = true; }
+    }
+    if (!taken && !this.stopped && this.focus?.kind_) this.focusOn(null);
     await this.draw();
     // It's drawn again between the press and its release, as in the window: the release goes to what has the id now.
     const now = view.closed ? null : this.find(id);
