@@ -13,15 +13,15 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { open, report, stepsOf, modsIn, placeOf, screenOf, layoutIn } from "../drive.mjs";
 import { isRead } from "./programs.mjs";
 import { quoted } from "./host.mjs";
 import { AGENT, patched } from "./window.mjs";
 import { demo } from "./demo.mjs";
-import { put, run, writeDemo } from "./disk.mjs";
-import { outside } from "./inside.mjs";
+import { bareOf, put as write_, run, writeDemo } from "./disk.mjs";
+import { foreign, linked, writes } from "./inside.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), PACKAGE = join(HERE, "../.."), MARK = "ws-drive";
 const [ROOT = "", verb, ...argv] = process.argv.slice(2);
@@ -33,9 +33,12 @@ const home = join(ROOT, "home"), app = join(home, ".config/herdr-app"), dir = jo
 // Nothing is written outside the sandbox's folder: its home must be this run's, and its app folder really in there.
 function mine() {
   if (!ROOT || process.env.HOME !== home || process.env.HERDR_APP_HOME !== app) stop("run it through scripts/sandbox.sh");
-  const why = outside(ROOT);
+  const why = foreign(ROOT) ?? linked(ROOT, writes(ROOT));
   if (why) stop(why);
 }
+// Before files with names of their own are written or deleted: no link on the way to them either.
+const clear = (paths) => { const why = linked(ROOT, paths.map((p) => relative(ROOT, p))); if (why) stop(why); };
+const put = (path, ...a) => { clear([path]); write_(path, ...a); };
 const short = (s) => String(s).split(join(realpathSync(ROOT), "home")).join("~").split(home).join("~"); // (macOS's /tmp is a link)
 const herdr = (...a) => { const r = spawnSync("herdr-app", a, { encoding: "utf8" }); let v = {}; try { v = JSON.parse(r.stdout); } catch { v = { text: r.stdout.trim() }; } if (r.status !== 0 && !v.error) v.error = r.stderr.trim() || "it didn't answer"; return v; };
 const shot = (file = join(dir, "frame.png")) => { const r = herdr("shot", file); if (r.error) stop(`no picture: ${r.error}`); return file; };
@@ -69,7 +72,7 @@ function programs() {
   for (const p of HELD) sh(p, `${held}\n${p === "pbcopy" ? "cat >/dev/null\n" : ""}exit ${p === "osascript" || p === "launchctl" || p === "security" ? 1 : 0}`);
   for (const p of ["claude", "codex", "agy", "antigravity", "pi", "opencode", "gemini", "grok", "copilot", "cursor-agent", "amp", "droid"]) sh(p, `${held}\necho 'Not logged in' >&2\nexit 1`);
   // What a mod puts in the Trash goes to a folder of the sandbox's, so its screen goes on as it would.
-  sh("trash", `${held}\nmkdir -p '${dir}/trash'\nfor f; do case $f in */../*|*/..) exit 1 ;; '${ROOT}'/*|'${realpathSync(ROOT)}'/*) mv -f "$f" '${dir}/trash/' || exit 1 ;; esac; done`);
+  sh("trash", `${held}\nmkdir -p '${dir}/trash'\nfor f; do case "$(cd "$(dirname "$f")" && pwd -P)/" in '${realpathSync(ROOT)}'/*) mv -f "$f" '${dir}/trash/' || exit 1 ;; esac; done`);
   sh("pbpaste", "exit 0");
   // git: a push is held back; what reads from origin reads the bare repos beside the sandbox's home.
   sh("git", `v=; skip=; for a; do [ -n "$skip" ] && { skip=; continue; }; case $a in -C|-c) skip=1 ;; -*) ;; *) v=$a; break ;; esac; done
@@ -93,9 +96,11 @@ function lay({ live }) {
     cfg = { demo: JSON.parse(readFileSync(join(dir, "demo.json"), "utf8")).now, home, real: realpathSync(home), dir, run: join(dir, "run"), programs: d.programs, knownAgents: [["claude", "Claude Code", "#d97757"], ["codex", "Codex", "#d7dae0"]].map(([key, name, color]) => ({ key, name, icon: `icons/${key}.svg`, tint: true, tile: null, color, shell: false, agent: true, run: [key], installed: true })) };
   if (live && !existsSync(from)) { mkdirSync(dir, { recursive: true }); for (const m of modsIn(mods).filter((x) => x.startsWith("ws-"))) for (const f of walk(join(mods, m))) if (!f.includes(MARK)) { const t = readFileSync(join(mods, m, f)); if (t.includes(`./${MARK}-`)) stop("this checkout's mods are in the sandbox: `sandbox.sh sync` first, then --live"); put(join(from, m, f), t); } }
   cfg.stamp = createHash("sha1").update(bundle(cfg)).digest("hex").slice(0, 10);
+  const core = bundle(cfg);
+  clear(modsIn(from).flatMap((m) => [...Object.keys(files(m, core)), ...walk(join(from, m))].map((f) => join(mods, m, f)))); // all of them first
   programs();
   let changed = 0;
-  const core = bundle(cfg), write = (path, text, mode) => { if (same(path, text)) return; put(path, text); if (mode) chmodSync(path, mode); changed++; };
+  const write = (path, text, mode) => { if (same(path, text)) return; put(path, text); if (mode) chmodSync(path, mode); changed++; };
   for (const m of modsIn(from)) {
     const at = join(mods, m), all = walk(join(from, m)).filter((f) => !/(^|\/)\.|\.d\.ts$|jsconfig\.json$/.test(f));
     for (const [f, t] of Object.entries(files(m, core))) write(join(at, f), t);
@@ -251,7 +256,9 @@ async function compare(only, o) {
 function writeAll() {
   mine();
   if (existsSync(join(home, ".herdr/workspaces/acme"))) return;
-  const { github, now } = writeDemo(home, join(ROOT, "remotes"));
+  const at = Date.now(), d = demo(at), remotes = join(ROOT, "remotes"), repos = Object.entries(d.repos);
+  clear([...repos.flatMap(([p, r]) => [p, ...Object.keys(r.worktrees ?? {})]), ...Object.keys(d.files)].map((p) => p.replace(/^~/, home).replace(/\/$/, "")).concat(repos.filter(([, r]) => r.remote).map(([, r]) => bareOf(remotes, r.remote))));
+  const { github, now } = writeDemo(home, remotes, at);
   put(join(dir, "github.json"), JSON.stringify(github));
   put(join(dir, "demo.json"), JSON.stringify({ now }));
 }

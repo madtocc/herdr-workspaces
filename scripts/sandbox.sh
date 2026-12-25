@@ -42,8 +42,8 @@
 # It's in /tmp/herdr-ws-sandbox when a person runs this. An agent gets a folder of its own, named for its terminal and
 # checkout (`up` says which), and is refused in another agent's. HERDR_WS_SANDBOX picks another: nine characters at most
 # after /tmp/herdr-ws-sandbox-, or its core can't open its sockets.
-# Every command first looks that the folder is a sandbox and that no link in it leads out (scripts/drive/inside.mjs), and
-# does nothing when one does.
+# Every command first looks that the folder is a sandbox, and those that write there that no link stands on the way
+# (scripts/drive/inside.mjs). `down` always works on a sandbox. `up` and `sync` need rsync.
 # HERDR_WS_SANDBOX_APP runs another Herdr.app (macOS), such as a copy made to
 # try the app icon setting on: it changes the bundle Herdr runs from.
 set -eu
@@ -58,6 +58,7 @@ me="${HC_TERMINAL_ID:-${TERM_SESSION_ID:-no terminal}} in ${here%/scripts}"
 if [ -n "${HERDR_WS_SANDBOX:-}" ]; then root=$HERDR_WS_SANDBOX
 elif [ -n "$agent" ]; then root=/tmp/herdr-ws-sandbox-$(printf %s "$me" | cksum | awk '{ printf "%x", $1 }')
 else root=/tmp/herdr-ws-sandbox; fi
+while [ "$root" != "${root%/}" ]; do root=${root%/}; done # "x/" would look through a link
 live=${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app
 bin=$(command -v herdr-app) || { echo "sandbox: herdr-app isn't on PATH" >&2; exit 1; }
 path=$PATH
@@ -104,12 +105,16 @@ fresh() {
 }
 
 sync() {
+  if ! command -v rsync >/dev/null; then for f in mods layouts themes icons; do
+    [ ! -d "$live/$f" ] || { echo "sandbox: it copies your mods with rsync, which isn't on this computer: install rsync first" >&2; exit 1; }
+  done; fi
   mkdir -p "$HERDR_APP_HOME"
   # What decides how Herdr looks and behaves: not the window's own state (your spaces and tabs). A link of yours that
   # leads elsewhere comes as what it leads to, or a drive would write in your own file through it.
   for f in mods layouts themes icons keys.json settings.json programs.json installed.json seen.json; do
     [ -e "$live/$f" ] || continue
-    if [ -d "$live/$f" ]; then mkdir -p "$HERDR_APP_HOME/$f" && rsync -a --copy-unsafe-links --delete "$live/$f/" "$HERDR_APP_HOME/$f/"
+    if [ -d "$live/$f" ]; then mkdir -p "$HERDR_APP_HOME/$f" 
+      rsync -a --copy-unsafe-links --delete "$live/$f/" "$HERDR_APP_HOME/$f/" || [ $? -eq 23 ] # 23: a link of yours that leads nowhere stays out
     else cp "$live/$f" "$HERDR_APP_HOME/$f"; fi
   done
   rm -rf "$root/drive/live" # what `drive --live` kept of the mods this replaces
@@ -140,9 +145,10 @@ long() {
   : >"$made"
   acme="$HOME/.herdr/workspaces/acme" blog="$HOME/.herdr/workspaces/blog"
   # dir <path>: made if it isn't there yet, and noted so --undo takes it away when it's empty again.
-  dir() { [ -d "$1" ] || { mkdir -p "$1" && echo "$1/" >>"$made"; }; }
+  real() { [ ! -L "$1" ] || { echo "sandbox: $1 is a link: take it away first" >&2; exit 1; }; }
+  dir() { real "$1"; [ -d "$1" ] || { mkdir -p "$1" && echo "$1/" >>"$made"; }; }
   # put <path>: stdin into a new file, noted (never over one that's there).
-  put() { [ -e "$1" ] && { cat >/dev/null; return 0; }; cat >"$1" && echo "$1" >>"$made"; }
+  put() { real "$1"; [ -e "$1" ] && { cat >/dev/null; return 0; }; cat >"$1" && echo "$1" >>"$made"; }
   dir "$acme/tasks"; dir "$blog/tasks"; dir "$acme/specs"; dir "$acme/decisions"; dir "$acme/docs"; dir "$acme/maps"
   i=1
   while [ "$i" -le 200 ]; do
@@ -218,8 +224,17 @@ unlong() {
   echo "sandbox: the long lists are gone"
 }
 
-# Before anything is written, deleted or told to Herdr: that the folder is a sandbox, and that nothing in it leads out.
-case ${1:-} in long | up | sync | drive | app | hc | run | quit | down) node "$here/drive/inside.mjs" "$root" || exit 1 ;; esac
+# First of all: that the folder is a sandbox's, and that no link stands on the way to what a command writes or talks to.
+check() { node "$here/drive/inside.mjs" "$root" "$@" || exit 1; }
+case ${1:-} in
+  up | sync | drive | long) check writes ;;
+  app | quit) check owner home/.config/herdr-app ;;
+  hc) check owner home/.local/state/herdr-core ;;
+  run) check owner ;;
+  down) check ;;
+esac
+# Whether a folder in it is there, with no link on the way.
+straight() { [ "$(cd "$root/$1" 2>/dev/null && pwd -P)" = "$(cd "$root" && pwd -P)/$1" ]; }
 
 case ${1:-} in
   long) owned; if [ "${2:-}" = "--undo" ]; then unlong; else long; fi ;;
@@ -239,16 +254,19 @@ case ${1:-} in
     for a; do case $a in --fresh | --compare) fresh; break ;; esac; done
     exec node "$here/drive/sandbox.mjs" "$root" drive "$@"
     ;;
-  app) shift; exec herdr-app "$@" ;;
-  hc) shift; exec hc "$@" ;;
-  run) shift; exec "$@" ;;
+  app) shift; own; exec herdr-app "$@" ;;
+  hc) shift; own; exec hc "$@" ;;
+  run) shift; own; exec "$@" ;;
   quit) owned; running && herdr-app do app.quit >/dev/null 2>&1 || true ;;
   down)
     [ -e "$root" ] || exit 0
     owned
-    if running; then herdr-app do app.quit >/dev/null 2>&1 || true; fi
-    [ -e "$HOME/.herdr/runner/switch" ] && echo off >"$HOME/.herdr/runner/switch"
-    hc server stop >/dev/null 2>&1 || true
+    # Its window, runner and core, each only where they're really in here: through a link it would be another's.
+    if straight home/.config/herdr-app; then if running; then herdr-app do app.quit >/dev/null 2>&1 || true; fi
+    elif [ -L "$HOME/.config" ] || [ -L "$HERDR_APP_HOME" ]; then echo "sandbox: its window can't be told to close (its app folder is a link now): close it yourself if it's open" >&2; fi
+    if straight home/.herdr/runner && [ -e "$HOME/.herdr/runner/switch" ] && [ ! -L "$HOME/.herdr/runner/switch" ]; then echo off >"$HOME/.herdr/runner/switch"; fi
+    if straight home/.local/state/herdr-core; then hc server stop >/dev/null 2>&1 || true; fi
+    # (rm takes a link away, not what it leads to)
     case $root in /tmp/*|/private/tmp/*|/var/tmp/*) rm -rf "$root" ;; *) echo "sandbox: left $root in place (not under /tmp)" ;; esac
     ;;
   *) sed -n '2,/^set -eu/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 1 ;;
