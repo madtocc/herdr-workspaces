@@ -59,6 +59,23 @@ test("a program doesn't start in a folder that isn't there, nor in one that says
   ["exec(\"test\", [\"-d\", \"~/work\"]).then((r) => r.code)", "1"],
   ["watchFolder(`${home()}/none`)", /^threw `herdr\.watchFolder`: .*No such file or directory/],
 ]));
+test("a program starts in /tmp and in another machine's folder, and --state's answer comes before the look at the folder", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "engine-test-"));
+  try {
+    mkdirSync(join(dir, "mods/try"), { recursive: true });
+    writeFileSync(join(dir, "mods/try/main.js"), `import { View, div } from "gpui-kit"; import { exec, setShared } from "herdr";
+export default class Try extends View { init(_p, cx) { cx.spawn(async () => { const out = []; for (const [c, o] of [["sh", { cwd: "/tmp" }], ["claude", { cwd: "/tmp" }], ["claude", { cwd: "/srv/app", on: "vps" }], ["claude", { cwd: "/nope" }], ["claude", { cwd: "~/x" }], ["pwd", { cwd: "/nope" }], ["pwd", { cwd: "~/x" }]]) try { out.push((await exec(c, c === "sh" ? ["-c", "pwd"] : [], o)).stdout.trim()); } catch { out.push(null); } setShared("out", out); }); } render() { return div(); } }\n`);
+    const s = await open("try", { mods: join(dir, "mods"), state: { programs: { claude: "hi" } } });
+    assert.deepEqual(s.shared("out"), ["/tmp", "hi", "hi", "hi", "hi", null, null]);
+    assert.match(s.asked("exec", "claude").at(-1).note, /Herdr can't start it in "~\/x"/);
+    s.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test("no way of building code at run time is there, and Node's own is as it was for everybody else", async () => {
+  const kinds = ["() => {}", "async () => {}", "function* () {}", "async function* () {}"];
+  await table([...kinds.map((f) => [`(${f}).constructor("return typeof process")()`, "threw `Function` is not available in Herdr: a mod can't build code at run time"]), ["(() => {}).constructor === Function && (() => {}) instanceof Function", "true"]]);
+  assert.equal((() => {}).constructor("return 7")(), 7);
+});
 test("numbers, dates and the order of words have no language", async () => {
   const was = [(12345).toLocaleString("en-US"), ["b", "a", "B"].sort((a, b) => a.localeCompare(b)).join("")];
   await table([

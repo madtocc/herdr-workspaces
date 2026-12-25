@@ -273,7 +273,8 @@ export class Driver extends Person {
   async open(o, cx) {
     this.errors = [];
     this.step = this.mark = 0;
-    for (const v of [...this.views]) { v.main = false; if (v.overlay) this.closeOverlay(v.overlay.id); }
+    // What an earlier run left open goes without a word: noted, it would count as a call the screen makes by itself.
+    for (const v of [...this.views]) { v.main = false; if (v.overlay) { const { id } = v.overlay; this.gone(id); this.H.closeOverlay(id); } }
     if (o.active && this.H.shared("workspaces.active") !== o.active) { const s = this.H.spaces().find((x) => x.folder.includes(`/work/${o.active}/`)); if (s) this.H.run("space.select", { id: s.id }); this.H.setShared("workspaces.active", o.active); await cx.sleep(300); }
     this.H.setShared("workspaces.screen", !o.screen ? null : { ws: this.H.shared("workspaces.active"), space: this.H.spaces().find((x) => x.active)?.id ?? null, screen: o.screen, at: Date.now() });
     if (o.hidden) this.H.run("layout.show", { id: o.hidden });

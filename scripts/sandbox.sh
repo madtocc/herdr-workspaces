@@ -42,6 +42,8 @@
 # It's in /tmp/herdr-ws-sandbox when a person runs this. An agent gets a folder of its own, named for its terminal and
 # checkout (`up` says which), and is refused in another agent's. HERDR_WS_SANDBOX picks another: nine characters at most
 # after /tmp/herdr-ws-sandbox-, or its core can't open its sockets.
+# Every command first looks that the folder is a sandbox and that no link in it leads out (scripts/drive/inside.mjs), and
+# does nothing when one does.
 # HERDR_WS_SANDBOX_APP runs another Herdr.app (macOS), such as a copy made to
 # try the app icon setting on: it changes the bundle Herdr runs from.
 set -eu
@@ -96,7 +98,6 @@ fresh() {
   [ -e "$root/long.made" ] && { echo "sandbox: it holds the long lists (sandbox.sh long --undo first)" >&2; exit 1; }
   herdr-app do app.quit >/dev/null 2>&1 || true
   i=0; while running; do i=$((i + 1)); [ "$i" -gt 60 ] && { echo "sandbox: its window didn't close" >&2; exit 1; }; sleep 0.25; done
-  rm -rf "$HERDR_APP_HOME/shared.json" "$HERDR_APP_HOME/data"
   node "$here/drive/sandbox.mjs" "$root" again
   demo
   start
@@ -104,10 +105,11 @@ fresh() {
 
 sync() {
   mkdir -p "$HERDR_APP_HOME"
-  # What decides how Herdr looks and behaves: not the window's own state (your spaces and tabs).
+  # What decides how Herdr looks and behaves: not the window's own state (your spaces and tabs). A link of yours that
+  # leads elsewhere comes as what it leads to, or a drive would write in your own file through it.
   for f in mods layouts themes icons keys.json settings.json programs.json installed.json seen.json; do
     [ -e "$live/$f" ] || continue
-    if [ -d "$live/$f" ]; then mkdir -p "$HERDR_APP_HOME/$f" && rsync -a --delete "$live/$f/" "$HERDR_APP_HOME/$f/"
+    if [ -d "$live/$f" ]; then mkdir -p "$HERDR_APP_HOME/$f" && rsync -a --copy-unsafe-links --delete "$live/$f/" "$HERDR_APP_HOME/$f/"
     else cp "$live/$f" "$HERDR_APP_HOME/$f"; fi
   done
   rm -rf "$root/drive/live" # what `drive --live` kept of the mods this replaces
@@ -216,6 +218,9 @@ unlong() {
   echo "sandbox: the long lists are gone"
 }
 
+# Before anything is written, deleted or told to Herdr: that the folder is a sandbox, and that nothing in it leads out.
+case ${1:-} in long | up | sync | drive | app | hc | run | quit | down) node "$here/drive/inside.mjs" "$root" || exit 1 ;; esac
+
 case ${1:-} in
   long) owned; if [ "${2:-}" = "--undo" ]; then unlong; else long; fi ;;
   up)
@@ -239,6 +244,7 @@ case ${1:-} in
   run) shift; exec "$@" ;;
   quit) owned; running && herdr-app do app.quit >/dev/null 2>&1 || true ;;
   down)
+    [ -e "$root" ] || exit 0
     owned
     if running; then herdr-app do app.quit >/dev/null 2>&1 || true; fi
     [ -e "$HOME/.herdr/runner/switch" ] && echo off >"$HOME/.herdr/runner/switch"

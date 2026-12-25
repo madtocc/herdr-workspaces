@@ -39,7 +39,8 @@ function answer(spec, parent) {
 }
 
 // What a mod's file sees instead of Node's own: what the engine doesn't have either, and what leads to this computer (the
-// engine has a `process` and a `Buffer` too; no mod uses them, and Node's process is the way to everything).
+// engine has a `process` and a `Buffer` too; no mod uses them, and Node's process is the way to everything). Function's other
+// way in, (() => {}).constructor, is host.mjs's speak(). It keeps a mod honest; it isn't a wall around a hostile one.
 const GONE = ["process", "Buffer", "setImmediate", "clearImmediate", "structuredClone", "TextEncoder", "TextDecoder", "AbortController", "AbortSignal", "Intl", "WebAssembly", "WebSocket", "EventSource", "BroadcastChannel", "MessageChannel", "MessagePort", "MessageEvent", "Event", "EventTarget", "CustomEvent", "Headers", "Request", "Response", "FormData", "ReadableStream", "WritableStream", "TransformStream", "CompressionStream", "DecompressionStream", "Worker", "navigator", "Navigator", "performance", "Performance", "reportError", "module", "exports"];
 const OURS = ["globalThis", "global", "Date", "fetch", "localStorage", "console", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "require", "Function"];
 // On the file's first line, so its line numbers stay true. A name the file declares itself is left to it. The same text for

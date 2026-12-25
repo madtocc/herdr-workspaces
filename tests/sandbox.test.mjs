@@ -3,13 +3,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { bundle } from "../scripts/drive/sandbox.mjs";
-import { patched } from "../scripts/drive/window.mjs";
+import { Driver, patched } from "../scripts/drive/window.mjs";
 import { modsIn } from "../scripts/drive.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -47,6 +47,61 @@ test("two agents never meet in one sandbox: each has its own name, and is refuse
     assert.equal(run("t1", ["down"]).status, 0);
     assert.equal(existsSync(box), false);
   } finally { rmSync(dir, { recursive: true }); }
+});
+// A made-up sandbox, programs that only write down what they're told, and somebody's own files beside it.
+function made(f) {
+  const dir = mkdtempSync("/tmp/sbx-"), box = join(dir, "box"), out = join(dir, "elsewhere"), told = join(dir, "told"), live = join(dir, "cfg/herdr-app");
+  const put = (p, t) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, t); };
+  try {
+    for (const p of ["herdr-app", "hc"]) { put(join(dir, p), `#!/bin/sh\n[ "$1" = status ] || echo "${p} $*" >>'${told}'\n`); chmodSync(join(dir, p), 0o755); }
+    put(join(live, "mods/ws-notes/main.js"), "live"); put(join(live, "keys.json"), "{}");
+    const run = (args, at = box) => spawnSync("sh", [join(ROOT, "scripts/sandbox.sh"), ...args], { encoding: "utf8", timeout: 20000, env: { PATH: `${dir}:${process.env.PATH}`, HOME: join(dir, "me"), XDG_CONFIG_HOME: join(dir, "cfg"), CLAUDECODE: "1", HC_TERMINAL_ID: "t1", HERDR_WS_SANDBOX: at } });
+    const files = (d) => readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const p = join(e.parentPath ?? e.path, e.name); return `${p}: ${readFileSync(p, "utf8")}`; }).sort();
+    f({ dir, box, out, told, live, put, run, files });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const COMMANDS = [["up"], ["sync"], ["drive", "ws-notes"], ["drive", "--fresh", "ws-notes"], ["long"], ["long", "--undo"], ["app", "do", "app.quit"], ["run", "true"], ["quit"], ["down"]];
+test("a sandbox with a link that leads out is refused before anything is written, deleted or told to Herdr", () => made(({ box, out, told, put, run, files }) => {
+  for (const f of ["shared.json", "data/a.json", "runner/switch", "x/main.js", "acme/workspace.jsonc", ".herdr/runner/switch", "live/a"]) put(join(out, f), "mine");
+  const was = files(out);
+  for (const at of ["home", "home/.config/herdr-app", "home/.config/herdr-app/mods", "home/.config/herdr-app/keys.json", "home/.herdr", "home/.herdr/workspaces", "home/work", "drive", "remotes"]) {
+    rmSync(box, { recursive: true, force: true });
+    const to = join(box, at);
+    put(join(box, "owner"), "t1 in ".concat(ROOT.replace(/\/$/, ""), "\n")); put(join(box, "long.made"), `${join(box, "x")}\n`);
+    mkdirSync(dirname(to), { recursive: true });
+    symlinkSync(at.endsWith(".json") ? join(out, "shared.json") : out, to);
+    // (every command for the app folder; for the rest, the three that delete)
+    for (const args of at === "home/.config/herdr-app" ? COMMANDS : [["up"], ["drive", "--fresh", "ws-notes"], ["down"]]) {
+      const r = run(args);
+      assert.equal(r.status, 1, `${at}: ${args.join(" ")}`);
+      assert.match(r.stderr, /leads out of the sandbox, to .*: nothing was changed/, `${at}: ${args.join(" ")}`);
+      assert.deepEqual([files(out), existsSync(told)], [was, false], `${at}: ${args.join(" ")}`);
+    }
+  }
+}));
+test("a folder that isn't a sandbox is neither filled nor taken away", () => made(({ dir, out, told, put, run, files }) => {
+  put(join(out, "thesis.txt"), "mine");
+  symlinkSync(join(dir, "nowhere"), join(dir, "dangling"));
+  for (const at of [out, `${dir}/x/../elsewhere`, "box", join(dir, "dangling"), "/"]) for (const args of [["up"], ["down"]]) assert.match(run(args, at).stderr, /nothing was changed/, `${at}: ${args[0]}`);
+  assert.deepEqual([files(out).length, existsSync(told)], [1, false]);
+}));
+test("a link among your own mods comes into the sandbox as what it leads to", () => made(({ dir, box, live, put, run }) => {
+  put(join(dir, "dev/main.js"), "dev"); symlinkSync(join(dir, "dev"), join(live, "mods/mine"));
+  assert.equal(run(["sync"]).status, 0);
+  const at = join(box, "home/.config/herdr-app/mods/mine");
+  assert.ok(readFileSync(join(at, "main.js"), "utf8") === "dev" && !lstatSync(at).isSymbolicLink());
+  assert.equal(run(["down"]).status, 0);
+  assert.deepEqual([existsSync(box), existsSync(join(dir, "dev/main.js"))], [false, true]);
+}));
+test("in the window, a dialog an earlier run left open goes unnoted, and one a step closes is noted", async () => {
+  const d = new Driver({ home: "~", real: "~", programs: {} }), closed = [], left = (id) => { d.views = [{ mod: "ws-notes", tree: {}, overlay: { id, kind: "dialog" } }]; };
+  d.H = { closeOverlay: (id) => { closed.push(id); }, setShared() {}, shared: () => null, spaces: () => [], run() {} };
+  left("o1");
+  await d.open({ mod: "ws-notes", props: null }, { sleep: async () => {} });
+  assert.deepEqual([closed, d.asks, d.views], [["o1"], [], []]);
+  left("o2");
+  d.closeOverlay("o2");
+  assert.deepEqual([closed, d.asks.map((a) => a.text)], [["o1", "o2"], ["ws-notes (dialog)"]]);
 });
 test("a driven copy differs from the mod only in its imports of Herdr's modules, line for line", () => {
   let files = 0;

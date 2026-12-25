@@ -52,6 +52,7 @@ export async function answer(host, cmd, args, at) {
   // "sh -c 'exec node "$@"' sh <script> …", "env HOME=… herdr-ws-spec …", "node …/herdr-ws-inbox …": the script itself.
   const words = [cmd, ...args], set = given(host, words, at.cwd);
   if (set) return set;
+  if (at.nowhere) return { nowhere: true };
   const own = ours(host, words);
   const before = own ? words.slice(0, own.at) : [], c = before.indexOf("-c");
   if (own && (c < 0 ? before.every((w) => /^[A-Z_]+=/.test(w) || /^(env|node|sh)$/.test(base(w))) : /^(unset [\w ]+; )?exec node "\$@"$/.test(before[c + 1] ?? ""))) {

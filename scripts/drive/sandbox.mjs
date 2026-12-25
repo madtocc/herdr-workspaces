@@ -21,6 +21,7 @@ import { quoted } from "./host.mjs";
 import { AGENT, patched } from "./window.mjs";
 import { demo } from "./demo.mjs";
 import { put, run, writeDemo } from "./disk.mjs";
+import { outside } from "./inside.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), PACKAGE = join(HERE, "../.."), MARK = "ws-drive";
 const [ROOT = "", verb, ...argv] = process.argv.slice(2);
@@ -32,7 +33,8 @@ const home = join(ROOT, "home"), app = join(home, ".config/herdr-app"), dir = jo
 // Nothing is written outside the sandbox's folder: its home must be this run's, and its app folder really in there.
 function mine() {
   if (!ROOT || process.env.HOME !== home || process.env.HERDR_APP_HOME !== app) stop("run it through scripts/sandbox.sh");
-  if (existsSync(app) && !realpathSync(app).startsWith(`${realpathSync(ROOT)}/`)) stop(`${app} leads out of the sandbox: nothing was changed`);
+  const why = outside(ROOT);
+  if (why) stop(why);
 }
 const short = (s) => String(s).split(join(realpathSync(ROOT), "home")).join("~").split(home).join("~"); // (macOS's /tmp is a link)
 const herdr = (...a) => { const r = spawnSync("herdr-app", a, { encoding: "utf8" }); let v = {}; try { v = JSON.parse(r.stdout); } catch { v = { text: r.stdout.trim() }; } if (r.status !== 0 && !v.error) v.error = r.stderr.trim() || "it didn't answer"; return v; };
@@ -67,7 +69,7 @@ function programs() {
   for (const p of HELD) sh(p, `${held}\n${p === "pbcopy" ? "cat >/dev/null\n" : ""}exit ${p === "osascript" || p === "launchctl" || p === "security" ? 1 : 0}`);
   for (const p of ["claude", "codex", "agy", "antigravity", "pi", "opencode", "gemini", "grok", "copilot", "cursor-agent", "amp", "droid"]) sh(p, `${held}\necho 'Not logged in' >&2\nexit 1`);
   // What a mod puts in the Trash goes to a folder of the sandbox's, so its screen goes on as it would.
-  sh("trash", `${held}\nmkdir -p '${dir}/trash'\nfor f; do case $f in '${ROOT}'/*|'${realpathSync(ROOT)}'/*) mv -f "$f" '${dir}/trash/' || exit 1 ;; esac; done`);
+  sh("trash", `${held}\nmkdir -p '${dir}/trash'\nfor f; do case $f in */../*|*/..) exit 1 ;; '${ROOT}'/*|'${realpathSync(ROOT)}'/*) mv -f "$f" '${dir}/trash/' || exit 1 ;; esac; done`);
   sh("pbpaste", "exit 0");
   // git: a push is held back; what reads from origin reads the bare repos beside the sandbox's home.
   sh("git", `v=; skip=; for a; do [ -n "$skip" ] && { skip=; continue; }; case $a in -C|-c) skip=1 ;; -*) ;; *) v=$a; break ;; esac; done
@@ -247,7 +249,7 @@ async function compare(only, o) {
 
 // --- the demo in the sandbox ----------------------------------------------------------------------------------------------
 function writeAll() {
-  if (process.env.HOME !== home) stop("run it through scripts/sandbox.sh");
+  mine();
   if (existsSync(join(home, ".herdr/workspaces/acme"))) return;
   const { github, now } = writeDemo(home, join(ROOT, "remotes"));
   put(join(dir, "github.json"), JSON.stringify(github));
@@ -258,7 +260,7 @@ function writeAll() {
 function again() {
   mine();
   const was = JSON.parse(readFileSync(join(dir, "demo.json"), "utf8"));
-  for (const p of ["work", ".herdr/workspaces", ".herdr/notifications.json", ".herdr/runner", ".herdr/windows", ".herdr/cache"]) rmSync(join(home, p), { recursive: true, force: true });
+  for (const p of ["work", ".herdr/workspaces", ".herdr/notifications.json", ".herdr/runner", ".herdr/windows", ".herdr/cache", ".config/herdr-app/shared.json", ".config/herdr-app/data"]) rmSync(join(home, p), { recursive: true, force: true });
   rmSync(join(dir, "layout.json"), { force: true });
   rmSync(join(ROOT, "remotes"), { recursive: true, force: true });
   writeAll();

@@ -48,11 +48,18 @@ const dated = (f) => function () { return Number.isNaN(this.getTime()) ? "Invali
 const RUNNING = new AsyncLocalStorage();
 // These belong to every number and text in the process, so they answer as the engine does only while a mod's code runs.
 let spoken = false;
+const NoFunction = function () { throw new TypeError("`Function` is not available in Herdr: a mod can't build code at run time"); };
+NoFunction.prototype = Function.prototype; // x instanceof Function
 function speak() {
   if (spoken) return;
   spoken = true;
   const inMod = () => Boolean(RUNNING.getStore()?.view);
   const over = (proto, name, f) => { const was = proto[name]; Object.defineProperty(proto, name, { configurable: true, writable: true, value: { [name](...a) { return inMod() ? f(this.valueOf(), ...a) : was.apply(this, a); } }[name] }); };
+  // Function by its other way in, (() => {}).constructor: Node's own would lead a mod to Node's process.
+  for (const f of [function () {}, async () => {}, function* () {}, async function* () {}]) {
+    const proto = Object.getPrototypeOf(f), own = proto.constructor;
+    Object.defineProperty(proto, "constructor", { configurable: true, get: () => (inMod() ? NoFunction : own), set(v) { Object.defineProperty(this, "constructor", { configurable: true, writable: true, value: v }); } });
+  }
   over(Number.prototype, "toLocaleString", String);
   over(BigInt.prototype, "toLocaleString", String);
   over(String.prototype, "localeCompare", (a, b) => { const x = [...String(a).normalize()], y = [...String(b).normalize()]; for (let i = 0; i < x.length && i < y.length; i++) if (x[i] !== y[i]) return x[i].codePointAt(0) < y[i].codePointAt(0) ? -1 : 1; return Math.sign(x.length - y.length); });
@@ -90,6 +97,7 @@ export class Host extends Person {
     this.busy = 0; // files of the package being loaded: the run's clock stands still for them
     this.seq = 0;
     this.files = new Files(() => this.now, (p, list) => this.asset(p, list));
+    this.files.mkdir("/tmp", this.now - 3600e3); // every computer has it
     for (const [p, v] of Object.entries(state.files ?? {})) {
       const path = this.full(p), own = v && typeof v === "object", mtime = (own && v.at) || this.now - 3600e3; // (a string has .at and .link too)
       if (own && v.link) this.files.link(this.full(v.link), path);
@@ -314,15 +322,16 @@ export class Host extends Person {
     if (typeof cmd !== "string" || !Array.isArray(args) || args.some((a) => typeof a !== "string")) throw new TypeError(`exec(command, args) expects words, not ${oneLine(JSON.stringify([cmd, args]))}`);
     const cwd = opts?.cwd ?? this.home;
     const a = this.ask("exec", [cmd, ...args].map(quoted).join(" "), { cmd, args, full: this.short([cmd, ...args].join(" ")), cwd: this.short(cwd), on: opts?.on ?? null });
-    // No "~" here, nor a folder that isn't there: Herdr can't start a program in it.
-    if (!String(cwd).startsWith("/") || !this.files.isDir(cwd)) { a.answered = null; a.note = `it can't start in ${this.short(cwd) || "no folder"}`; throw new Error(`\`herdr.exec\`: cannot run ${cmd}: No such file or directory (os error 2)`); }
+    // No "~" here, nor a folder that isn't there: Herdr can't start a program in it. What another machine has isn't known.
+    const nowhere = !opts?.on && (!String(cwd).startsWith("/") || !this.files.isDir(cwd));
     this.busy++;
     let r;
-    try { r = await answer(this, cmd, args, { cwd, on: opts?.on ?? null }); } finally { this.busy--; }
+    try { r = await answer(this, cmd, args, { cwd, on: opts?.on ?? null, nowhere }); } finally { this.busy--; }
+    if (r.nowhere) { a.answered = null; a.note = `it can't start in ${this.short(cwd) || "no folder"}`; throw new Error(`\`herdr.exec\`: cannot run ${cmd}: No such file or directory (os error 2)`); }
     a.read = !r.wrote && isRead(cmd, args);
     if (a.read) a.quiet = true;
     a.answered = r.none ? null : r.code;
-    a.note = r.note ?? null;
+    a.note = r.note ?? (nowhere && !String(cwd).startsWith("/") ? `the answer is --state's: Herdr can't start it in "${cwd}"` : null);
     if (r.never) return new Promise(() => this.due(Infinity, "answer", a.text, () => {}));
     return this.soon(oneLine(a.text), () => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }), r.after ?? ANSWER);
   }
@@ -411,7 +420,7 @@ export class Host extends Person {
       globalThis: g, global: undefined, Date: this.Clock, console: g.console, localStorage: this.stores.get(mod),
       fetch: async (url) => { const a = this.ask("fetch", String(url)); const f = this.state.fetch?.[String(url)]; a.answered = f ? f.status ?? 200 : null; if (!f) throw new Error(`drive: nobody gave an answer for ${url}`); const t = typeof f === "string" ? f : f.text ?? JSON.stringify(f.json ?? null); return { ok: (f.status ?? 200) < 400, status: f.status ?? 200, url: String(url), text: async () => t, json: async () => JSON.parse(t) }; },
       setTimeout: no("setTimeout", "use cx.timer.after(ms, callback)"), setInterval: no("setInterval", "use cx.timer.every(ms, callback)"), clearTimeout: no("clearTimeout", "cancel the handle cx.timer.after returns"), clearInterval: no("clearInterval", "cancel the handle cx.timer.every returns"),
-      require: no("require", "use import"), Function: no("Function", "a mod can't build code at run time"),
+      require: no("require", "use import"), Function: NoFunction,
     };
   }
   module(name, mod) {
