@@ -16,6 +16,7 @@ import { under, covers, no } from "./homes.js";
 
 const AGAIN = 15000;    // an answer that a phone has is made again this often: a folder came or went, an account's wait ended
 const STATUS = 60000;   // how old what herdr-ws-spec said may get while none of its files changed
+const RETRY = 2000;     // it's asked again so soon after it failed
 const SOON = 1500;      // ms an answer waits for it, or for the lists of specs. Then it goes without, and a nudge follows
 const WITHIN = 10000;   // the longest it may take
 const MOST = 8 << 20;   // a longer text isn't read: its size says enough
@@ -26,7 +27,7 @@ const soon = (p, ms) => { let t; return Promise.race([p, new Promise((r) => { t 
 
 export class Settings {
   // rows(def): the accounts (accounts.js), null when they can't be read. back(def, which, sum): what Put it back would do,
-  // or null. face(phone): whether that phone asks for Face ID, null when that can't be read. phoneOf(id): its record as it is
+  // or null (change.js). face(phone): whether that phone asks for Face ID, null when that can't be read. phoneOf(id): its record as it is
   // now, null for one that isn't on the list. onChange(ws id): the nudge.
   constructor({ homes, gate, papers, rows = () => null, back = () => null, face = (p) => (p ? p.face !== false : null), phoneOf = () => null, log = () => {}, onChange = () => {}, times = {} }) {
     Object.assign(this, { homes, gate, papers, rows, back, face, phoneOf, log, onChange, home: homes.home, times: { again: AGAIN, soon: SOON, ...times }, kept: new Map(), said: new Map(), texts: new Map() });
@@ -141,7 +142,7 @@ export class Settings {
 
   async text(def, which, ctx) {
     const t = await this.read(def, which, ctx);
-    return { state: t.state, bytes: t.bytes, at: t.at, sum: t.sum, edit: t.edit, back: this.back(def, which, t.sum) };
+    return { state: t.state, bytes: t.bytes, at: t.at, sum: t.sum, edit: t.edit, back: await this.back(def, which, t.sum) };
   }
   // One that may not be read says the same whether it's there or not, and whatever it is.
   async read(def, which, ctx) {
@@ -181,7 +182,7 @@ export class Settings {
     let off = false;
     try { off = fs.readFileSync(`${this.home}/.herdr/guide/switch`, "utf8").split("\n")[0] === "off"; } catch {} // as herdr-ws-agent has it
     const { sum } = await this.read(def, "guide", ctx);
-    return { on: !off, sum, back: this.back(null, "guide", sum) };
+    return { on: !off, sum, back: await this.back(null, "guide", sum) };
   }
 
   async accounts(def) {
@@ -191,20 +192,26 @@ export class Settings {
   // --- Specs ---
 
   // What herdr-ws-spec status says of the workspace. It's kept while the files it comes from are the same; one that takes
-  // long goes on, and what it said before stands until then. null: it never answered.
+  // long goes on, and what it said before stands until then, while the files are the same. null: it can't be told now.
   async status(def) {
-    const s = this.said.get(def.id) ?? { key: null, at: 0, tried: 0, o: null, docs: null, runs: null };
+    const s = this.said.get(def.id) ?? { key: null, at: 0, tried: 0, o: null, of: null, docs: null, runs: null };
     this.said.set(def.id, s);
     const base = () => [`${def.dir}/workspace.jsonc`, `${this.home}/.herdr/settings.jsonc`].map(stampOf).join("\n"), key = () => `${base()}\n${s.docs && under(s.docs, def.dir) ? stampOf(s.docs) : ""}`;
     if (!s.runs && (s.key !== key() || Math.abs(Date.now() - s.at) >= STATUS)) {
       const before = base();
       s.runs = this.papers.wanting(def.id, () => this.papers.ask(def.id, ["status"], Date.now() + WITHIN))
-        .then((o) => { Object.assign(s, { o, docs: typeof o.docsDir === "string" ? o.docsDir : null, at: Date.now() }); s.key = before === base() ? key() : null; })
-        .catch((e) => { this.log(`Specs' settings of ${def.id}:`, String(e?.message ?? e).slice(0, 200)); Object.assign(s, { key: key(), at: Date.now() }); })
+        .then((o) => { Object.assign(s, { o, of: before, docs: typeof o.docsDir === "string" ? o.docsDir : null, at: Date.now(), tried: 0 }); s.key = before === base() ? key() : null; })
+        .catch((e) => {
+          this.log(`Specs' settings of ${def.id}:`, String(e?.message ?? e).slice(0, 200));
+          // Asked again soon, and each time it fails later.
+          const again = Math.min(STATUS, RETRY * 2 ** s.tried++);
+          Object.assign(s, { key: key(), at: Date.now() - STATUS + again });
+          setTimeout(() => this.touched(def.id), again).unref();
+        })
         .finally(() => { s.runs = null; if (s.late) { s.late = false; this.touched(def.id); } });
     }
     if (s.runs && await soon(s.runs.then(() => true), this.times.soon) !== true) s.late = true;
-    return s.o;
+    return s.of === base() ? s.o : null; // what it said of files that were changed since isn't so any more
   }
   async specs(def, now) {
     const o = await this.status(def);

@@ -856,8 +856,10 @@ ours at the end, after Privacy:
   and decisions, opens a session live, types into it, answers its agent, and accepts,
   declines or asks for changes to a spec or decision, also with Herdr's window
   closed. It also shows a workspace's settings, and changes its name, color, group,
-  place in the list, whether it's hidden and which projects show in the sidebar. What
-  you change on the Mac at the same moment stays. What your always-on agents found and your assistant's tasks stay on the Mac
+  place in the list, whether it's hidden and which projects show in the sidebar. With
+  Face ID it also changes what agents are told (instructions, brief, PR rules, a rule
+  for one workspace or for all), which folders are its projects, and its choices under
+  Specs. What you change on the Mac at the same moment stays. What your always-on agents found and your assistant's tasks stay on the Mac
   for now.
   - **Add a phone** shows a code after Touch ID or your password. It works once and
     ends after 5 minutes. Your phones are listed, to rename or remove; a removed one
@@ -867,6 +869,11 @@ ours at the end, after Privacy:
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things, never what was typed.
+  - **Changing what agents are told takes Face ID**, and counts only while the text the
+    phone showed still stands there. What stood there before is kept for 30 days, so the
+    phone can put it back. Each phone has a switch to stop asking for Face ID; turning
+    it off takes Face ID. With it off, whoever holds that phone unlocked, or a program
+    running as you on this Mac, can make those changes in the phone's name.
   - **At home without Tailscale too**, if you switch on Also on my home network: the phones
     you've added get in from that one network, only while this Mac is in it. Adding one still
     needs Tailscale, and a lost phone then has to be removed on this Mac.
@@ -1404,10 +1411,13 @@ Herdr's colors (`colors.json`), the version of Herdr's core it last tried out (`
 things phones did (`did.json`: which phone, when, where and what kind, with a session's name or a spec's title,
 never what was typed or written), this Mac's public SSH key (`hostkey`), your `PATH` for the commit hooks of an
 accepted spec and for Check again (`path`), which settings phones changed, for 30 days (`sets.jsonl`: so that a press counts
-once when the line drops; of the values, before and after, only fingerprints, so nothing you typed), a group that only
+once when the line drops; of the values, before and after, only fingerprints, so nothing you typed, but for a change made with
+Face ID, or without it while that phone's switch is off: of that the whole signed message, in which a rule's sentence stands,
+and never a text), the same message of a choice under Specs for good (`changed.jsonl`), what stood in a text before a phone
+changed it, for 30 days (`before/`), whether a phone stopped asking for Face ID (in `phones.json`), a group that only
 workspaces use which are off for phones, as it was typed (`spelled.json`), the checks of connected accounts that phones asked for (`checks.json`, and
-`check-….out` while one runs), and three
-locks (`lock`, `one`, `order.lock`). Turning it
+`check-….out` while one runs), and its
+locks (`lock`, `one`, `order.lock`, `texts.lock`, `changed.lock`). Turning it
 on writes `~/Library/LaunchAgents/dev.herdr.ws-phone.plist` and loads it with `launchctl`, so that
 program (Node) runs from then on **also with Herdr closed**, and at each login; it turns on Keep
 running too. **Ports**: Herdr opens none. A phone comes in through macOS's Remote Login (SSH, port
@@ -1434,7 +1444,10 @@ Herdr's own files about sessions, automations and what waits, and Herdr's core o
 A session you open on a phone is shown there live, what you type or paste into it goes in as if typed
 here, and Fit changes its size until the phone leaves. Nothing you type into a session is written down, and of Fit only
 the sizes. A setting changed on a phone changes that one value in the workspace's `workspace.jsonc`, or in
-`~/.herdr/workspaces/.order.json`. Check again on a phone runs the same check as on the Mac, with `claude` on that
+`~/.herdr/workspaces/.order.json`. With Face ID a phone also writes a workspace's instructions, `BRIEF.md` and `PR.md`,
+a rule into those instructions or into the guide every agent gets (`~/.herdr/AGENTS.md`), the projects and the choices under
+Specs in `workspace.jsonc`, and the build style for every workspace in `~/.herdr/settings.jsonc`. No phone is ever sent the
+guide's text. Check again on a phone runs the same check as on the Mac, with `claude` on that
 account (it uses a little of its plan) or `gh`, and never by itself. An answer to a spec or decision from a phone writes what the same press in Specs writes, and is kept with
 its signature, a sentence or note in it included, in `~/.herdr/workspaces/<id>/decisions/signed.jsonl`. Before a key goes in it runs `ps` on that terminal, to see which program
 is in front, and while an agent's session is open on a phone, and for 8 seconds after a phone asked about one, it

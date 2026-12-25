@@ -6,7 +6,8 @@
 //   { act, state: "begun", at, phone, ws, sum, what, was, to, by?, look }
 //   { act, state: "in" | "no" | "void", at, phone, ws, sum?, what?, why?, same? }
 //
-// Nothing that was typed is in it: was and to are fingerprints of the values, sum is one of all that was asked, for telling
+// Nothing that was typed is in it, but for a change that was signed: by has its whole message and signature (change.js), and a
+// rule's sentence is in that. was and to are fingerprints of the values, sum is one of all that was asked, for telling
 // the same press again from another one with its number. The number is part of each, so the same word looks different in
 // every press. by: what else finding or finishing it takes, keys and ids only. look: what the page Phone may say of it
 // ({ on, how, … }), never a text; the name of a project or a group in it (item) isn't written down here. void: it never came or was stopped before it wrote, and can't count any more. same: it was
@@ -30,26 +31,41 @@ export class Presses {
   // phones(): the list. gate.looked: what phones did, for the page Phone. ready(): until the files can be asked for a value.
   constructor({ file, gate, phones = () => [], now = Date.now, log = () => {}, ready = async () => {} }) { Object.assign(this, { file, gate, phones, now, log, ready, acts: null, judges: new Map() }); }
 
-  // fn(entry), at once: how the files say that one of this kind ended: { is: "in" | "never" | "unsure", now }, now: the value
-  // as it stands. The entry has only fingerprints: is(entry, "to", value) says whether that was it.
+  // fn(entry), at once: how the files say that one of this kind ended: { is: "in" | "never" | "unsure", now, later }, now: the
+  // value as it stands, later: it's asked again, so there's nothing to note yet. The entry has only fingerprints: is(entry, "to", value) says whether that was it.
   judge(what, fn) { this.judges.set(what, fn); return this; }
   is(x, field, value) { return x[field] === printOf(x.act, value); }
 
   // All there are, or null while the file can't be read: then none may be made, because it may have been made before.
   known() {
     if (this.acts) return this.acts;
-    let text;
-    try { text = read(this.file)?.toString("utf8") ?? ""; } catch (e) { this.log("the presses can't be read:", e?.code ?? e?.name); return null; }
+    let acts;
+    try { acts = this.lines(); } catch (e) { this.log("the presses can't be read:", e?.code ?? e?.name); return null; }
+    try { this.sift(acts); } catch (e) { this.log("the old presses:", e?.code ?? e?.name); }
+    return (this.acts = acts);
+  }
+  // Those over 30 days old go, also while the program runs on. What stays is written as the file has it: what's known here
+  // says more than may stand there (a project's name).
+  tidy() {
+    const acts = this.known();
+    if (!acts) return;
+    this.sift(this.lines());
+    for (const [k, x] of acts) if (!x.going && this.old(x)) acts.delete(k);
+  }
+  old(x) { return this.now() - x.at > DAYS; }
+  lines() {
     const acts = new Map();
-    for (const l of text.split("\n")) {
+    for (const l of (read(this.file)?.toString("utf8") ?? "").split("\n")) {
       let o;
       try { o = JSON.parse(l); } catch { continue; } // half a line, from a power cut
       if (ACT.test(o?.act) && typeof o.state === "string") acts.set(keyOf(o), { ...acts.get(keyOf(o)), ...o });
     }
-    const old = [...acts].filter(([, x]) => this.now() - x.at > DAYS);
+    return acts;
+  }
+  sift(acts) {
+    const old = [...acts].filter(([, x]) => this.old(x));
     for (const [k] of old) acts.delete(k);
-    if (old.length) try { write(this.file, [...acts.values()].map((x) => `${JSON.stringify(x)}\n`).join("")); } catch (e) { this.log("the old presses:", e?.code ?? e?.name); }
-    return (this.acts = acts);
+    if (old.length) write(this.file, [...acts.values()].map((x) => `${JSON.stringify(x)}\n`).join(""));
   }
   of(id) { return this.known()?.get(keyOf(id)) ?? null; }
   // One line more, on the disk when this is through. Never behind half a one.
@@ -114,10 +130,11 @@ export class Presses {
     this.acts.set(keyOf(x), x);
     this.end(x, "void");
   }
-  // For the page Phone: that something was changed, by whom, and a choice. The same number is there only once.
-  note(x) {
+  // For the page Phone: that something was changed, by whom, and a choice. The same number is there only once. unsure: nobody
+  // can tell whether it was. When it turns out later that it was, that note takes this one's place.
+  note(x, unsure = false) {
     if (x.same || !x.look || !this.gate.looked) return;
-    try { this.gate.looked.note({ phone: this.phones().find((p) => p.id === x.phone) ?? { id: x.phone, name: null }, what: "setting", ws: x.ws, n: x.act, at: x.at, ...x.look }); }
+    try { this.gate.looked.note({ phone: this.phones().find((p) => p.id === x.phone) ?? { id: x.phone, name: null }, what: "setting", ws: x.ws, n: x.act, at: x.at, ...x.look, ...(unsure && { unsure }) }); }
     catch (e) { this.log("a press for the page Phone:", e?.code ?? e?.name); }
   }
 
@@ -129,6 +146,7 @@ export class Presses {
     try { r = this.judges.get(x.what)?.(x); } catch (e) { this.log("a press that was begun:", e?.code ?? e?.name); }
     if (r?.is === "in") { x.now = r.now; this.end(x, "in"); }
     else if (r?.is === "never") this.end(x, "void");
+    else if (!r?.later) this.note(x, true);
   }
   // One that counted before the program was started again: its value is what the files say now.
   async became(x) {

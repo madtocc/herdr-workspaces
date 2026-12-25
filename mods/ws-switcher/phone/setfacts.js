@@ -10,6 +10,8 @@ import crypto from "node:crypto";
 import { projectPaths, projectRows, hiddenNow, isHidden } from "../projfacts.js";
 import { parseJsonc } from "../specfacts.js";
 import { under } from "./homes.js";
+import { fold } from "./book.js";
+import { isSecretName } from "./secret.js";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest();
 // A folder's key for a phone, the same after a restart. at: where it really is. Once the part
@@ -60,16 +62,21 @@ export function projectsOf(def, { gate, homes, now = gate.look() }) {
 }
 
 // The file of one of its texts, and whether a real path may be read or written for it: { file, may(at) }. which: brief, pr,
-// guide (what every workspace's agents are told), or instructions, whose file the settings may name anywhere. null while
-// workspace.jsonc doesn't say.
+// guide (what every workspace's agents are told), or instructions, whose file the settings may name anywhere. But never one
+// that holds secrets by its name, and not the settings themselves, whoever names them and by a link too: a phone would read
+// and write those as a text. Nor the guide, of which no phone gets a word: a workspace whose root is the home folder could
+// name it, or a link to it. null while workspace.jsonc doesn't say, or names one of these.
+const shut = (at) => isSecretName(at) || path.basename(at).toLowerCase() === "workspace.jsonc";
+const realOf = (f) => { try { return fs.realpathSync.native(f); } catch { try { return `${fs.realpathSync.native(path.dirname(f))}/${path.basename(f)}`; } catch { return f; } } };
 export function textFile(def, which, { gate, homes, now = gate.look() }) {
-  if (which === "guide") return { file: `${homes.home}/.herdr/AGENTS.md`, may: () => true };
-  const may = (at) => homes.mayRead(at, def, now.all, now.isOff), own = { brief: "BRIEF.md", pr: "PR.md" }[which];
+  if (which === "guide") return { file: `${homes.home}/.herdr/AGENTS.md`, may: (at) => !shut(at) };
+  const guide = fold(realOf(`${homes.home}/.herdr/AGENTS.md`)), may = (at) => !shut(at) && fold(at) !== guide && homes.mayRead(at, def, now.all, now.isOff), own = { brief: "BRIEF.md", pr: "PR.md" }[which];
   if (own) return { file: `${def.dir}/${own}`, may };
   if (which !== "instructions") return null;
   try {
     const told = String(parseJsonc(fs.readFileSync(`${def.dir}/workspace.jsonc`, "utf8")).instructions || "AGENTS.md").trim(); // as defs.js has it
-    return { file: path.resolve(def.dir, told === "~" || told.startsWith("~/") ? homes.home + told.slice(1) : told), may };
+    const file = path.resolve(def.dir, told === "~" || told.startsWith("~/") ? homes.home + told.slice(1) : told);
+    return shut(file) ? null : { file, may };
   } catch { return null; }
 }
 

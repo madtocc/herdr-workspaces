@@ -13,6 +13,7 @@ import { Sessions } from "./sessions.js";
 import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
 import { Settings } from "./settings.js";
+import { textFile } from "./setfacts.js";
 
 const LINGER = 60000;  // after the last line
 const QUIET = 300;     // ms without a change in a workspace's files before it's read again
@@ -36,7 +37,7 @@ export class Reads {
     this.gate.onOff(() => { this.papers.look(); this.moved(); });
     // A call's own `id` is its number on the line, so a spec or decision is asked for as `item`.
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
-      .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return this.homes.brief(w, (at) => this.homes.mayRead(at, w, now.all, now.isOff)); })
+      .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return this.homes.brief(w, textFile(w, "brief", { gate: this.gate, homes: this.homes, now }).may); })
       .add("sessions", "one", async (_p, a, _l, [w]) => { await this.ready(); this.tellSessions(); return this.sessions.answer(w.id, a.since); })
       .add("needs", "all", async (_p, _a, _l, on) => { await this.ready(); return this.needs.answer(on); })
       .add("specs", "one", async (_p, _a, _l, [w], now) => { await this.ready(); return this.papers.list(w, now); })
