@@ -75,14 +75,16 @@ const homeFail = ({ to, why }) => (to === "on" && NETS[why] ? cantHome(why) : `$
 
 const LOOKING = "Looking which network this is…";
 const HOME_ABOUT = "At home, your phones get in without Tailscale.";
-const HOME_CAPTION = "Adding a phone still needs Tailscale once, on this Mac and on the phone. Phones you've added already hear of this switch the next time they connect over Tailscale, so open the app there once with Tailscale on.";
+const HOME_ADDING = "Adding a phone still needs Tailscale once, on this Mac and on the phone.";
+const HOME_CAPTION = HOME_ADDING + " Phones you've added already hear of this switch the next time they connect over Tailscale, so open the app there once with Tailscale on.";
 
-// The row: { title, about, line, tone, hand, link, on, off, caption }, or null when it isn't there. tone: "amber", "red"
-// or null, for the line. off: it can't be pressed.
+// The row: { title, about, line, tone, hand, far, link, on, off, caption }, or null when it isn't there. tone: "amber", "red"
+// or null, for the line. off: it can't be pressed. far: phones that weren't told of this network yet. With Tailscale off
+// their app can only say that it's off.
 export function homeView(s) {
   const h = homeOf(s);
   if (!h || !s.on || s.busy === "on" || s.busy === "off") return null;
-  const row = { title: "Also on my home network", about: HOME_ABOUT, line: "", tone: null, hand: "", link: null, on: h.on, off: false, caption: HOME_CAPTION };
+  const row = { title: "Also on my home network", about: HOME_ABOUT, line: "", tone: null, hand: "", far: "", link: null, on: h.on, off: false, caption: HOME_CAPTION };
   const say = (line, tone = null, more = {}) => Object.assign(row, { line, tone }, more);
   if (s.homeAsk) return say({ on: "Turning it on…", off: "Turning it off…" }[s.homeAsk] ?? "Taking this network…", null, { on: s.homeAsk !== "off", off: true });
   const { now } = h, link = { label: "Use this network instead", act: "home-here" };
@@ -98,6 +100,8 @@ export function homeView(s) {
     else say(`Off here: this Mac isn't in your home network. Yours has the router ${h.router}, this one ${now.router}.`, "amber", { link });
     const hand = listed(s.phones).filter((p) => h.hand?.includes(p.id)).map((p) => p.name);
     if (hand.length) row.hand = hand.length > 1 ? `${joined(hand)} have entries in ~/.ssh/authorized_keys that were changed by hand. This switch leaves them as they are.` : `${hand[0]} has an entry in ~/.ssh/authorized_keys that was changed by hand. This switch leaves it as it is.`;
+    const far = listed(s.phones).filter((p) => h.far?.includes(p.id) && !h.hand?.includes(p.id)).map((p) => p.name), both = s.state.tailscale && s.state.tailscale.state !== "on";
+    if (far.length) Object.assign(row, { far: `${joined(far)} ${far.length > 1 ? "haven't" : "hasn't"} heard of this yet. Open Herdr there once with Tailscale on${both ? ", on this Mac too" : ""}.`, caption: HOME_ADDING });
   } else {
     if (h.looking) say(LOOKING, null, { off: true });
     else if (!now || now.why) say(cantHome(now ? now.why : "none"), null, { off: true });
@@ -290,7 +294,7 @@ export function phoneView(s) {
   const home = homeOf(s), homeOn = Boolean(home?.on);
   // Whether phones on the list get in from the home network, whatever becomes of Tailscale: null when nobody does. An entry
   // changed by hand may not let its phone in there. The worker's notification goes by the same (worker.js atHome()).
-  const at = live && homeOn && loginFine(st) && !st.emptied && home.now?.why !== "unknown" && (home.open || !home.here || home.looking) && list.some((p) => !home.hand?.includes(p.id)) ? home : null;
+  const at = live && homeOn && loginFine(st) && !st.emptied && home.now?.why !== "unknown" && (home.open || !home.here || home.looking) && list.some((p) => !home.hand?.includes(p.id) && !home.far?.includes(p.id)) ? home : null;
   const off = live ? offRows(st, at) : [], ready = live && !off.length;
   const kr = s.kr;
   const line = s.busy === "on" ? "Turning it on…" : s.busy === "off" ? "Turning it off…"

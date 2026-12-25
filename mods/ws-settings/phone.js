@@ -388,14 +388,14 @@ function drawRow(t, view, kit, r, saveKind) {
   }
 }
 
-// "Also on my home network". Its lines are the row's extra text: how it stands, with a link after it, and whose entry was
-// changed by hand.
+// "Also on my home network". Its lines are the row's extra text: how it stands, with a link after it, which phones don't know
+// of it yet, and whose entry was changed by hand.
 function homeRow(t, view, kit, h) {
   const words = (text, color) => div().max_w_full().text_color(color).child(text), lines = v_flex().w_full().gap(3)
     .when(Boolean(h.line), (el) => el.child(h_flex().w_full().flex_wrap().gap_x(5).child(words(h.line, h.tone === "amber" ? t.working : h.tone ? t.blocked : t.muted))
       .when(Boolean(h.link), (el) => el.child(textLink(t, "wsx-ph-home-here", h.link.label, (_e, cx) => press(view, kit, h.link.act, cx))))))
-    .when(Boolean(h.hand), (el) => el.child(words(h.hand, t.muted)));
-  return row(t, "wsx-ph-home", h.title, h.about, h.line || h.hand ? lines : "", kit.toggle(t, "wsx-ph-home-switch", h.on, (_e, cx) => turnHome(view, h.on ? "off" : "on", cx), h.off));
+    .when(Boolean(h.far), (el) => el.child(words(h.far, t.working))).when(Boolean(h.hand), (el) => el.child(words(h.hand, t.muted)));
+  return row(t, "wsx-ph-home", h.title, h.about, h.line || h.hand || h.far ? lines : "", kit.toggle(t, "wsx-ph-home-switch", h.on, (_e, cx) => turnHome(view, h.on ? "off" : "on", cx), h.off));
 }
 
 // A row that opens an inner page.

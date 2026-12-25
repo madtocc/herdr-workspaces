@@ -1,7 +1,7 @@
 // The phones that may come in, and the few files beside them in ~/.herdr/phone. The worker (main.js) and the command
 // (bin/herdr-ws-phone) both write them, so every change is made under one lock, on what the file says at that moment.
 //
-//   phones.json   { v: 1, phones: [{ id, name, kind, lineKey, signKey, added, confirmed, last, removed, how, told, seen }] }
+//   phones.json   { v: 1, phones: [{ id, name, kind, lineKey, signKey, added, confirmed, last, removed, how, told, seen, home }] }
 //   options.json  { v: 1, awake, off: [workspace id] }
 //   switched.json { off, marks }: there once a switch was written, so that options.json gone missing later isn't taken for
 //                 never having been written. off: what it last said, for repairing it. marks: of each one that's off, what
@@ -12,7 +12,8 @@
 //
 // Times are milliseconds. confirmed: when it first came in with its own key; only then it's on the list. removed: it stays
 // here with both its keys. how: "page" (Remove), "line" (its line was taken out of authorized_keys by hand) or
-// "uninstall" (with all lines). told: when the page showed that its line was gone. seen: Needs you's Dismiss.
+// "uninstall" (with all lines). told: when the page showed that its line was gone. seen: Needs you's Dismiss. home: the
+// home network's range that its last hello named, null for none, and not there in a list from before that was written down.
 //
 // off: the workspaces a phone gets nothing of. So one made later is on, and one that's deleted and made again under the
 // same id stays off. Ids count without capitals and in one accent form. While an off one's folder is gone (or says other

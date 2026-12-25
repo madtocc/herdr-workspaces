@@ -58,6 +58,7 @@ export class Worker {
     this.home = { open: false, hand: [], free: new Set(), turn: 0, looking: false, lost: false }; // open, hand: what the entries say. free: phones that are let in as sshd does. looking, lost: weigh()
     this.lines = new Map();   // phone id -> Set of Line
     this.last = new Map();    // phone id -> when it last connected, not written down yet
+    this.homes = new Map();    // phone id -> the home network's range that its last hello named, or null, not written down yet
     this.socks = new Map();   // id -> { server, ready }
     this.codes = new Map();   // code id -> the codes whose line is in authorized_keys
     this.pending = new Map(); // phone id -> { until, code }: added, but not in with its own key yet
@@ -129,6 +130,7 @@ export class Worker {
     this.stopped = true;
     const back = this.lives.stop();
     this.closeAll(why ?? "not-running", why);
+    this.noteLast(); // what a phone was told a moment ago would go with this process
     this.closeSocket("control");
     this.did.stop();
     this.reads.stop();
@@ -268,12 +270,20 @@ export class Worker {
   homeFor(h) { return h ? { net: h.net, at: h.at, name: h.name, port: this.d.port } : null; }
   homeState() {
     const h = this.d.network ? this.book.home() : null, v = judge(this.found, h), { open, hand, looking, lost } = this.home;
-    return { on: Boolean(h), router: h?.router ?? null, here: !lost && Boolean(v.here), open, now: lost ? { router: null, why: "unknown" } : v.now, hand, looking };
+    return { on: Boolean(h), router: h?.router ?? null, here: !lost && Boolean(v.here), open, now: lost ? { router: null, why: "unknown" } : v.now, hand, far: this.far(h), looking };
+  }
+  // Phones on the list that don't know this home network: their last hello named another one, or none. They only hear of it
+  // over Tailscale, and until then never try to come in from it. The range is what they go by; a new address they find by the
+  // name, where this Mac has one. Of a phone that wasn't there since a part from before this nobody knows it (undefined), so
+  // nothing is said.
+  far(h) {
+    const knows = (p) => (this.homes.has(p.id) ? this.homes.get(p.id) : p.home);
+    try { return h ? this.book.phones().filter((p) => onList(p) && knows(p) !== undefined && knows(p) !== h.net).map((p) => p.id) : []; } catch { return []; }
   }
   // Whether phones on the list get in from the home network without Tailscale, by the page's conditions (ws-settings/phonefacts.js).
   atHome(phones) {
     const h = this.homeState(), rl = this.things.remoteLogin;
-    return h.on && rl.on && rl.allowed !== false && !this.emptied && h.now?.why !== "unknown" && (h.open || !h.here || h.looking) && phones.some((p) => !h.hand.includes(p.id));
+    return h.on && rl.on && rl.allowed !== false && !this.emptied && h.now?.why !== "unknown" && (h.open || !h.here || h.looking) && phones.some((p) => !h.hand.includes(p.id) && !h.far.includes(p.id));
   }
 
   // The switch: "on" takes the network this Mac is in, "here" another one instead of the one it has, "off". "on" while
@@ -501,13 +511,24 @@ export class Worker {
     } else this.last.set(phone.id, now);
     this.did.connected(phone, was, [...this.lines.get(phone.id) ?? []].filter((l) => l.hello && !l.over).length > 1);
     setImmediate(() => this.writeState());
-    return { v: 1, now: this.d.now(), phone: phone.id, name: phone.name, can: this.gate.names(), herdr: await this.reads.engine.known(), home: this.homeFor(this.d.network ? this.book.home() : null) };
+    const herdr = await this.reads.engine.known(), home = this.homeFor(this.d.network ? this.book.home() : null);
+    this.homes.set(phone.id, home?.net ?? null);
+    return { v: 1, now: this.d.now(), phone: phone.id, name: phone.name, can: this.gate.names(), herdr, home };
   }
-  // When it last connected: kept in memory until the next look, one write for all.
+  // When it last connected, and what it was told of home: kept in memory until the next look, one write for all.
   noteLast() {
-    if (!this.last.size || this.trouble.list) return;
-    const now = [...this.last];
-    try { this.book.change((l) => { let any = false; for (const [id, at] of now) { const p = l.find((x) => x.id === id); if (p && !p.removed && at > (p.last ?? 0)) { p.last = at; any = true; } } return any ? l : false; }, 0); this.last.clear(); } catch {} // another program holds the list: at the next look
+    if (!(this.last.size || this.homes.size) || this.trouble.list) return;
+    const now = [...this.last], homes = [...this.homes];
+    try {
+      this.book.change((l) => {
+        const one = (id) => { const p = l.find((x) => x.id === id); return p && !p.removed ? p : null; };
+        let any = false;
+        for (const [id, at] of now) { const p = one(id); if (p && at > (p.last ?? 0)) { p.last = at; any = true; } }
+        for (const [id, net] of homes) { const p = one(id); if (p && p.home !== net) { p.home = net; any = true; } }
+        return any ? l : false;
+      }, 0);
+      this.last.clear(); this.homes.clear();
+    } catch {} // another program holds the list: at the next look
   }
 
   // --- adding a phone ---
