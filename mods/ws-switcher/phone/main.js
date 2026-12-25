@@ -7,7 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { place, Updates, installedHash } from "./install.js";
 import { parseList } from "./book.js";
@@ -35,6 +35,9 @@ function selftest() {
   is(typeof Worker === "function", "the worker");
   const spec = fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url));
   is(/herdr-ws-spec/.test(execFileSync(process.execPath, [spec, "help"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] })), "herdr-ws-spec");
+  // Asked for something it doesn't know, it does nothing and says so.
+  const cli = fileURLToPath(new URL("../connectors/cli.js", import.meta.url));
+  is(/^\{"ok":false,/.test(spawnSync(process.execPath, [cli, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "the connected accounts");
 }
 
 const two = (n) => String(n).padStart(2, "0");

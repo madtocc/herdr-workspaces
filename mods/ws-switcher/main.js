@@ -174,8 +174,9 @@
 //                        hidden workspaces, the ones visited last and when each was left (arrange.js, hiddenwsfacts.js,
 //                        activefacts.js, ~/.herdr/workspaces/.order.json); this block puts the shown workspace first in
 //                        recent and notes when the one before it was left (recordVisit())
-//   workspaces.arrange   { order?, folded?, scratchFolded?, hidden?, hiddenFolded?, groups?: { id: group or null }, at }: the
-//                        menu asks this block to save a drag, a fold, a Hide or Unhide or a workspace's group (applyArrange());
+//   workspaces.arrange   { order?, folded?, scratchFolded?, hidden?, hiddenFolded?, groups?: { id: group or null }, moved?, from?, at }: the
+//                        menu asks this block to save a drag, a fold, a Hide or Unhide or a workspace's group (applyArrange(); moved: the
+//                        row a drag dropped and where, ordermerge.js movedBy(); from: the workspaces.order it was made from);
 //                        ws-spaces' Workspace settings asks it after saving a group (projfacts.js groupAsk())
 //   workspaces.quick     [{ key: "prev" | "next-active", id, at }]: ws-tabs' Previous workspace and Next active workspace ask
 //                        this block to switch (a short list, newest last, each id done once: quickSwitch())
@@ -333,7 +334,8 @@ import { MergeRunner } from "./mergerun.js";
 import { GhWatcher } from "./ghboard.js";
 import { Scratch, isScratch, scratchDef, scratchLabel, scratchWhen, scratchDeleteButton, scratchRoot, keepPending, commandFailTitle } from "./scratch.js";
 import { dir, expand, tilde, under, base, subdirs, parseJsonc, loadDefs, loadOrder, orderFile, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "./defs.js";
-import { arrange, move as moveRow, groupOf, groupName, renamed, withGroup, orderText, workspaceTip, spacesCount } from "./arrange.js";
+import { arrange, flatten, move as moveRow, groupOf, groupName, renamed, withGroup, orderText, workspaceTip, spacesCount } from "./arrange.js";
+import { movedBy, orderSaver } from "./ordermerge.js";
 import { buildSettings, loadFallback, isLoadFallback, checkVerdict, CHECK_SH, COPY_SH, hash, SOURCE as SETTINGS_SOURCE, TARGET as SETTINGS_TARGET } from "./settingsbuild.js";
 import { SETTINGS_FILE, parseSettings, automationSetting, fileSetting, activeRecentSetting } from "./settingsfacts.js";
 import { folderOpeners } from "./openwith.js";
@@ -1242,6 +1244,7 @@ export default class Workspaces extends View {
         this.noFile = new Set(noFile); // together with defs: sync() looks at both
         if (JSON.stringify(defs) !== JSON.stringify(shared("workspaces.defs") ?? [])) setShared("workspaces.defs", defs);
         if (JSON.stringify(saved) !== JSON.stringify(shared("workspaces.order") ?? null)) setShared("workspaces.order", saved);
+        this.orders?.forget(); // the memory is the file now: nothing waits to be saved
       }
       // The Scratch workspace is there from the first run (scratch.js); the folder watch reloads.
       if (this.scratch && !this.scratchChecked) {
@@ -2877,10 +2880,18 @@ export default class Workspaces extends View {
   }
 
   // The menu's drag, fold or group change: shown at once, then written to .order.json
-  // and each changed workspace.jsonc. The folder watch reads them back afterwards.
+  // and each changed workspace.jsonc. The folder watch reads them back afterwards. What someone else wrote into
+  // .order.json since this window read it stays in it (ordermerge.js).
   applyArrange(ask, cx) {
-    const saved = { order: [], folded: [], ...(shared("workspaces.order") ?? {}) };
-    if (ask.order) saved.order = ask.order;
+    const orders = this.orders ??= orderSaver({
+      read: () => readTextFile(orderFile()), write: (text, expected) => writeTextFile(orderFile(), text, expected),
+      get: () => shared("workspaces.order"), set: (order) => setShared("workspaces.order", order),
+      defs: () => shared("workspaces.defs") ?? [],
+    });
+    // The menu made its ask a moment ago, from the order as it was then (from): a read of the file may have come between.
+    const from = ask.from ?? shared("workspaces.order");
+    orders.begin(ask.moved);
+    let saved = { order: [], folded: [], ...(from ?? {}) };
     if (ask.folded) saved.folded = ask.folded;
     if ("scratchFolded" in ask) saved.scratchFolded = ask.scratchFolded !== false;
     saved.scratchFolded = saved.scratchFolded !== false; // folded unless false (arrange.js)
@@ -2891,13 +2902,16 @@ export default class Workspaces extends View {
     const groups = ask.groups ?? {};
     const visitOnly = Object.keys(ask).every((k) => k === "recent" || k === "left" || k === "at");
     const was = shared("workspaces.defs") ?? [];
+    const defs = was.map((d) => (d.id in groups ? { ...d, group: groups[d.id] } : d));
+    // Workspace settings' ask doesn't say what it was made from, and moves nothing: its order is worked out again here.
+    if (ask.order) saved.order = ask.groups && !ask.from ? flatten(arrange(defs, from ?? {})) : ask.order;
+    saved = orders.onto(from, saved, defs, ask.moved);
     // A hidden id no workspace has any more (deleted, renamed) goes with this save; Scratch is never hidden.
     saved.hidden = cleanHidden(saved.hidden, was.length ? was.map((d) => d.id) : null, was.find((d) => d.scratch)?.id ?? null);
     saved.hiddenFolded = saved.hiddenFolded !== false;
     // So does a visited one (activefacts.js).
     saved.recent = cleanRecent(saved.recent, was.length ? was.map((d) => d.id) : null);
     saved.left = withLeft(saved.left, null, null, saved.recent);
-    const defs = was.map((d) => (d.id in groups ? { ...d, group: groups[d.id] } : d));
     setShared("workspaces.order", saved);
     setShared("workspaces.defs", arrange(defs, saved).flatMap((it) => (it.group ? it.members : [it.ws])));
     this.arranging = (this.arranging ?? 0) + 1;
@@ -2908,20 +2922,17 @@ export default class Workspaces extends View {
           const d = was.find((x) => x.id === id);
           if (!d || d.error) continue;
           const file = `${d.dir}/workspace.jsonc`;
-          const old = await readTextFile(file);
-          if (old === null) continue;
-          const text = withGroup(old, group);
-          if (text !== old) await writeTextFile(file, text, old);
+          // Refused when someone else wrote it in between: read again, 3 tries.
+          for (let tries = 1; ; tries++) {
+            const old = await readTextFile(file);
+            const text = old === null ? null : withGroup(old, group);
+            if (text === old) break;
+            try { await writeTextFile(file, text, old); break; } catch (e) { if (tries >= 3) throw e; }
+          }
         }
         // What's shown now, not this ask's copy: an ask applied while this one was writing (a fold, a visit)
-        // is in it, so whichever write lands last holds both. Another save landing between this read and
-        // this write gets this one refused (writeTextFile's expected): read again and write what's shown then.
-        for (let tries = 1; ; tries++) {
-          const old = await readTextFile(orderFile());
-          const text = orderText(shared("workspaces.order") ?? saved);
-          if (old === text) break;
-          try { await writeTextFile(orderFile(), text, old); break; } catch (e) { if (tries >= 3) throw e; }
-        }
+        // is in it, so whichever write lands last holds both.
+        await orders.save();
       } catch (e) {
         notify({ title: "Couldn't save the workspaces' order", body: String(e?.message ?? e), level: "error" });
       }
@@ -3923,7 +3934,7 @@ export default class Workspaces extends View {
 
   // Hidden's header (or the footer's Hidden) clicked: folded, or open again.
   foldHidden() {
-    setShared("workspaces.arrange", { hiddenFolded: !hiddenShut(shared("workspaces.order")), at: Date.now() });
+    setShared("workspaces.arrange", { hiddenFolded: !hiddenShut(shared("workspaces.order")), from: shared("workspaces.order"), at: Date.now() });
   }
 
   // Hide or Unhide (a workspace's right-click, the gear): its id put in or taken out of "hidden" (.order.json),
@@ -3931,12 +3942,12 @@ export default class Workspaces extends View {
   setHidden(id, on) {
     const def = (shared("workspaces.defs") ?? []).find((d) => d.id === id);
     if (!def || def.scratch) return;
-    setShared("workspaces.arrange", { hidden: withHidden(shared("workspaces.order")?.hidden, id, on), at: Date.now() });
+    setShared("workspaces.arrange", { hidden: withHidden(shared("workspaces.order")?.hidden, id, on), from: shared("workspaces.order"), at: Date.now() });
   }
 
   // Scratch in the switcher's footer, or its header: its group folded (the default), or open again.
   foldScratch() {
-    setShared("workspaces.arrange", { scratchFolded: shared("workspaces.order")?.scratchFolded === false, at: Date.now() });
+    setShared("workspaces.arrange", { scratchFolded: shared("workspaces.order")?.scratchFolded === false, from: shared("workspaces.order"), at: Date.now() });
   }
 
   // Where the row being dragged would land: the row and edge to mark, and the move for
@@ -3970,19 +3981,20 @@ export default class Workspaces extends View {
     return { key: (after ? span[span.length - 1] : span[0]).key, edge: after ? "bottom" : "top", src, to, after };
   }
 
-  // A drop: the new order (and the workspace's new group) to the sidebar copy.
+  // A drop: the new order (and the workspace's new group) to the sidebar copy, with what was dropped where, so
+  // the save can put it there in an order someone else changed meanwhile.
   dropped(rows, drop) {
     const tree = arrange(shared("workspaces.defs") ?? [], shared("workspaces.order") ?? {});
     const r = moveRow(tree, drop.src, drop.to, drop.after);
     if (!r) return;
-    setShared("workspaces.arrange", { order: r.order, ...(r.group !== undefined ? { groups: { [drop.src.id]: r.group } } : {}), at: Date.now() });
+    setShared("workspaces.arrange", { order: r.order, ...(r.group !== undefined ? { groups: { [drop.src.id]: r.group } } : {}), moved: movedBy(drop.src, drop.to, drop.after), from: shared("workspaces.order"), at: Date.now() });
   }
 
   // A group's header clicked: folded, or open again.
   fold(name) {
     const folded = new Set(shared("workspaces.order")?.folded ?? []);
     if (folded.has(name)) folded.delete(name); else folded.add(name);
-    setShared("workspaces.arrange", { folded: [...folded], at: Date.now() });
+    setShared("workspaces.arrange", { folded: [...folded], from: shared("workspaces.order"), at: Date.now() });
   }
 
   // A workspace's group set from its submenu (null: none). Its place in the list stays.
@@ -3991,7 +4003,7 @@ export default class Workspaces extends View {
     const saved = shared("workspaces.order") ?? {};
     const order = arrange(defs, saved).filter((it) => !it.pinned)
       .flatMap((it) => (it.group ? [{ group: it.group }, ...it.members.map((d) => d.id)] : [it.ws.id]));
-    setShared("workspaces.arrange", { order, groups: { [id]: group }, at: Date.now() });
+    setShared("workspaces.arrange", { order, groups: { [id]: group }, from: shared("workspaces.order"), at: Date.now() });
   }
 
   // Enter in a submenu's box: the new group for the workspace, or the group's new name.
@@ -4009,7 +4021,7 @@ export default class Workspaces extends View {
       if (!to || to === from) return;
       const saved = renamed(shared("workspaces.order") ?? {}, from, to);
       const groups = Object.fromEntries(defs.filter((d) => groupOf(d) === from).map((d) => [d.id, to]));
-      setShared("workspaces.arrange", { ...saved, groups, at: Date.now() });
+      setShared("workspaces.arrange", { ...saved, groups, from: shared("workspaces.order"), at: Date.now() });
     }
   }
 
@@ -4020,7 +4032,7 @@ export default class Workspaces extends View {
       order: (saved.order ?? []).filter((e) => typeof e === "string" || e.group !== g.group),
       folded: (saved.folded ?? []).filter((n) => n !== g.group),
       groups: Object.fromEntries(g.members.map((d) => [d.id, null])),
-      at: Date.now(),
+      from: shared("workspaces.order"), at: Date.now(),
     });
   }
 

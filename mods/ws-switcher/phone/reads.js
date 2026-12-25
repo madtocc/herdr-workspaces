@@ -12,6 +12,7 @@ import { Engine } from "./engine.js";
 import { Sessions } from "./sessions.js";
 import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
+import { Settings } from "./settings.js";
 
 const LINGER = 60000;  // after the last line
 const QUIET = 300;     // ms without a change in a workspace's files before it's read again
@@ -25,7 +26,8 @@ export class Reads {
     this.engine = new Engine({ socket, log, onChange: () => this.moved() });
     this.needs = new Needs({ home, appHome, reads: this });
     this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs: () => this.needs.runner().runs, log });
-    this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { this.gate.nudge("specs", ws); this.look(); } });
+    this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { this.gate.nudge("specs", ws); this.settings.touched(ws); this.look(); } });
+    this.settings = new Settings({ homes: this.homes, gate: this.gate, papers: this.papers, log, onChange: (ws) => this.gate.nudge("settings", ws) });
     Object.assign(this, { log, linger, lines: 0, on: false, was: {}, touched: new Map() });
     this.gate.sessionAt = (id, made, was) => this.sessions.at(id, made, was);
     this.gate.settle = () => this.ready();
@@ -40,7 +42,8 @@ export class Reads {
       .add("specs", "one", async (_p, _a, _l, [w], now) => { await this.ready(); return this.papers.list(w, now); })
       .add("spec", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.spec(w, a.item, since); })
       .add("decision", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.decision(w, a.item, since); })
-      .add("watch", "none", (_p, _a, line) => { this.gate.watch(line); return true; });
+      .add("settings", "one", (p, a, _l, [w]) => this.settings.answer(w, a.since, p))
+      .add("watch", "none", (_p, a, line) => { this.gate.watch(line, a.also); return true; });
   }
 
   // A phone's line began, or ended.
@@ -67,6 +70,7 @@ export class Reads {
     this.papers.stop();
     this.sessions.forget();
     this.needs.forget();
+    this.settings.forget();
     this.was = {};
   }
   async ready() { await Promise.all([this.homes.settle(() => this.gate.look().all), this.engine.known()]); }
@@ -84,6 +88,7 @@ export class Reads {
   // A file of a workspace changed. herdr-ws-spec writes some of its own there, also when it only reads: those say nothing new.
   touch(f) {
     if (!f || /(^|\/)(\.(seen|specs)\.json(\.\d+\.tmp)?|\.answers\.lock[^/]*|signed\.jsonl)$/.test(f)) return;
+    this.settings.file(f);
     const ws = f.split("/")[0];
     clearTimeout(this.touched.get(ws));
     this.touched.set(ws, setTimeout(() => {
@@ -109,7 +114,7 @@ export class Reads {
     if (!this.on) return;
     this.gate.check();
     if (!this.settled()) return;
-    if (this.sessions.held) this.tellSessions();
+    if (this.sessions.held || this.sessions.news()) this.tellSessions();
     const { on } = this.gate.look();
     for (const [what, make] of [["workspaces", () => this.workspaces(on)], ["needs", () => this.needs.answer(on)]]) {
       let text;
@@ -119,6 +124,7 @@ export class Reads {
     }
     if (!this.homes.looking) this.homes.look();
     this.papers.look();
+    this.settings.look();
   }
 
   workspaces(on) {

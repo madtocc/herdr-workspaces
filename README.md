@@ -855,7 +855,9 @@ ours at the end, after Privacy:
   you. With it, a phone shows what waits for you and your workspaces' briefs, specs
   and decisions, opens a session live, types into it, answers its agent, and accepts,
   declines or asks for changes to a spec or decision, also with Herdr's window
-  closed. What your always-on agents found and your assistant's tasks stay on the Mac
+  closed. It also shows a workspace's settings, and changes its name, color, group,
+  place in the list, whether it's hidden and which projects show in the sidebar. What
+  you change on the Mac at the same moment stays. What your always-on agents found and your assistant's tasks stay on the Mac
   for now.
   - **Add a phone** shows a code after Touch ID or your password. It works once and
     ends after 5 minutes. Your phones are listed, to rename or remove; a removed one
@@ -1401,8 +1403,11 @@ is updated from (`source`), the Node it last ran with (`node`), the sizes it has
 Herdr's colors (`colors.json`), the version of Herdr's core it last tried out (`engine.json`), the last 100
 things phones did (`did.json`: which phone, when, where and what kind, with a session's name or a spec's title,
 never what was typed or written), this Mac's public SSH key (`hostkey`), your `PATH` for the commit hooks of an
-accepted spec (`path`), and two
-locks (`lock`, `one`). Turning it
+accepted spec and for Check again (`path`), which settings phones changed, for 30 days (`sets.jsonl`: so that a press counts
+once when the line drops; of the values, before and after, only fingerprints, so nothing you typed), a group that only
+workspaces use which are off for phones, as it was typed (`spelled.json`), the checks of connected accounts that phones asked for (`checks.json`, and
+`check-….out` while one runs), and three
+locks (`lock`, `one`, `order.lock`). Turning it
 on writes `~/Library/LaunchAgents/dev.herdr.ws-phone.plist` and loads it with `launchctl`, so that
 program (Node) runs from then on **also with Herdr closed**, and at each login; it turns on Keep
 running too. **Ports**: Herdr opens none. A phone comes in through macOS's Remote Login (SSH, port
@@ -1423,11 +1428,14 @@ adds to it goes into the new file while Herdr has watched it all the time. After
 saved a file of its own there in the same microseconds, Settings > Phone says that a key may be missing, or that that change was lost. While on, every 3 seconds (every 30 while your home network is switched off) it asks `scutil` which networks this Mac is in, and every 10 seconds
 it runs `tailscale status`, `netstat`, `dseditgroup` (whether Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
 while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
-cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`), Herdr's own files
-about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
+cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`; `workspace.jsonc`, `PR.md`, the
+instructions and the names in the root folder; the connected accounts' names and states in `~/.herdr/connectors`),
+Herdr's own files about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
 A session you open on a phone is shown there live, what you type or paste into it goes in as if typed
-here, and Fit changes its size until the phone leaves. Nothing you type is written down, and of Fit only
-the sizes. An answer to a spec or decision from a phone writes what the same press in Specs writes, and is kept with
+here, and Fit changes its size until the phone leaves. Nothing you type into a session is written down, and of Fit only
+the sizes. A setting changed on a phone changes that one value in the workspace's `workspace.jsonc`, or in
+`~/.herdr/workspaces/.order.json`. Check again on a phone runs the same check as on the Mac, with `claude` on that
+account (it uses a little of its plan) or `gh`, and never by itself. An answer to a spec or decision from a phone writes what the same press in Specs writes, and is kept with
 its signature, a sentence or note in it included, in `~/.herdr/workspaces/<id>/decisions/signed.jsonl`. Before a key goes in it runs `ps` on that terminal, to see which program
 is in front, and while an agent's session is open on a phone, and for 8 seconds after a phone asked about one, it
 reads that session's screen, to see what's asked; none of that is kept either. After a crash it runs `stty`, to read the size a session really has. After
@@ -1437,7 +1445,9 @@ the screen is locked, and since when nobody touched the Mac). When a phone's con
 what that connection left running here: its own script and that SSH session, by their numbers.
 Adding a phone runs `osascript` for the Touch ID window and reads this Mac's public SSH key (or
 asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. Nothing is sent
-anywhere but to your phones, and nothing at all of a workspace you switched off. Turning it off unloads the job and removes the plist; `herdr-ws-phone
+anywhere but to your phones, and nothing at all of a workspace you switched off,
+but for this: a workspace's root folder is shown whole, as its own settings write it, so a root that lies inside a switched-off
+workspace's folder names that folder. Turning it off unloads the job and removes the plist; `herdr-ws-phone
 --uninstall`, which `install.sh --uninstall` runs, also takes all its lines out of
 `authorized_keys`. What's left is `~/.herdr/phone`. **Before you take the mods out by hand, run
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on

@@ -5,16 +5,21 @@
 // A frame: the kind (1 byte), the length (4 bytes, the smallest first), and at most 1 MB. Kind 32 is a call, an answer or
 // the end, as JSON: { call, id, … } from the phone, { re: id, ok } or { re: id, error } back, { end: word } before the Mac
 // closes. Kind 0 is the script's own (left.js). Kinds 1 to 31 are a live session's to the phone, 65 to 95 from it (live.js).
+// Kind 33 is an answer as kind 32 has it, packed with raw deflate, for a call that said z: 1.
 // A kind nobody knows is skipped, so older and newer go on together.
+
+import { deflateRawSync } from "node:zlib";
 
 export const MAGIC = "HRDRPH1\n";
 export const CALL = 32;
+export const PACKED = 33;
 export const LONGEST = 1024 * 1024;
 const MOST = 8 * LONGEST; // may wait for a phone that doesn't read, and as much of what it sent may wait here; more ends its line
 const MANY = 2000;        // and so many frames, each way
 const PIECE = 32 * 1024;  // how much is written at once
 const HEAD = 5;
 const SMALL = 64 * 1024; // of a call that isn't its one long text
+const PACK = 4096;        // bytes of JSON that go as they are
 const COSTS = 20;         // a byte of JSON that's no long text can take so many once it's read
 
 export function frame(kind, payload) {
@@ -24,6 +29,13 @@ export function frame(kind, payload) {
   return Buffer.concat([h, payload]);
 }
 export const message = (o) => frame(CALL, Buffer.from(JSON.stringify(o)));
+// An answer's frame, packed when that makes a long one shorter. In one go (1 MB takes 4 ms), so nothing is switched off
+// between the gate's last look and the sending.
+export function packed(b) {
+  if (b.length - HEAD <= PACK) return b;
+  const p = deflateRawSync(b.subarray(HEAD), { level: 4 });
+  return p.length < b.length - HEAD ? frame(PACKED, p) : b;
+}
 
 // How much of a call isn't its longest text. It's looked at before the JSON is read, because a megabyte of "{},{}" takes
 // twenty of them.

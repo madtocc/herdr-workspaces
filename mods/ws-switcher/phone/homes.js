@@ -20,6 +20,28 @@ const STUCK = 2;            // paths that may hang at once, and files being read
 
 export const no = (word, why) => Object.assign(new Error(why ?? word), { word });
 export const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d === "/" ? d : `${d}/`));
+// Paths are compared in one accent form: the settings, git and the disk may each write a name in another one, and it's the
+// same file. holds() is that. covers() leaves capitals out too, and is for what's switched off: its folder may be made only
+// after its settings were read, in other capitals, and on a disk that tells them apart it hides one folder too many, never
+// one too few. How deep one lies is counted in folders, not in signs.
+const nfc = (p) => p.normalize("NFC");
+export const holds = (dir, at) => Boolean(dir && at) && under(nfc(at), nfc(dir));
+export const covers = (dir, at) => Boolean(dir && at) && under(fold(at), fold(dir));
+const deep = (p) => (p === "/" ? 0 : p.split("/").length - 1);
+// Where a path is, also one that isn't there yet: the closest folder above it that is, by its real path, and the rest as
+// it's written. A link that leads to nothing yet is followed too.
+async function whereIs(p, links = 40) {
+  if (!p.startsWith("/")) return p;
+  for (let d = p, rest = []; ; rest.unshift(path.basename(d)), d = path.dirname(d)) {
+    try {
+      const at = path.join(await fs.promises.realpath(d), ...rest);
+      return rest.includes("..") ? whereIs(at, links) : at;
+    } catch {}
+    const to = links ? await fs.promises.readlink(d).catch(() => null) : null;
+    if (to) return whereIs([to.startsWith("/") ? to : `${path.dirname(d)}/${to}`, ...rest].join("/"), links - 1);
+    if (d === "/") return p;
+  }
+}
 // The repo a worktree is of, as its .git file says it: …/repo/.git/worktrees/name. Null when none says.
 function repoOf(at, trees) {
   for (let d = at; d.length > trees.length; d = path.dirname(d)) {
@@ -107,6 +129,12 @@ export function short(s, n) {
   return t.length > n ? `${t.slice(0, n - 1).join("")}…` : t.join("");
 }
 
+// A group as the Mac reads it (defs.js), at most 40 characters, and never half a sign at the end.
+export function groupText(s) {
+  const t = s.trim().replace(/\s+/g, " ").slice(0, 40);
+  return (s.isWellFormed() && !t.isWellFormed() ? t.slice(0, -1) : t).trim();
+}
+
 export class Homes {
   constructor(home) { Object.assign(this, { home, root: `${home}/.herdr/workspaces`, seen: new Map(), good: new Map(), folders: new Map(), last: new Map(), gits: new Map(), stuck: new Set(), reading: new Map(), looking: null, hangs: false }); }
 
@@ -165,7 +193,7 @@ export class Homes {
     const root = expand(c.root);
     const listed = (Array.isArray(c.folders) ? c.folders : []).map((f) => { const e = expand(f); return e.startsWith("/") ? e : e === "." ? root : `${root}/${e}`; });
     const def = { id, dir, name: String(c.name || id), color: c.color ? String(c.color) : null, root, listed, scratch: c.scratch === true, board: c.board && typeof c.board === "object" ? c.board : null, error: false };
-    return { ...def, group: groupOf({ ...def, group: typeof c.group === "string" ? short(c.group, 40) : null }) };
+    return { ...def, group: groupOf({ ...def, group: typeof c.group === "string" ? short(groupText(c.group), 40) : null }) };
   }
 
   // What's in the folders and where they really are: { children, own (the root is the project itself), real: path -> real
@@ -210,11 +238,11 @@ export class Homes {
       if (this.known(defs())) return;
     }
   }
-  // Where a path really is. One on a share that doesn't answer takes too long: null, and it and what's in it aren't asked
+  // Where a path really is, or would be. One on a share that doesn't answer takes too long: null, and it and what's in it aren't asked
   // again until it's through.
   async real(p) {
     if (this.stuck.size >= STUCK || [...this.stuck].some((s) => under(p, s))) return null;
-    const read = fs.promises.realpath(p).catch(() => p), r = await within(read);
+    const read = whereIs(p).catch(() => p), r = await within(read);
     if (r === null) { this.stuck.add(p); read.finally(() => { this.stuck.delete(p); this.stale(); }); }
     return r;
   }
@@ -248,6 +276,8 @@ export class Homes {
   }
   foldersOf(def) { return def.listed.length ? def.listed : this.about(def).own ? [def.root] : []; }
   ways(def, p) { const r = this.about(def).real[p]; return r && r !== p ? [p, r] : [p]; }
+  // How deep the folder lies in which one of these holds a path, or -1.
+  depth(at, ways, off = false) { return Math.max(-1, ...ways.filter((w) => (off ? covers : holds)(w, at)).map(deep)); }
 
   // Whose folder a path is in: the deepest root or listed folder that holds it, a root before another's listed folder, else
   // a worktree of Herdr's: by the repo its .git file names, else by its repo's name (main.js match()). Deep is meant of where the folder really is, not of how
@@ -257,10 +287,10 @@ export class Homes {
     const off = (d) => defs.isOff?.(d.id) === true;
     let best = null, length = -1, rooted = false;
     for (const d of defs) for (const f of [d.root, ...this.foldersOf(d)]) {
-      const deep = f ? Math.max(-1, ...this.ways(d, f).filter((w) => under(at, w)).map((w) => w.length)) : -1;
-      if (deep < 0) continue;
-      const isRoot = f === d.root, tie = deep === length;
-      if (deep > length || (tie && off(d) && !off(best)) || (tie && off(d) === off(best) && isRoot && !rooted)) { best = d; length = deep; rooted = isRoot; }
+      const depth = f ? this.depth(at, this.ways(d, f), off(d)) : -1;
+      if (depth < 0) continue;
+      const isRoot = f === d.root, tie = depth === length;
+      if (depth > length || (tie && off(d) && !off(best)) || (tie && off(d) === off(best) && isRoot && !rooted)) { best = d; length = depth; rooted = isRoot; }
     }
     if (best) return best;
     const trees = `${this.home}/.herdr/worktrees/`;
@@ -268,31 +298,35 @@ export class Homes {
     const of = repoOf(at, trees), from = of && !of.startsWith(trees) ? this.owner(of, defs) : null;
     if (from) return from;
     const repo = at.slice(trees.length).split("/")[0];
-    const named = defs.filter((d) => this.about(d).children.includes(repo) || this.foldersOf(d).some((f) => this.ways(d, f).some((w) => base(w) === repo)));
+    const named = defs.filter((d) => { const is = (n) => (off(d) ? fold(n) === fold(repo) : nfc(n) === nfc(repo)); return this.about(d).children.some(is) || this.foldersOf(d).some((f) => this.ways(d, f).some((w) => is(base(w)))); });
     return named.find(off) ?? named[0] ?? null;
   }
   // The project a path is in, by its folder's name. Only in the workspace itself: any other name would tell of another
   // one. A folder this one lists and an off one lists too is this one's to name: who the session is was said by its space.
   project(at, def, defs = this.all()) {
     if (!at) return null;
-    const trees = `${this.home}/.herdr/worktrees/`, o = this.owner(at, defs);
-    const held = this.foldersOf(def).flatMap((f) => this.ways(def, f).filter((w) => under(at, w)).map((w) => [w.length, f, w])).sort((a, b) => b[0] - a[0])[0];
+    const trees = `${this.home}/.herdr/worktrees/`, o = this.owner(at, defs), off = Boolean(o && defs.isOff?.(o.id));
+    const held = this.foldersOf(def).flatMap((f) => this.ways(def, f).filter((w) => holds(w, at)).map((w) => [deep(w), f, w])).sort((a, b) => b[0] - a[0])[0];
     if (o?.id !== def.id) {
-      const both = o && held && this.foldersOf(o).some((f) => this.ways(o, f).includes(held[2]));
-      const theirs = both ? [o.root, ...this.foldersOf(o)].flatMap((f) => (f ? this.ways(o, f) : [])).filter((w) => under(at, w)).map((w) => w.length) : [];
-      if (!both || Math.max(...theirs) > held[0]) return null;
+      const both = o && held && this.foldersOf(o).some((f) => this.ways(o, f).some((w) => (off ? covers(w, held[2]) : holds(w, held[2])) && deep(w) === held[0]));
+      if (!both || this.depth(at, [o.root, ...this.foldersOf(o)].flatMap((f) => (f ? this.ways(o, f) : [])), off) > held[0]) return null;
     }
     if (held) return short(base(held[1]), 60) || null;
-    for (const w of def.root ? this.ways(def, def.root) : []) if (under(at, w)) return short(at.slice(w.length + 1).split("/")[0], 60) || null;
+    for (const w of def.root ? this.ways(def, def.root) : []) if (holds(w, at)) return short(at.split("/").slice(deep(w) + 1)[0], 60) || null;
     return at.startsWith(trees) ? short(at.slice(trees.length).split("/")[0], 60) || null : null;
   }
 
   // The list as the switcher shows it. defs: only those that are on. So a mark without a colour of its own, and a group
   // without a place in the order, take theirs among these alone, or they'd tell that there are others.
+  // Each as its file is now: whoever asks may have waited since it had them, and a typed group is about what's there now.
   listed(defs) {
+    const is = new Map(this.all().map((d) => [d.id, d]));
+    defs = defs.map((d) => is.get(d.id) ?? d);
     let text = null;
     try { text = fs.readFileSync(`${this.root}/.order.json`, "utf8"); } catch {}
-    const saved = readOrder(text), sorted = [...defs].sort((a, b) => Number(a.scratch) - Number(b.scratch));
+    let saved = readOrder(text);
+    if (this.spelled) ({ defs, saved } = this.spelled.list(defs, saved)); // a group as it was typed on a phone
+    const sorted = [...defs].sort((a, b) => Number(a.scratch) - Number(b.scratch));
     const hidden = new Set(cleanHidden(saved.hidden, defs.map((d) => d.id), defs.find((d) => d.scratch)?.id ?? null));
     const flat = arrange(sorted, saved).flatMap((it) => (it.group ? it.members : [it.ws]));
     return flat.map((d) => ({ id: d.id, name: short(d.name, 80) || d.id, color: hex(wsColorOf(d, flat)), group: d.group, hidden: hidden.has(d.id), scratch: d.scratch }));
@@ -306,11 +340,11 @@ export class Homes {
   // what can't be told while one is off. While an off one's folders aren't known, only in its own folder.
   mayRead(at, def, defs, isOff, tree = null) {
     const own = this.ways(def, def.dir).at(-1);
-    if (defs.unsure) return this.known(defs) && under(at, own);
+    if (defs.unsure) return this.known(defs) && holds(own, at);
     const off = defs.filter((d) => d.id !== def.id && isOff(d.id));
-    const deepest = (d, p) => Math.max(-1, ...[d.dir, d.root, ...d.listed].filter(Boolean).flatMap((f) => this.ways(d, f)).filter((f) => under(p, f)).map((f) => f.length));
-    const held = (p) => off.some((d) => under(p, this.ways(d, d.dir).at(-1)) || deepest(d, p) > deepest(def, p));
-    if (!this.known(defs) || (deepest(def, at) < 0 && !under(at, tree)) || held(at)) return false;
+    const deepest = (d, p, dark = false) => this.depth(p, [d.dir, d.root, ...d.listed].filter(Boolean).flatMap((f) => this.ways(d, f)), dark);
+    const held = (p) => off.some((d) => covers(this.ways(d, d.dir).at(-1), p) || deepest(d, p, true) > deepest(def, p));
+    if (!this.known(defs) || (deepest(def, at) < 0 && !holds(tree, at)) || held(at)) return false;
     if (!off.length) return true;
     const ours = this.about(def).checkouts, theirs = off.flatMap((d) => this.about(d).checkouts), seen = [at];
     const goes = (p, named) => inMain(p, own, named, ours, theirs, this.gits)?.every((m) => {

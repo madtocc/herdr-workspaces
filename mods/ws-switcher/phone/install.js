@@ -15,11 +15,13 @@ import { execFile } from "node:child_process";
 import { write, read } from "./book.js";
 
 export const LABEL = "dev.herdr.ws-phone";
-// What the worker needs beside this folder's own files.
+// What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
   "arrange.js", "hiddenwsfacts.js", "windowfacts.js", "notif.js", "inboxfacts.js", // what a phone reads
   "bin/herdr-ws-spec", "signfacts.js", "specfacts.js", "runonfacts.js", "autofacts.js", "knobs.js", "tellfacts.js", "withdrawfacts.js", "slicetable.js", "mapfacts.js", "maps/engine.js",
+  "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
+  "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
 ];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -68,7 +70,7 @@ function onlyOurs(f, me = process.getuid()) {
 function trusted(mod, names) {
   const seen = new Set(); // each folder once
   // Where each one really is, and every folder above that: a link may lead into a folder that others can write in.
-  for (const n of [...names, "phone", "bin", "maps", "."]) {
+  for (const n of names) {
     for (let at = fs.realpathSync(`${mod}/${n}`); !seen.has(at); at = path.dirname(at)) { onlyOurs(at); seen.add(at); }
   }
 }
@@ -76,8 +78,9 @@ function trusted(mod, names) {
 // The files a copy is made of: [name in the copy, its text].
 function files(mod) {
   const own = fs.readdirSync(`${mod}/phone`).filter((n) => n.endsWith(".js") || n === "line" || n === "serve").sort().map((n) => `phone/${n}`);
-  trusted(mod, [...BESIDE, ...own]);
-  return [...BESIDE, ...own].map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
+  const all = [...new Set([...BESIDE.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
+  trusted(mod, [...new Set([...all, ...all.map((n) => path.dirname(n))])]);
+  return all.map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
 }
 const hashOf = (list) => { const h = crypto.createHash("sha256"); for (const [n, b] of list) h.update(`${n} ${b.length}\n`).update(b); return h.digest("hex").slice(0, 16); };
 // The package's files as one word, or null while they can't be read (gone, or being replaced).

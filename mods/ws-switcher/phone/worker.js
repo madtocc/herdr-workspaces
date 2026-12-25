@@ -28,6 +28,7 @@ import { Fits } from "./fit.js";
 import { Trial, isTrial } from "./trial.js";
 import { Decides } from "./decide.js";
 import { Did } from "./did.js";
+import { SetCalls } from "./setcalls.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
@@ -81,6 +82,7 @@ export class Worker {
     this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), did: (x) => { this.did.session(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
     this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
+    this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -100,6 +102,7 @@ export class Worker {
     this.did.start();
     this.decides.look();
     this.nameMac();
+    await this.settings.start();
     await this.listen("control", (s) => this.command(s));
     if (this.d.network) { // before see(), which may wait for Tailscale: a phone at home would hear meanwhile that it's shut
       await this.seeNetwork();
@@ -133,6 +136,7 @@ export class Worker {
     this.noteLast(); // what a phone was told a moment ago would go with this process
     this.closeSocket("control");
     this.did.stop();
+    this.settings.stop();
     this.reads.stop();
     this.left.stop();
     this.d.awake?.set(false);

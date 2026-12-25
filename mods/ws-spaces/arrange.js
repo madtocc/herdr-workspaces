@@ -174,10 +174,10 @@ export function renamed(saved, from, to) {
 }
 
 // The name to use for a group typed by hand: an existing one that matches it but
-// for case, else as typed (trimmed).
+// for case and how its accents are written, else as typed (trimmed).
 export function groupName(typed, names) {
-  const t = String(typed ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
-  return names.find((n) => n.toLowerCase() === t.toLowerCase()) ?? t;
+  const t = String(typed ?? "").trim().replace(/\s+/g, " ").slice(0, 40), plain = (n) => n.normalize("NFC").toLowerCase();
+  return names.find((n) => plain(n) === plain(t)) ?? t;
 }
 
 // --- workspace.jsonc: its "group" line, comments and the rest kept as they are ---

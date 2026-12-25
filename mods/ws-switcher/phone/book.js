@@ -2,7 +2,7 @@
 // (bin/herdr-ws-phone) both write them, so every change is made under one lock, on what the file says at that moment.
 //
 //   phones.json   { v: 1, phones: [{ id, name, kind, lineKey, signKey, added, confirmed, last, removed, how, told, seen, home }] }
-//   options.json  { v: 1, awake, off: [workspace id] }
+//   options.json  { v: 1, awake, off: [workspace id], loose } (loose: also conversations that belong to no workspace)
 //   switched.json { off, marks }: there once a switch was written, so that options.json gone missing later isn't taken for
 //                 never having been written. off: what it last said, for repairing it. marks: of each one that's off, what
 //                 its workspace.jsonc last said of its folders, so that it stays off under another folder name.
@@ -39,6 +39,21 @@ export function write(file, text, mode = 0o600) {
     fs.writeFileSync(tmp, text, { mode, flag: "wx" });
     fs.renameSync(tmp, file);
   } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+// What a write() that was cut left in a folder: nobody reads it, and what somebody typed may stand in it. One whose writer
+// lives is left alone, unless it's too old to be its.
+export function sweepDir(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const n of names) {
+    const pid = Number(/\.(\d+)-[0-9a-f]{6}$/.exec(n)?.[1]), f = `${dir}/${n}`;
+    if (!pid) continue;
+    try {
+      let lives = pid !== process.pid;
+      if (lives) try { process.kill(pid, 0); } catch (e) { lives = e.code !== "ESRCH"; }
+      if (!lives || Date.now() - fs.lstatSync(f).mtimeMs > 60000) fs.unlinkSync(f);
+    } catch {}
+  }
 }
 
 // Whether the process that wrote this lock is gone: no such process, or one that started after the lock was made (its
@@ -161,15 +176,16 @@ export class Book {
   }
 
   on() { return (read(this.file("switch"))?.toString() ?? "").trim() === "on"; }
-  // { awake, off, was }: off is a Set of ids, or null when the files don't say which are off. Then none is on: a file that
-  // can't be read never opens a workspace. was: marks, as above. What it finds renamed or newer is written down here.
+  // { awake, off, was, loose }: off is a Set of ids, or null when the files don't say which are off. Then none is on: a file that
+  // can't be read never opens a workspace. was: marks, as above. loose: there
+  // only when the file says true, so a file that can't be read never opens those either. What it finds renamed or newer is written down here.
   options() {
     // Asked at every look of the gate, so it's worked out again only when a file it comes from changed.
     const present = this.present(), of = (file) => stampOf(file, fs.lstatSync) + stampOf(file, fs.statSync);
     const key = [of(this.file("options.json")), of(this.file("switched.json")), ...present.map((p) => `${p.k} ${p.stamp}`)].join("\n");
     if (key !== this.worked?.key || this.worked.unwritten) this.worked = { key, ...this.work(present) };
-    const { awake, off, was } = this.worked;
-    return { awake, off: off && new Set(off), ...(was && { was }) };
+    const { awake, off, was, loose } = this.worked;
+    return { awake, off: off && new Set(off), ...(was && { was }), ...(loose && { loose }) };
   }
   work(present) {
     const j = this.kept();
@@ -177,7 +193,7 @@ export class Book {
     let f = this.follow(j.off ?? [], present), unwritten = false;
     // It counts all the same. A look doesn't wait for the lock: the next one tries again.
     if (this.differs(f)) { try { f = locked(this.lock, () => this.writeDown(), 0) ?? f; } catch { unwritten = true; } }
-    return { awake: j.awake === true, off: [...f.off, ...f.unread], was: Object.keys(f.marks).length ? f.marks : null, unwritten };
+    return { awake: j.awake === true, off: [...f.off, ...f.unread], was: Object.keys(f.marks).length ? f.marks : null, loose: j.loose === true, unwritten };
   }
   // options.json as an object that says which are off, or null. One rule: what's there and can't be read counts as "some
   // were off". So without the file, or without `off` in it, every workspace is on only while switched.json isn't there
@@ -277,7 +293,7 @@ export class Book {
     }
     return { off: out, unread, marks, added: out.length > off.length };
   }
-  // next: { awake } or { ws, on } (one workspace's switch). all(): every workspace folder there is. A file that can't be
+  // next: { awake }, { loose } or { ws, on } (one workspace's switch). all(): every workspace folder there is. A file that can't be
   // read gets them all as off first, and what was off before, so no write switches one on that nobody pressed.
   setOptions({ ws, on, ...next }, all = () => []) {
     locked(this.lock, () => {

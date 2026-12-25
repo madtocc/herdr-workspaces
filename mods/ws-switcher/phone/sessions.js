@@ -41,9 +41,9 @@ export function record(t, { space = null, tab = null, project = null, parent = n
 export class Sessions {
   // engine, homes, gate; runs(): the runner's open runs; appHome: where the window keeps shared.json.
   constructor({ engine, homes, gate, home, appHome, runs = () => [], log = () => {} }) {
-    Object.assign(this, { engine, homes, gate, home, appHome, runs, log, born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false });
+    Object.assign(this, { engine, homes, gate, home, appHome, runs, log, born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, stood: { spaces: new Map(), sessions: new Map() } });
   }
-  forget() { this.kept.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
+  forget() { this.kept.clear(); this.stood.spaces.clear(); this.stood.sessions.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
   // Where a terminal stands: in a workspace that's "on" (as the switches are at `now`), "off", or in "none".
   stands(id, now = this.gate.look()) {
     const ws = this.place?.(id) ?? null;
@@ -93,14 +93,38 @@ export class Sessions {
     const barred = now.all.some(gone) ? (f) => { const d = f ? this.homes.owner(f, sure) : null; return gone(d) ? d.id : null; } : () => null;
     // Another machine's terminals ("name/t7") aren't this Mac's sessions. Until the spaces are known, nobody's is.
     const mine = new Map(spaces ? [...terminals].filter(([id]) => !id.includes("/")) : []);
-    const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred });
+    const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred, broken: new Set(now.all.filter(gone).map((d) => d.id)), stood: this.stood });
     return { mine, on, p };
+  }
+  // Notes where each stands, for when a file breaks: a place stays noted as it was before, until that file is whole again.
+  // Only while somebody looks, so nothing is known of what was before.
+  note({ mine, p }, now) {
+    if (!this.engine.spaces) return;
+    const off = now.all.filter((d) => (d.gone || d.error) && now.isOff(d.id)), broken = new Set(now.all.filter((d) => d.gone || d.error).map((d) => d.id));
+    const keep = (stood, all, one) => {
+      for (const id of stood.keys()) if (!all.has(id)) stood.delete(id);
+      for (const [id, x] of all) { const had = stood.get(id); if (!had || had.made !== x.made || off.every((d) => had.broken.has(d.id))) stood.set(id, { ...one(id), made: x.made, broken }); }
+    };
+    keep(this.stood.spaces, new Map(this.engine.spaces.map((s) => [s.id, { made: null }])), (id) => ({ ws: p.space(id) }));
+    keep(this.stood.sessions, mine, (id) => ({ ws: p.of(id), by: p.by(id) }));
+    // A space that's moved to one that's off is that one's from then on, also while a file is broken: a window that doesn't find
+    // that one gives it away again by its folder. A session isn't: by hand it may come back.
+    for (const [id, s] of this.stood.spaces) s.ws = p.given(id) ?? s.ws;
+  }
+  // Whether the assignments may say something else than when the sessions were last worked out. A window writes them and tells
+  // nobody, and what it moved has to be noted before the file of the one it moved it to breaks.
+  news() { return this.asOf !== this.said(); }
+  said() {
+    const at = (f) => { try { const s = fs.statSync(f, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { return "none"; } };
+    return JSON.stringify([at(`${this.appHome}/shared.json`), at(`${liveDir(this.home)}/${ASSIGNED_FILE}`), this.windows().map((r) => [r.key, r.main])]);
   }
 
   // Every session again: this.by: workspace id -> its records, only of those that are on. Answers the ids of the
   // workspaces where something changed.
   make(now = this.gate.look()) {
-    const def = new Map(now.on.map((d) => [d.id, d])), { mine, on, p } = this.placing(now), { spaces } = this.engine;
+    this.asOf = this.said(); // before they're read: what's written meanwhile is news
+    const def = new Map(now.on.map((d) => [d.id, d])), placed = this.placing(now), { mine, on, p } = placed, { spaces } = this.engine;
+    this.note(placed, now);
     const names = new Map((spaces ?? []).map((s) => [s.id, s])), projects = new Map();
     const by = new Map([...on].map((id) => [id, []])), where = new Map();
     for (const t of mine.values()) { const ws = t.live ? p.of(t.id) : null; if (ws && on.has(ws)) where.set(t.id, ws); }
