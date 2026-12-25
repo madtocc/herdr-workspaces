@@ -53,7 +53,7 @@ main() {
   state=$HOME/.herdr/install
   stamp=$(date +%Y%m%d-%H%M%S)
   backup=$state/backup/$stamp
-  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-skills herdr-ws-icon herdr-ws-resume herdr-ws-browser herdr-ws-spec herdr-ws-inbox herdr-ws-connector"
+  commands="herdr-ws-agent herdr-ws-run herdr-ws-runner herdr-ws-notify herdr-ws-secret herdr-ws-account herdr-ws-skills herdr-ws-icon herdr-ws-resume herdr-ws-browser herdr-ws-spec herdr-ws-inbox herdr-ws-connector herdr-ws-phone"
 
   yes=0 herdr=ask resume=ask presets=ask skills=ask settingskey=ask switch=1 version='' from='' dry=0 uninstall=0
   while [ $# -gt 0 ]; do
@@ -728,6 +728,7 @@ uninstall() {
   bins=$home/mods/ws-switcher/bin
   if [ "$dry" = 1 ]; then
     step "would: stop the background runner and Start at login, uninstall the Protected broker, close the browser sessions,"
+    step "       turn off Herdr on your phone and take its lines out of ~/.ssh/authorized_keys (if you ever turned it on),"
     step "       close the spaces' hidden empty-space tabs (where a space has other tabs),"
     step "       move layouts/workspaces.json and mods/ws-* to $backup,"
     step "       remove the herdr-ws-* links, the launcher's lines in programs.json and the shell line in config.toml,"
@@ -740,6 +741,15 @@ uninstall() {
     "$bins/herdr-ws-runner" --off >/dev/null 2>&1 || true
     if [ "$(uname -s)" = Darwin ]; then "$bins/herdr-ws-secret" broker uninstall >/dev/null 2>&1 || true; fi
     "$bins/herdr-ws-browser" close --all --everywhere >/dev/null 2>&1 || true
+    # Its launchd job, and the phones' lines in ~/.ssh/authorized_keys.
+    if [ "$(uname -s)" = Darwin ] && [ -d "$HOME/.herdr/phone" ]; then
+      "$bins/herdr-ws-phone" --uninstall >/dev/null 2>&1 || step "phone: its lines in ~/.ssh/authorized_keys may still be there (they end in herdr-phone:…)"
+    fi
+  elif [ -f "$HOME/Library/LaunchAgents/dev.herdr.ws-phone.plist" ] || grep -q 'herdr-phone:' "$HOME/.ssh/authorized_keys" 2>/dev/null; then
+    # Without Node its own command can't run, and taking the package out alone would leave the phones their access.
+    step "phone: Herdr on your phone isn't turned off, because that needs Node. Your phones may still get in. To end it by hand:"
+    step "       launchctl bootout gui/$(id -u)/dev.herdr.ws-phone; rm ~/Library/LaunchAgents/dev.herdr.ws-phone.plist"
+    step "       and take the lines that end in herdr-phone:… out of ~/.ssh/authorized_keys"
   fi
   if app_running; then
     "$(app)" "do" layout.switch '{"name":"main"}' >/dev/null 2>&1 || true

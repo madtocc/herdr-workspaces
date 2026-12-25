@@ -1,0 +1,180 @@
+// The sessions of the workspaces that are on, as small records made field by field: never a command line, a folder or an
+// account. Each workspace counts its own changes (`n`), so a phone asks for what's new since its last answer, and one
+// workspace's number says nothing about another's.
+
+import fs from "node:fs";
+import { short } from "./homes.js";
+import { places } from "./places.js";
+import { liveDir, ASSIGNED_FILE, parseRecord, liveOf } from "../windowfacts.js";
+
+const MOST = 900 * 1024; // of one workspace's records in one answer
+const GONE = 500;        // how many that went are remembered; a phone that missed more gets the whole list
+const NAMES = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", agy: "Antigravity", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", gemini: "Gemini" };
+const ASKS = ["permission", "question", "auth"];
+
+const json = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+// What an agent's title says when it's more than its name: not a path, a prompt, or a shell's.
+function telling(title, app) {
+  const s = title.replace(/[⠀-⣿✳✶✻✽✢·*⠂⠐]\s*/gu, "").trim();
+  return !s || /^[~/]|^[A-Za-z]:\\/.test(s) || s.includes("@") || [app, NAMES[app]].some((n) => n && n.toLowerCase() === s.toLowerCase()) ? "" : s;
+}
+
+// One terminal's record. where: { space, tab }: the names a person gave them. turn above herdr.seen: finished, and nobody
+// has looked yet.
+export function record(t, { space = null, tab = null, project = null, parent = null } = {}) {
+  const s = t.status?.state ? t.status : null, label = t.labels["herdr.seen"], seen = /^\d+$/.test(label ?? "") ? Number(label) : null;
+  const state = !s ? null : s.state === "blocked" ? "asks" : s.state === "error" ? "error" : s.state === "working" ? "works" : seen !== null && t.turn > seen ? "finished" : "idle";
+  const panel = Boolean(t.labels["ws.drawer"]), named = panel ? t.labels["ws.drawer.name"] : tab;
+  // Without a project the folder is another workspace's or nobody's, so a title that only says its name says too much.
+  let title = s ? telling(t.title, s.app) : "";
+  if (project === null && String(t.folder ?? "").toLowerCase().split("/").includes(title.toLowerCase())) title = "";
+  return {
+    id: t.id, made: t.made, kind: s ? "agent" : "terminal", app: s ? short(s.app, 40) || null : null,
+    // A plain terminal's title may be the command that runs in it, so only its program's name is used.
+    name: short(title || named || t.name || (s && (NAMES[s.app] ?? s.app)) || t.program || "Terminal", 120),
+    project, state, ask: state === "asks" && ASKS.includes(s.kind) ? s.kind : null, line: s && s.msg ? short(s.msg, 300) || null : null,
+    since: (s && t.at) || t.made, parent, space: space ? short(space, 80) : null, tab: tab ? short(tab, 80) : null,
+    panel, pinned: Boolean(t.labels["herdr.pinned"]), turn: t.turn, seen,
+  };
+}
+
+export class Sessions {
+  // engine, homes, gate; runs(): the runner's open runs; appHome: where the window keeps shared.json.
+  constructor({ engine, homes, gate, home, appHome, runs = () => [], log = () => {} }) {
+    Object.assign(this, { engine, homes, gate, home, appHome, runs, log, born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false });
+  }
+  forget() { this.kept.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
+  // Where a terminal stands: in a workspace that's "on" (as the switches are at `now`), "off", or in "none".
+  stands(id, now = this.gate.look()) {
+    const ws = this.place?.(id) ?? null;
+    return ws === null ? "none" : now.on.some((d) => d.id === ws) ? "on" : "off";
+  }
+
+  // A session's workspace and name, as the last list had it, or null.
+  named(id) {
+    for (const [ws, list] of this.by) { const r = list.find((x) => x.id === id); if (r) return { ws, name: r.name }; }
+    return null;
+  }
+
+  // The windows of Herdr that are open.
+  windows(now = Date.now()) {
+    try { return liveOf(fs.readdirSync(liveDir(this.home)).filter((n) => n.endsWith(".json") && n[0] !== ".").map((n) => { try { return parseRecord(fs.readFileSync(`${liveDir(this.home)}/${n}`, "utf8")); } catch { return null; } }), now); } catch { return []; }
+  }
+
+  // The assignments, for places(). The window's own shared.json, and .assigned.json, which the windows share
+  // (windows.js): a workspace window writes only there, so that one counts while such a window is open, while two or more
+  // are, and after that for as long as it's the newer file. A file that doesn't read keeps what it said last; one that was
+  // never read and is needed leaves nothing known.
+  maps(now, isOff) {
+    const own = `${this.appHome}/shared.json`, shared = `${liveDir(this.home)}/${ASSIGNED_FILE}`;
+    const j = json(own), said = j?.["workspaces.assigned"];
+    if (said && typeof said === "object") this.assigned = said;
+    else if (j && typeof j === "object") this.assigned ??= {}; // nothing was ever assigned
+    const live = this.windows(now);
+    const map = json(shared)?.map;
+    if (map && typeof map === "object") this.across = map;
+    const at = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
+    const open = live.length > 0, windows = live.length > 1 || live.some((r) => !r.main);
+    const newer = at(shared) !== null && at(own) !== null && at(shared) >= at(own);
+    const mine = this.assigned ?? {}, byFolder = this.assigned !== null;
+    if (windows) return { open, byFolder, maps: this.across ? [this.across, mine] : null };
+    if (newer && this.across) return { open, byFolder, maps: [this.across, mine] };
+    // An older one only ever takes away: what it gave to a workspace that's off, for a space the window says nothing of.
+    const off = Object.fromEntries(Object.entries(this.across ?? {}).filter(([id, w]) => w && !(id in mine) && isOff(w)));
+    return { open, byFolder, maps: [mine, off] };
+  }
+
+  // Who is where, by the rules in places.js, asked for one session or for all of them.
+  placing(now) {
+    const at = Date.now(), { terminals, spaces } = this.engine, on = new Set(now.on.map((d) => d.id));
+    const owners = new Map(), ownerOf = (f) => { if (!owners.has(f)) owners.set(f, this.homes.owner(f, now.all)); return owners.get(f); };
+    // A window that didn't find an off workspace's file gives its spaces to another one by folder, and writes that.
+    const gone = (d) => Boolean(d && (d.gone || d.error) && now.isOff(d.id)), sure = Object.assign([...now.all], { isOff: now.isOff });
+    const barred = now.all.some(gone) ? (f) => { const d = f ? this.homes.owner(f, sure) : null; return gone(d) ? d.id : null; } : () => null;
+    // Another machine's terminals ("name/t7") aren't this Mac's sessions. Until the spaces are known, nobody's is.
+    const mine = new Map(spaces ? [...terminals].filter(([id]) => !id.includes("/")) : []);
+    const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred });
+    return { mine, on, p };
+  }
+
+  // Every session again: this.by: workspace id -> its records, only of those that are on. Answers the ids of the
+  // workspaces where something changed.
+  make(now = this.gate.look()) {
+    const def = new Map(now.on.map((d) => [d.id, d])), { mine, on, p } = this.placing(now), { spaces } = this.engine;
+    const names = new Map((spaces ?? []).map((s) => [s.id, s])), projects = new Map();
+    const by = new Map([...on].map((id) => [id, []])), where = new Map();
+    for (const t of mine.values()) { const ws = t.live ? p.of(t.id) : null; if (ws && on.has(ws)) where.set(t.id, ws); }
+    for (const [id, ws] of where) {
+      const t = mine.get(id), label = t.labels["herdr.space"], key = `${ws}\n${t.folder}`;
+      // A bottom panel terminal can carry a space of another workspace: that one's name and tab stay here.
+      const s = label && p.space(label) === ws ? names.get(label) : null;
+      if (!projects.has(key)) projects.set(key, this.homes.project(t.folder, def.get(ws), now.all));
+      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key), parent: where.has(t.parent) ? t.parent : null }));
+    }
+    this.by = by;
+    this.where = where;
+    this.place = p.of;
+    this.held = p.held;
+    const changed = [];
+    for (const id of this.kept.keys()) if (!on.has(id)) this.kept.delete(id); // switched on again it starts anew
+    for (const [ws, list] of by) if (this.count(ws, list)) changed.push(ws);
+    return changed;
+  }
+
+  // What's new in one workspace's list, each change with its number. The numbers start at the time the list was begun, so
+  // one from before a restart or from before it was switched off is never taken for a later one.
+  count(ws, list) {
+    let k = this.kept.get(ws), changed = false;
+    if (!k) { k = { n: Date.now(), at: new Map(), gone: [], left: 0 }; k.from = k.n; this.kept.set(ws, k); changed = true; }
+    const { list: fits, left } = fit(list), now = new Set(fits.map((r) => r.id)), next = k.n + 1;
+    for (const r of fits) {
+      const text = JSON.stringify(r), had = k.at.get(r.id);
+      if (had?.text === text) continue;
+      k.at.set(r.id, { r, text, n: next });
+      changed = true;
+    }
+    for (const id of [...k.at.keys()]) if (!now.has(id)) { k.at.delete(id); k.gone.push({ id, n: next }); changed = true; }
+    if (k.gone.length > GONE) k.from = k.gone.splice(0, k.gone.length - GONE).at(-1).n;
+    if (left !== k.left) { k.left = left; changed = true; }
+    if (changed) k.n = next;
+    return changed;
+  }
+  // What a phone asks: everything, or only what changed since its number.
+  answer(ws, since) {
+    const k = this.kept.get(ws);
+    const all = !(Number.isSafeInteger(since) && since >= k.from && since <= k.n), rows = [...k.at.values()];
+    return { herdr: this.engine.state ?? "not-running", n: k.n, all, list: (all ? rows : rows.filter((x) => x.n > since)).map((x) => x.r), gone: all ? [] : [...new Set(k.gone.filter((g) => g.n > since && !k.at.has(g.id)).map((g) => g.id))], left: k.left };
+  }
+  // A session that's in a workspace that's on at this moment, for the worker alone: { ws, by, agent, turn, seen }, or null.
+  // undefined: which folders are whose is being read again, so it can't be told yet. It makes no list and counts no
+  // change, because it's asked before each piece of a live picture.
+  // was: what this said of it last, for what's still to be sent of one that may have ended since: the end of its picture and
+  // the news that it's over come on two connections, in either order. One that's known to be over then counts as there while
+  // the workspace it's in by the labels it ended with is on (engine.js keeps a removed one for longer than its end takes).
+  // Where its space went with it, or its run is over, that's the one it was in, but only if it wasn't moved since. With the
+  // engine's list not known, or without this session, nobody knows, and that's null.
+  at(id, made, was = null) {
+    const now = this.gate.look();
+    if (!this.homes.known(now.all)) return undefined;
+    const { mine, on, p } = this.placing(now), t = mine.get(id), ws = t?.live ? p.of(id) : null;
+    if (was !== null && !(t?.live && t.made === made) && this.engine.state === "running" && this.engine.spaces) {
+      const last = t ? p.of(id) ?? (p.lost(id) && p.by(id) === was.by ? was.ws : null) : null;
+      return on.has(last) ? { ws: last, by: p.by(id) } : null;
+    }
+    if (!ws || !on.has(ws) || t.made !== made) return null;
+    const seen = t.labels["herdr.seen"];
+    return { ws, by: p.by(id), agent: t.status?.state ? t.status.app || "agent" : t.coder, front: t.front, program: t.program, turn: t.turn, seen: /^\d+$/.test(seen ?? "") ? Number(seen) : null };
+  }
+}
+
+// Too many for one answer: the plain terminals that did nothing for the longest are left out first.
+function fit(list) {
+  let size = 0;
+  const sizes = new Map(list.map((r) => [r, Buffer.byteLength(JSON.stringify(r)) + 1]));
+  for (const n of sizes.values()) size += n;
+  if (size <= MOST) return { list, left: 0 };
+  const weight = (r) => (r.kind === "terminal" ? 0 : r.state === "idle" ? 1 : r.state === "finished" ? 2 : r.state === "works" ? 3 : 4);
+  const out = new Set();
+  for (const r of [...list].sort((a, b) => weight(a) - weight(b) || (a.since ?? 0) - (b.since ?? 0))) { if (size <= MOST) break; out.add(r); size -= sizes.get(r); }
+  return { list: list.filter((r) => !out.has(r)), left: out.size };
+}

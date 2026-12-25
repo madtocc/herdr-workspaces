@@ -1,0 +1,514 @@
+// The Mac's part for phones: who may come in, the code that adds one, the open lines, what's on or off. main.js runs it
+// in the desktop login; everything that reaches outside it (the clock, the asking, Tailscale, notifications, the paths)
+// comes in through `d`, so a test can stand in for all of it.
+//
+// A phone is known by the key SSH let in: sshd starts `line` with the id from that key's line, and each id has a socket
+// of its own here. Both are made on the Mac, so a phone never says who it is.
+//
+// look() runs each second and is what keeps everything true, whoever changed it: the switch, the experiment, the list
+// (the command writes it too), and authorized_keys (a person may edit it). see() runs every 10 seconds, for what's around.
+
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Book, write, onList, cleanName, freeName } from "./book.js";
+import { change, lineFor, ours, look as lookAt, FROM } from "./keysfile.js";
+import { newId, oneTimeKey, codeText, p256 } from "./code.js";
+import { qr } from "./qr.js";
+import { Line, CALL, callOf } from "./line.js";
+import { Left } from "./left.js";
+import { Reads } from "./reads.js";
+import { Lives } from "./live.js";
+import { Fits } from "./fit.js";
+import { Trial, isTrial } from "./trial.js";
+import { Decides } from "./decide.js";
+import { Did } from "./did.js";
+import { Outages } from "./around.js";
+import { parseSettings, experimentOn } from "../settingsfacts.js";
+
+export const CODE_FOR = 300000; // a code ends after 5 minutes
+const KEYS = 30000;             // from the scan until the phone's keys are here, whatever else it sends
+const GONE = 1000;              // how long a phone's line has to be missing, in a file nobody is writing
+const EMPTY = 10000;            // how long authorized_keys has to be empty or gone before the phones on the list are cut off
+const CONFIRM = 90000;          // how long a phone that was added has to come in with its own key
+const LINES = 8;                // open lines of one phone
+const BEAT = 10000;             // state.json is written at least this often: the page takes an older one for a stopped worker
+
+const said = (e) => e?.code ?? String(e?.message ?? e);
+
+export class Worker {
+  // d: { dir, keysFile, settingsFile, user, port, hostKey(), ask({ signal }), around(), notify(title, body, group), awake,
+  //      now, log, build, from, confirm, silence, crash } and what reads.js takes: { home, appHome, socket(), bin, node, linger }
+  constructor(d) {
+    this.d = { now: Date.now, log() {}, notify() {}, port: 22, from: FROM, confirm: CONFIRM, ...d };
+    this.book = new Book(d.dir);
+    this.lines = new Map();   // phone id -> Set of Line
+    this.last = new Map();    // phone id -> when it last connected, not written down yet
+    this.socks = new Map();   // id -> { server, ready }
+    this.codes = new Map();   // code id -> the codes whose line is in authorized_keys
+    this.pending = new Map(); // phone id -> { until, code }: added, but not in with its own key yet
+    this.code = null;         // what the page shows of the newest code
+    this.missed = new Map();  // phones whose line is missing: id -> { at, stamp }, since when and in which file
+    this.emptySince = null;   // since when authorized_keys has been empty or gone, with a phone on the list
+    this.emptied = false;     // it has been so for long enough: no phone is let in
+    this.trouble = { list: null, keys: null, update: null, switches: null };
+    this.experiment = false;
+    this.unread = 0;
+    this.things = { tailscale: { state: "off", ends: null, address: null }, remoteLogin: { on: false, allowed: true }, plugged: false };
+    this.reads = new Reads({ home: path.resolve(d.dir, "../.."), appHome: path.resolve(d.dir, "../../.config/herdr-app"), socket: () => null, node: process.execPath, bin: fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url)), ...d, options: () => this.book.options(), log: this.d.log });
+    this.gate = this.reads.gate.add("hello", "none", (phone) => this.hello(phone)); // the only way to an answer
+    const socket = () => this.reads.engine.socket(), typing = () => this.trial.typing();
+    this.trial = new Trial({ socket, file: this.book.file("engine.json"), left: () => [...this.reads.engine.terminals.values()].filter(isTrial).map((t) => t.id), log: this.d.log });
+    const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
+    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), did: (x) => { this.did.session(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
+    this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
+    this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
+    this.quit = null;         // set once it has to end: the exit code
+  }
+
+  // --- its start and its end ---
+
+  async start() {
+    fs.mkdirSync(this.book.file("run"), { recursive: true, mode: 0o700 });
+    fs.chmodSync(this.book.file("run"), 0o700);
+    for (const n of fs.readdirSync(this.book.file("run"))) fs.rmSync(this.book.file(`run/${n}`), { force: true });
+    let told = {};
+    try { told = JSON.parse(fs.readFileSync(this.book.file("state.json"), "utf8")).told ?? {}; } catch {}
+    this.outages = new Outages(this.d.now(), told);
+    // A phone that was being added when the last worker ended never came in with its own key: it isn't one.
+    try { if (this.book.phones().some((p) => !p.confirmed && !p.removed)) this.book.change((l) => l.filter((p) => p.confirmed || p.removed)); } catch {}
+    this.did.start();
+    this.decides.look();
+    this.nameMac();
+    await this.listen("control", (s) => this.command(s));
+    await this.see(); // first, so the page doesn't read for a moment that everything is off
+    this.look();
+  }
+
+  // Which Mac this is, by the key its Remote Login shows: a phone names it in what it signs, and herdr-ws-spec looks here.
+  // From the same source as the code, and tried again at each see() until there is one.
+  nameMac() {
+    if (this.named) return;
+    this.named = true;
+    Promise.resolve(this.d.hostKey?.()).then((k) => {
+      const key = String(k ?? "").trim();
+      if (!key) { this.named = false; return; }
+      const file = this.book.file("hostkey"), was = (() => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } })();
+      if (was !== `${key}\n`) write(file, `${key}\n`);
+    }).catch((e) => { this.named = false; this.d.log("this Mac's key:", said(e)); });
+  }
+
+  // why: "off" is what a phone hears from now on; null: that nothing runs. Done once every size is given back.
+  async stop(why = null) {
+    this.stopped = true;
+    const back = this.lives.stop();
+    this.closeAll(why ?? "not-running", why);
+    this.closeSocket("control");
+    this.did.stop();
+    this.reads.stop();
+    this.left.stop();
+    this.d.awake?.set(false);
+    await back;
+  }
+
+  // --- looking ---
+
+  // Whether anyone may come in now, checked at each new line and each call.
+  open() { return !this.stopped && this.book.on() && this.experiment && !this.trouble.list; }
+
+  look() {
+    if (this.stopped) return;
+    const now = this.d.now();
+    if (!this.book.on()) { this.d.log("turned off"); this.quit = 0; this.stop("off"); return; }
+    this.readExperiment();
+    let list = [];
+    try { list = this.book.phones(); this.trouble.list = null; } catch (e) { if (!this.trouble.list) this.d.log("the list of phones can't be read:", said(e)); this.trouble.list = said(e); }
+    if (!this.experiment || this.trouble.list) this.closeAll(this.experiment ? "not-running" : "off", this.experiment ? null : "off");
+    else {
+      this.say(null);
+      this.takenOut(list);
+      list = this.book.phones();
+      for (const [id, set] of this.lines) {
+        const p = list.find((x) => x.id === id);
+        for (const line of set) { if (!p || p.removed) line.cut("removed"); else if (this.emptied) line.end("not-running"); else if (line.quiet()) line.close(); }
+      }
+      for (const id of [...this.socks.keys()]) if (id[0] === "p" && !list.some((p) => p.id === id && !p.removed)) this.closeSocket(id);
+      for (const p of list) if (!p.removed && !this.socks.has(p.id) && (p.confirmed || this.pending.has(p.id))) this.listenFor(p.id);
+      for (const c of this.codes.values()) if (now >= c.end) this.endCode(c, "ended");
+      for (const [id, w] of this.pending) if (now >= w.until) this.dropPending(id, w);
+      this.tidy(list);
+    }
+    this.noteLast();
+    this.trouble.switches = this.book.options().off ? null : "unread"; // then no workspace is on, and the page says so
+    this.reads.look();
+    this.lives.look();
+    this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
+    this.writeState();
+  }
+
+  // The experiment in the settings file. Off there counts at once; a file that's gone or can't be read, after two looks
+  // (an editor may be writing it).
+  readExperiment() {
+    let s = null;
+    try { s = parseSettings(fs.readFileSync(this.d.settingsFile, "utf8")); } catch {}
+    if (s && !s.error) { this.unread = 0; this.experiment = experimentOn(s, "phone"); }
+    else if (++this.unread >= 2) this.experiment = false;
+  }
+
+  // A phone whose line was taken out of authorized_keys by hand counts as removed: still missing a second later, in a
+  // file that didn't change meanwhile, because an editor may empty the file and write it again bit by bit. A command makes
+  // the worker look too, so the number of looks says nothing. An empty file, one that isn't there and one that can't be
+  // read remove nobody. But one that stays empty or gone lets no phone in, also none that's connected: someone who empties
+  // it may mean just that.
+  takenOut(list) {
+    let there;
+    try { there = lookAt(this.d.keysFile); this.trouble.keys = null; }
+    catch (e) { if (!this.trouble.keys) this.d.log("authorized_keys can't be read:", said(e)); this.trouble.keys = said(e); this.missed.clear(); this.notEmptied(); return; }
+    const now = this.d.now(), was = this.missed;
+    this.missed = new Map();
+    if (there.empty && list.some(onList)) {
+      this.emptySince ??= now;
+      if (!this.emptied && now - this.emptySince >= EMPTY) { this.emptied = true; this.d.log("authorized_keys is empty or gone: no phone is let in"); }
+    } else this.notEmptied();
+    if (there.empty) return;
+    for (const p of list) {
+      if (!onList(p) || there.lines.has(p.id)) continue;
+      const m = was.get(p.id), since = m?.stamp === there.stamp ? m : { at: now, stamp: there.stamp };
+      this.missed.set(p.id, since);
+      if (now - since.at < GONE) continue;
+      this.d.log(`${p.id}: its line was taken out of authorized_keys, so it's removed`);
+      this.book.edit(p.id, (x) => { if (!x.removed) Object.assign(x, { removed: this.d.now(), how: "line" }); });
+    }
+  }
+
+  notEmptied() { this.emptySince = null; this.emptied = false; }
+
+  // Our lines that shouldn't be as they are: what a code or a half-added phone left goes, a removed phone's says so. No
+  // line is added here, and the line of a phone that may come in isn't touched.
+  tidy(list) {
+    if (this.trouble.keys) return;
+    const want = new Map();
+    try {
+      for (const [id, line] of ours(this.d.keysFile)) {
+        if (id[0] === "c") {
+          const c = this.codes.get(id);
+          if (!c) want.set(id, null);
+          else if (c.taken && line !== this.codeLine(c)) want.set(id, this.codeLine(c));
+          continue;
+        }
+        const p = list.find((x) => x.id === id);
+        if (p && !p.removed) continue;
+        // The same phone may be here again under a new id, and sshd takes the first line with a key: then the old one goes.
+        const again = p && list.some((x) => !x.removed && x.lineKey === p.lineKey);
+        const line2 = p && !again ? lineFor({ id, key: p.lineKey, kind: "removed", dir: this.d.dir, from: this.d.from }) : null;
+        if (line !== line2) want.set(id, line2);
+      }
+      if (want.size) this.keys(want);
+    } catch (e) { this.trouble.keys = said(e); }
+  }
+
+  keys(want, add = false) { return change(this.d.keysFile, want instanceof Map ? want : new Map(want), this.book.lock, { add }); }
+
+  async see() {
+    if (this.stopped) return;
+    this.nameMac();
+    this.decides.look();
+    const r = await this.d.around();
+    if (this.stopped) return;
+    for (const k of ["tailscale", "remoteLogin", "plugged"]) if (r[k] !== null && r[k] !== undefined) this.things[k] = r[k];
+    if (this.code && this.codes.has(this.code.id) && !this.code.got && this.cannot()) this.dropCode();
+    let phones = false;
+    try { phones = this.open() && this.book.phones().some(onList); } catch {}
+    const { tailscale, remoteLogin } = this.things;
+    for (const k of this.outages.look(this.d.now(), { tailscale: tailscale.state === "on", login: remoteLogin.on }, phones)) {
+      this.d.notify(k === "tailscale" ? "Tailscale is off on this Mac" : "Remote Login is off on this Mac", "Your phones can't reach it, and you can't switch it on from away.", `phone-${k}`);
+    }
+    this.writeState();
+  }
+
+  // What the page reads. No key and no code is ever in it.
+  state() {
+    const { tailscale, remoteLogin, plugged } = this.things, c = this.code;
+    return {
+      v: 1, pid: process.pid, build: this.d.build ?? null, on: this.book.on(), experiment: this.experiment,
+      tailscale: { state: tailscale.state, ends: tailscale.ends }, remoteLogin, plugged,
+      code: c ? { id: c.id, by: c.by, state: c.state, end: c.end ?? null, kind: c.kind ?? null, why: c.why ?? null, phone: c.phone ?? null } : null,
+      online: [...this.lines].filter(([, set]) => [...set].some((l) => l.hello && !l.over)).map(([id]) => id),
+      emptied: this.emptied, typing: this.trial.typing(), trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {},
+    };
+  }
+  writeState() {
+    const now = this.d.now(), text = JSON.stringify(this.state());
+    if (text === this.wrote && Math.abs(now - this.wroteAt) < BEAT) return;
+    try { write(this.book.file("state.json"), `${JSON.stringify({ at: now, ...JSON.parse(text) })}\n`); this.wrote = text; this.wroteAt = now; } catch (e) { this.d.log("state.json:", said(e)); }
+  }
+
+  // --- sockets ---
+
+  listen(name, on) {
+    const file = this.book.file(`run/${name}.sock`);
+    const s = net.createServer((c) => on(c)), one = { server: s };
+    this.socks.set(name, one);
+    fs.rmSync(file, { force: true });
+    one.ready = new Promise((done, no) => { s.once("listening", () => { try { fs.chmodSync(file, 0o600); } catch {} done(); }); s.once("error", no); });
+    s.on("error", (e) => { this.d.log(`${name}.sock:`, said(e)); if (this.socks.get(name) === one) this.socks.delete(name); });
+    s.listen(file);
+    return one.ready;
+  }
+  listenFor(id) { return this.listen(id, (s) => this.phoneLine(id, s)).catch(() => {}); }
+  closeSocket(name) {
+    this.socks.get(name)?.server.close();
+    this.socks.delete(name);
+    fs.rmSync(this.book.file(`run/${name}.sock`), { force: true });
+  }
+  // The word for a phone whose key has no socket now.
+  say(why) {
+    if (this.why === why) return;
+    try { if (why) write(this.book.file("run/why"), why); else fs.rmSync(this.book.file("run/why"), { force: true }); this.why = why; } catch {}
+  }
+  closeAll(word, why) {
+    this.notEmptied();
+    this.say(why);
+    for (const set of this.lines.values()) for (const l of set) l.end(word);
+    for (const c of [...this.codes.values()]) { c.line?.end(word); this.forget(c); }
+    for (const [id, w] of [...this.pending]) this.dropPending(id, w);
+    if (this.code && this.code.state !== "added") this.setCode(null);
+    for (const n of [...this.socks.keys()]) if (n !== "control") this.closeSocket(n);
+  }
+
+  // --- a phone's line ---
+
+  phoneLine(id, socket) {
+    const line = new Line(socket, { now: this.d.now, silence: this.d.silence });
+    const set = this.lines.get(id) ?? new Set();
+    const no = this.refuse(id) ?? ([...set].filter((l) => !l.over).length >= LINES ? "busy" : null);
+    if (no) return line.end(no);
+    this.lines.set(id, set);
+    set.add(line);
+    line.onEnd(() => { set.delete(line); if (line.hello) this.last.set(id, this.d.now()); });
+    let first = true;
+    line.onFrame = (f) => this.lives.frame(line, f);
+    line.start((f) => {
+      const begins = first;
+      first = false;
+      if (f.kind === 0) { if (begins) this.left.heard(line, id, f.payload).catch(() => {}); return; }
+      if (f.kind !== CALL) return line.onFrame?.(f);
+      const o = callOf(f.payload);
+      if (!o) return line.close();
+      const word = this.refuse(id); // an SSH connection from before keeps the command it signed in with, so it's asked here too
+      if (word) return word === "removed" ? line.cut(word) : line.end(word);
+      if (o.call === "hello") line.hello = true;
+      // Until its hello confirms it, a phone gets nothing else: it isn't on the list, and nobody was told of it.
+      else if (!this.phone(id)?.confirmed) return line.say({ re: o.id, error: "unconfirmed" });
+      return this.gate.run(this.phone(id), o, line);
+    });
+    this.reads.come(line);
+  }
+  phone(id) { return this.book.phones().find((p) => p.id === id) ?? null; }
+  refuse(id) {
+    try {
+      if (!this.open()) return this.book.on() && this.experiment ? "not-running" : "off";
+      const p = this.phone(id);
+      if (!p || p.removed) return "removed";
+      return this.emptied ? "not-running" : null; // an SSH connection from before could start another line
+    } catch { return "not-running"; }
+  }
+
+  async hello(phone) {
+    const now = this.d.now(), was = Math.max(phone.last ?? 0, this.last.get(phone.id) ?? 0);
+    if (!phone.confirmed) {
+      const w = this.pending.get(phone.id);
+      if (!w) throw Object.assign(new Error("too late"), { word: "removed" });
+      phone = this.book.edit(phone.id, (p) => { p.confirmed = now; p.last = now; });
+      this.pending.delete(phone.id);
+      if (w.code) { this.setState(w.code, "added", { phone: phone.id }); w.code.done = true; }
+      this.d.log(`${phone.id}: a phone was added`);
+      this.d.notify("A phone was added", `“${phone.name}” can now use Herdr on this Mac. Not yours? Remove it in Settings, Phone.`, `phone-added-${phone.id}`);
+    } else this.last.set(phone.id, now);
+    this.did.connected(phone, was, [...this.lines.get(phone.id) ?? []].filter((l) => l.hello && !l.over).length > 1);
+    setImmediate(() => this.writeState());
+    return { v: 1, now: this.d.now(), phone: phone.id, name: phone.name, can: this.gate.names(), herdr: await this.reads.engine.known() };
+  }
+  // When it last connected: kept in memory until the next look, one write for all.
+  noteLast() {
+    if (!this.last.size || this.trouble.list) return;
+    const now = [...this.last];
+    this.last.clear();
+    try { this.book.change((l) => { let any = false; for (const [id, at] of now) { const p = l.find((x) => x.id === id); if (p && !p.removed && at > (p.last ?? 0)) { p.last = at; any = true; } } return any ? l : false; }); } catch {}
+  }
+
+  // --- adding a phone ---
+
+  // Why there can't be a code now, or null.
+  cannot() {
+    if (!this.open()) return this.trouble.list ? "list" : "off";
+    if (this.trouble.keys) return "keys";
+    if (this.things.tailscale.state !== "on") return "tailscale";
+    if (!this.things.remoteLogin.on) return "login";
+    return this.things.remoteLogin.allowed ? null : "account";
+  }
+
+  // Asks for Touch ID or the password, then makes a code. by: a word of the page's own, so it knows its code again.
+  async newCode(by = null) {
+    this.look();
+    await this.see();
+    const no = this.cannot();
+    if (no) return { ok: false, why: no };
+    if (this.code?.state === "asking") return { ok: false, why: "busy" }; // one window of macOS's at a time
+    this.dropCode();
+    const c = { id: newId("c"), by, state: "asking", stop: new AbortController() };
+    this.setCode(c);
+    const yes = await this.d.ask({ signal: c.stop.signal });
+    if (this.code !== c || this.stopped) return { ok: false, why: "stopped" };
+    if (yes?.ok !== true) {
+      this.setState(c, yes?.why === "refused" ? "refused" : "cant", { why: yes?.why ?? "cant" });
+      return { ok: false, id: c.id, why: c.state === "refused" ? "refused" : c.why };
+    }
+    try {
+      const late = this.cannot(); // it may have taken two minutes
+      if (late) throw Object.assign(new Error(late), { why: late });
+      const { seed, key } = oneTimeKey();
+      c.key = key;
+      c.end = Math.floor((this.d.now() + CODE_FOR) / 1000) * 1000;
+      const text = codeText({ end: c.end, port: this.d.port, address: this.things.tailscale.address, seed, hostKey: await this.d.hostKey(), user: this.d.user });
+      const rows = qr(text).map((r) => r.map((x) => (x ? "1" : "0")).join(""));
+      if (this.code !== c || this.stopped) return { ok: false, why: "stopped" };
+      this.codes.set(c.id, c);
+      await this.listen(c.id, (s) => this.pair(c, s));
+      if (this.code !== c || this.stopped) { this.forget(c); return { ok: false, why: "stopped" }; }
+      this.keys([[c.id, this.codeLine(c)]], true);
+      this.setState(c, "show");
+      return { ok: true, id: c.id, end: c.end, rows, ...(this.d.tellText ? { text } : {}) };
+    } catch (e) {
+      this.d.log("no code:", said(e));
+      this.forget(c);
+      if (this.code === c) this.setCode(null);
+      return { ok: false, why: e.why ?? "failed", said: e.why ? null : String(e.message ?? e) };
+    }
+  }
+  codeLine(c) { return lineFor({ id: c.id, key: c.key, kind: c.taken ? "used" : "live", dir: this.d.dir, from: this.d.from, end: c.end }); }
+
+  setCode(c) { this.code = c; this.writeState(); }
+  setState(c, state, more = {}) { Object.assign(c, { state }, more); if (this.code === c) this.writeState(); }
+
+  // Its socket and its line go. What the page shows is another matter.
+  forget(c) {
+    this.codes.delete(c.id);
+    this.closeSocket(c.id);
+    try { this.keys([[c.id, null]]); } catch (e) { this.trouble.keys = said(e); } // tidy() tries again
+  }
+  // After 5 minutes, also for a phone that scanned it and hasn't sent its keys. One whose keys came in time goes on.
+  endCode(c, state) {
+    this.forget(c);
+    if (!c.got) c.line?.end("ended");
+    if (c.state === "show") this.setState(c, state);
+  }
+  // The page was left, Cancel, a new code, or something it needs went off: the code goes at once, and with it the line of
+  // a phone that scanned it but hasn't sent its keys. Once they came, the phone is still added.
+  dropCode() {
+    const c = this.code;
+    if (!c) return;
+    c.stop?.abort();
+    if (this.codes.has(c.id) && !c.got) { this.forget(c); c.line?.end("ended"); }
+    this.setCode(null);
+  }
+
+  pair(c, socket) {
+    const line = new Line(socket, { now: this.d.now, silence: this.d.silence, longest: 65536 });
+    if (!this.open()) return line.end("off");
+    if (c.taken || !this.codes.has(c.id)) return line.end("used");
+    if (this.d.now() >= c.end) return line.end("ended");
+    c.taken = true; // the first line takes it, whatever comes of it
+    c.line = line;
+    this.setState(c, "used");
+    try { this.keys([[c.id, this.codeLine(c)]]); } catch (e) { this.trouble.keys = said(e); }
+    const until = this.d.now() + KEYS;
+    const watch = setInterval(() => { if (line.quiet()) line.close(); else if (!c.got && this.d.now() >= until) line.end("ended"); }, 1000);
+    line.onEnd(() => { clearInterval(watch); if (!c.got) this.setState(c, "fail", { why: "line" }); });
+    let first = true;
+    line.start((f) => {
+      const begins = first;
+      first = false;
+      if (f.kind === 0) { if (begins) this.left.heard(line, c.id, f.payload).catch(() => {}); return; }
+      const o = f.kind === CALL ? callOf(f.payload) : null;
+      if (c.got || o?.call !== "pair") return line.close();
+      c.got = true;
+      this.take(c, o, line).catch((e) => { this.d.log("adding a phone failed:", said(e)); this.setState(c, "fail", { why: "failed" }); line.close(); });
+    });
+  }
+
+  // The keys came: checked, then written down in an order that a stop in between can't leave half open.
+  async take(c, o, line) {
+    const no = (why) => { this.setState(c, "fail", { why }); line.say({ re: o.id, error: why }); line.end("used"); };
+    if (!this.open()) return no("off");
+    if (!this.codes.has(c.id) || this.d.now() >= c.end) return no("ended");
+    const lineKey = p256(o.lineKey), signKey = p256(o.signKey);
+    if (!lineKey || !signKey || lineKey === signKey) return no("keys");
+    const p = { id: newId("p"), name: "", kind: o.kind === "android" ? "android" : "iphone", lineKey, signKey, added: this.d.now(), confirmed: null, last: null, removed: null, how: null, told: null, seen: null };
+    this.setState(c, "used", { kind: p.kind });
+    const w = { until: this.d.now() + this.d.confirm, code: c };
+    this.pending.set(p.id, w);
+    let known = false;
+    try {
+      // 1. The list. One that was removed on the page doesn't come back with the keys it had: it was told to forget this
+      // Mac. One whose line was taken out by hand, or with everything of ours (--uninstall), never heard that, so it may.
+      this.book.change((l) => {
+        const mine = [lineKey, signKey];
+        known = l.some((x) => x.how !== "line" && x.how !== "uninstall" && (mine.includes(x.lineKey) || mine.includes(x.signKey)));
+        if (known) return false;
+        p.name = freeName(cleanName(o.name) || (p.kind === "android" ? "Android phone" : "iPhone"), l);
+        l.push(p);
+      });
+      if (known) { this.pending.delete(p.id); return no("known"); }
+      this.d.crash?.("list");
+      await this.listenFor(p.id);                                                                  // 2. its socket
+      if (!this.open() || !this.pending.has(p.id)) throw new Error("turned off meanwhile");
+      this.keys([[p.id, lineFor({ id: p.id, key: lineKey, kind: "live", dir: this.d.dir, from: this.d.from })]], true); // 3. its line: only now it can come in
+      this.d.crash?.("keys");
+    } catch (e) { if (this.pending.has(p.id)) this.dropPending(p.id, w); throw e; }
+    line.say({ re: o.id, ok: { phone: p.id } });                                                   // 4. it hears so
+    line.end("used");
+  }
+  // Added, but it never came in with its own key: taken out again.
+  dropPending(id, w) {
+    this.pending.delete(id);
+    this.closeSocket(id);
+    try { this.book.change((l) => l.filter((p) => p.id !== id)); } catch {}
+    try { this.keys([[id, null]]); } catch (e) { this.trouble.keys = said(e); }
+    if (w.code) this.setState(w.code, "fail", { why: "confirm" });
+  }
+
+  // --- the command (bin/herdr-ws-phone), over run/control.sock: one line of JSON each way ---
+
+  command(s) {
+    let text = "";
+    s.on("error", () => {});
+    s.on("data", async (b) => {
+      text += b;
+      if (text.length > 4096) return s.destroy();
+      if (!text.includes("\n") || s.asked) return;
+      s.asked = true;
+      let o = null, r;
+      try { o = JSON.parse(text); } catch {}
+      try { r = await this.obey(o ?? {}); } catch (e) { r = { ok: false, why: "failed", said: String(e?.message ?? e) }; }
+      s.end(`${JSON.stringify(r)}\n`);
+    });
+  }
+  async obey(o) {
+    const word = (x) => (typeof x === "string" && /^[a-z0-9-]{1,40}$/.test(x) ? x : null);
+    if (o.op === "code") return this.newCode(word(o.by));
+    if (o.op === "stop") {
+      const c = this.code, id = word(o.id);
+      const mine = Boolean(c && id && (c.id === id || c.by === id));
+      if (mine) this.dropCode();
+      return { ok: true, stopped: mine };
+    }
+    if (o.op === "look") { this.look(); if (!this.stopped) await this.see(); return { ok: true, state: this.state() }; }
+    return { ok: false, why: "unknown" };
+  }
+
+  // An update waits for this: nobody is connected, and no code is out.
+  idle() { return ![...this.lines.values()].some((s) => [...s].some((l) => !l.over)) && !this.pending.size && !["asking", "show", "used"].includes(this.code?.state); }
+}

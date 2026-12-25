@@ -1,4 +1,4 @@
-// The Workspaces package's own sections of ws-settings (Features, Agents, Skills, Accounts, Automations, Files, Vault, Browser and Experimental), drawn inside
+// The Workspaces package's own sections of ws-settings (Features, Agents, Skills, Accounts, Automations, Phone, Files, Vault, Browser and Experimental), drawn inside
 // the Settings window that ws-switcher/settingsbuild.js builds from Herdr's (main.js here).
 // These are plain functions on that window's view, so they don't depend on Herdr's own methods;
 // their state lives on the view as `view.wsx`.
@@ -29,6 +29,8 @@
 //   - LIMITS & QUIET HOURS and AUTHORING: "automations" in ~/.herdr/settings.jsonc
 //     (settingsfacts.js AUTOMATIONS_SETTINGS: max-parallel, quiet-hours, drafter). Custom quiet
 //     hours are two HH:MM boxes (view.wsx.quietFrom / quietTo, made in packageInit) and Save.
+// - Phone (macOS, while its experiment is on): Herdr on your phone (phone.js; its words in phonefacts.js; everything
+//   through ws-switcher's herdr-ws-phone).
 // - Files: Files' defaults, "files" in ~/.herdr/settings.jsonc (settingsfacts.js FILES_SETTINGS):
 //   VIEWING (Markdown & SVG open in, Default external app, Show ignored files) and OPENING FROM
 //   TERMINALS (Cmd-click a file path, Files to catch). Default external app's list (appChoices)
@@ -81,6 +83,7 @@ import { tooSoon } from "./skillsfacts.js";
 import { openFloating, guideStarter } from "./floatfile.js";
 import { FLOAT_STAMPS, stampsSeen, stampsStart } from "./floatfacts.js";
 import { appIconInit, appIconShown, appIconPage } from "./appicon.js";
+import { phoneInit, phoneShown, phoneLeft, phoneListed, phonePage } from "./phone.js";
 import { USAGE_AGE } from "./accountfacts.js";
 import { row, group, page, cell, stateRow } from "./look.js";
 import { withAlpha } from "./alphafacts.js";
@@ -93,11 +96,15 @@ export const PACKAGE_SECTIONS = [
   { id: "skills", title: "Skills", icon: "mods/ws-settings/skills.svg" },
   { id: "accounts", title: "Accounts", icon: "mods/ws-settings/accounts.svg" },
   { id: "automations", title: "Automations", icon: "mods/ws-settings/automations.svg" },
+  { id: "phone", title: "Phone", icon: "mods/ws-settings/phone.svg" },
   { id: "files", title: "Files", icon: "mods/ws-settings/files.svg" },
   { id: "vault", title: "Secrets", icon: "mods/ws-settings/vault.svg" },
   { id: "browser", title: "Browser", icon: "mods/ws-settings/browser.svg" },
   { id: "experimental", title: "Experimental", icon: "mods/ws-settings/experimental.svg" },
 ];
+
+// Whether a section is in the list now: Phone comes and goes with its experiment (phone.js phoneListed()).
+export const sectionShown = (s) => s.id !== "phone" || phoneListed();
 
 // Workspaces' updates as a section of their own, "Workspaces" (its refresh icon says what it is): in the
 // fallback window (titled "Updates" there), and
@@ -112,7 +119,7 @@ export function askedSection() {
   const a = shared("workspaces.settings.section");
   if (!a || typeof a.id !== "string" || Date.now() - (a.at ?? 0) >= 5000) return undefined;
   setShared("workspaces.settings.section", null);
-  return a.id === "extras" ? "agents" : a.id;
+  return a.id === "extras" ? "agents" : sectionShown(a) ? a.id : undefined;
 }
 
 const file = () => `${home()}/${SETTINGS_FILE}`;
@@ -225,7 +232,9 @@ export function packageInit(view, cx) {
   accountsInit(view, cx);
   skillsInit(view, cx);
   appIconInit(view);
+  phoneInit(view, cx);
   if (checking()) return;
+  if (view.section === "phone") phoneShown(view, cx);
   // App icon (appicon.js): what's picked and the tiles' pictures, read each time it's shown.
   if (view.section === "appicon") appIconShown(view, cx);
   // Skills (skills.js): its list read each time it's shown (in the background; it's quick).
@@ -297,10 +306,14 @@ export function packageInit(view, cx) {
   });
   let shownSection = view.section;
   cx.timer.every(250, (cx) => {
+    // Phone's experiment went off while its page is shown: to the switch that brings it back.
+    if (view.section === "phone" && !phoneListed()) { view.section = "experimental"; view.picking = null; cx.notify(); }
     if (view.section === shownSection) return;
     // Leaving Browser takes back a question it asked (Uninstall, a profile's Reset).
     if (shownSection === "browser" && view.wsx.browser) view.wsx.browser.confirm = null;
+    if (shownSection === "phone") phoneLeft(view);
     shownSection = view.section;
+    if (view.section === "phone") phoneShown(view, cx);
     if (view.section === "features") cx.spawn(async (cx) => { if (await readDesk(view.wsx)) cx.notify(); });
     if (view.section === "accounts") accountsShown(view, cx);
     if (view.section === "skills") skillsShown(view, cx);
@@ -1255,7 +1268,7 @@ function experimentalPage(t, x) {
     "Features that are new, or lean on things other programs don't promise to keep the same. Each is off until you turn it on, and says why it's experimental.";
   return page(
     broken && badFile(t, x, `${tilde(file())} isn't valid JSONC (${broken}). These stay off until it's fixed.`, 0, 0),
-    group(t, "Experimental", EXPERIMENTS.map((e) => {
+    group(t, "Experimental", EXPERIMENTS.filter((e) => !e.only || e.only === (window()?.platform ?? "macos")).map((e) => {
       const on = experimentOn(x.settings, e.key);
       return row(t, `wsx-x-${e.key}`, e.title, e.what, `Why it's experimental: ${e.why.charAt(0).toLowerCase()}${e.why.slice(1)}`,
         toggle(t, `wsx-x-${e.key}-switch`, on, (_e, cx) => setSetting(x, withExperiment, experimentOn, e.key, cx), Boolean(broken) || x.busy));
@@ -1572,9 +1585,12 @@ function browserPage(t, x, view) {
       .child(group(t, "Saved workspace profiles", profiles, null, { right: addCookies })));
 }
 
-// The page: the window's body shows it for our section ids ("features", "agents", "appicon", "skills", "accounts", "automations", "files", "vault", "browser" and "experimental").
+// Settings closes, however (settingsbuild.js adds it to the window's close()).
+export const packageClose = (view) => { if (view.section === "phone") phoneLeft(view); };
+
+// The page: the window's body shows it for our section ids ("features", "agents", "appicon", "skills", "accounts", "automations", "phone", "files", "vault", "browser" and "experimental").
 export function packagePage(view) {
   const t = theme();
   const x = view.wsx ?? (view.wsx = { text: null, settings: parseSettings(null), resume: null, guide: null, known: [], hidden: [], busy: false, gen: 0, hiding: 0, loading: null, apps: null, appsLoading: false, quietFrom: null, quietTo: null, quickAdd: null, broker: newBroker(), browser: newBrowser() });
-  return view.section === UPDATES_SECTION.id ? page(updatesBlock(view)) : view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : view.section === "skills" ? skillsPage(t, view) : view.section === "appicon" ? appIconPage(t, view) : agentsPage(t, x);
+  return view.section === UPDATES_SECTION.id ? page(updatesBlock(view)) : view.section === "features" ? featuresPage(t, x) : view.section === "automations" ? automationsPage(t, x, view) : view.section === "files" ? filesPage(t, x, view) : view.section === "vault" ? vaultPage(t, x, view) : view.section === "browser" ? browserPage(t, x, view) : view.section === "experimental" ? experimentalPage(t, x) : view.section === "accounts" ? accountsPage(t, view) : view.section === "skills" ? skillsPage(t, view) : view.section === "appicon" ? appIconPage(t, view) : view.section === "phone" ? phonePage(t, view, { toggle, askRunner, runnerPending, away: (x) => x.runnerAway === "on" && !switcherHere() }) : agentsPage(t, x);
 }

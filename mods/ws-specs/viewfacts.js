@@ -63,6 +63,23 @@ export function ago(at, now = Date.now()) {
   return when(at, now);
 }
 
+// An answer that came from a phone says which one, and when ("today at 9:43"): what Settings' page Phone says of the same.
+function phoneAt(at, now) {
+  const d = new Date(at), n = new Date(now), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(n) - day(d)) / 86400000), time = `at ${d.getHours()}:${pad(d.getMinutes())}`;
+  return days <= 0 ? `today ${time}` : days === 1 ? `yesterday ${time}` : `on ${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === n.getFullYear() ? "" : ` ${d.getFullYear()}`} ${time}`;
+}
+// "Accepted by you from Alex's iPhone, today at 9:43", or null when it was answered on this Mac.
+const acceptedFromPhone = (x, now) => (x?.accepted_from?.name ? `Accepted by you from ${x.accepted_from.name}, ${phoneAt(x.accepted_from.at, now)}` : null);
+// The last request or answers that came from a phone since it was proposed (show's from):
+// "You asked for changes from Alex's Galaxy, yesterday at 18:20", "3 questions answered by you from …", or null.
+function answeredFromPhone(from, now) {
+  const x = Array.isArray(from) ? from[from.length - 1] : null;
+  if (!x?.name) return null;
+  const what = x.do === "answers" ? `${x.count ?? 1} question${(x.count ?? 1) === 1 ? "" : "s"} answered by you` : "You asked for changes";
+  return `${what} from ${x.name}, ${phoneAt(x.at, now)}`;
+}
+
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 // The prose after a status's first word, without its brackets: "(until the first paid customer)"
 // is "Until the first paid customer".
@@ -566,9 +583,10 @@ export function offChoices(status, picked = {}) {
   return { keep, review };
 }
 
-// The detail's sub line under the title.
+// The detail's sub line under the title. ctx.from: show's from (answers that came from a phone).
 export function subLine(d, ctx = {}) {
   const now = ctx.now ?? Date.now();
+  const phone = acceptedFromPhone(d, now), asked = answeredFromPhone(ctx.from, now);
   const from = who(d.proposed_by), by = who(d.accepted_by);
   const parts = [d.id];
   switch (d.group) {
@@ -576,18 +594,19 @@ export function subLine(d, ctx = {}) {
       const card = d.card ? ` while working on ${d.card}` : "";
       parts.push(from && !from.you ? `Proposed by ${from.name}${card}${d.proposed_at ? ` · ${ago(d.proposed_at, now)}` : ""}` : from?.you ? `Proposed by you${d.proposed_at ? ` · ${when(d.proposed_at, now)}` : ""}` : "Proposed before Herdr");
       if (d.checkout === "worktree" && d.branch) parts.push(`on ${d.branch}`);
+      if (asked) parts.push(asked);
       break;
     }
     case "agent":
       parts.push(`Accepted by ${by?.name ?? "an agent"}${d.card ? ` while on ${d.card}` : ""} · ${when(d.accepted_at, now)} · you haven't looked at it`);
       break;
     case "branch":
-      parts.push(`${d.status === "accepted" ? `Accepted by ${by?.name ?? "you"}${d.accepted_at ? ` ${when(d.accepted_at, now)}` : ""}` : cap(d.status ?? "")}${from ? ` · proposed by ${from.name}` : ""}`);
+      parts.push(`${d.status === "accepted" ? phone ?? `Accepted by ${by?.name ?? "you"}${d.accepted_at ? ` ${when(d.accepted_at, now)}` : ""}` : cap(d.status ?? "")}${from ? ` · proposed by ${from.name}` : ""}`);
       break;
     case "inForce": case "nothing": case "paths": {
       if (d.status === "proposed") { parts.push(from ? `Proposed by ${from.name}` : "Proposed before Herdr"); break; }
       const since = d.accepted_at ? `In force since ${when(d.accepted_at, now)}` : "In force";
-      const w = d.origin === "before" ? "accepted before Herdr" : d.origin === "outside" ? "accepted outside Herdr" : `accepted by ${by?.name ?? "you"}`;
+      const w = d.origin === "before" ? "accepted before Herdr" : d.origin === "outside" ? "accepted outside Herdr" : phone ? phone.replace("A", "a") : `accepted by ${by?.name ?? "you"}`;
       parts.push(`${since} · ${w}`);
       break;
     }
@@ -887,12 +906,14 @@ export function specToldNow(s, told) {
   return [...(told ?? [])].filter((x) => SPEC_TOLD.includes(x.what) && (Date.parse(x.at) || 0) >= since)
     .sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
+// " from Alex's iPhone", where all that these told lines carry came from that one phone; else "".
+export const fromPhone = (told) => (told?.length && told[0].from && told.every((x) => x.from === told[0].from) ? ` from ${told[0].from}` : "");
 // The told line's words: { lead, asks: [the person's sentences], tail }.
 export function toldWords(told, agent, status) {
   if (!told?.length) return null;
   const first = told[0], last = told[told.length - 1];
   const st = toldState(last);
-  const verb = { "spec-accept": "You accepted it", "spec-decline": "You declined it", "spec-changes": "You asked for changes", changes: "You asked for changes", reopen: "You reopened it", against: "You sent the change back" }[last.what] ?? "You answered";
+  const verb = `${{ "spec-accept": "You accepted it", "spec-decline": "You declined it", "spec-changes": "You asked for changes", changes: "You asked for changes", reopen: "You reopened it", against: "You sent the change back" }[last.what] ?? "You answered"}${fromPhone(told)}`;
   const lead = st === "told" ? `${verb} at ${clock(first.at)}; ${agent} was told at ${clock(last.told_at)}.`
     : st === "noted" ? `${verb} at ${clock(first.at)}; ${agent} had ended, so it went on ${last.card}.`
     : st === "nobody" ? `${verb} at ${clock(first.at)}. Nobody was told: ${last.nobody}.`
@@ -1038,24 +1059,28 @@ export function firstOf(items, groups, groupOf, key, before) {
 // The spec's head line: "acme/gift-subscriptions · Accepted by you 28 Nov · 1 of 4 slices done · in Acme's own folder".
 // The spec's one card is the head's Open ACM-11 · Todo button (specActions); a not started spec's state names its
 // column all the same ("Not started: card in Todo"), as its row does.
+// ctx.from: show's from (answers that came from a phone).
 export function specSub(s, ctx = {}) {
   const now = ctx.now ?? Date.now();
+  const phone = acceptedFromPhone(s, now), asked = answeredFromPhone(ctx.from, now);
   const agent = specAgent(s);
   const parts = [s.id ?? specFolderName(s.file)];
   const sl = s.slices ?? {};
   const where = s.checkout === "workspace" ? `in ${ctx.name ?? "the workspace"}'s own folder` : s.repo ? `in ${s.repo}` : "";
   const accepted = s.origin === "before" ? "Accepted before Herdr" : s.origin === "outside" ? "Accepted outside Herdr"
-    : `Accepted by ${whoName(s.accepted_by) ?? "you"}${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`;
+    : phone ?? `Accepted by ${whoName(s.accepted_by) ?? "you"}${s.accepted_at ? ` ${when(s.accepted_at, now)}` : ""}`;
   switch (s.group) {
     case "unreadable": parts.push("Can't be read"); break;
     case "waiting":
       parts.push(`Proposed by ${agent}${s.branch ? ` on ${s.branch}` : ""}`);
       if (s.proposed_at) parts.push(ago(s.proposed_at, now));
       if (s.wasAcceptedAt) parts.push(`changed after you accepted it on ${when(s.wasAcceptedAt, now)}`);
+      if (asked) parts.push(asked);
       break;
     case "shaping":
       parts.push(`Being shaped by ${agent}${s.branch ? ` on ${s.branch}` : ""}`);
       if (s.proposed_at) parts.push(`started ${/^today /.test(when(s.proposed_at, now)) ? clock(s.proposed_at) : when(s.proposed_at, now)}`);
+      if (asked) parts.push(asked);
       break;
     case "branch":
       parts.push(`${accepted} on ${s.branch ?? "its branch"}`);

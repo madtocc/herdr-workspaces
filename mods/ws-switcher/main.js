@@ -882,7 +882,7 @@ export default class Workspaces extends View {
     // "ws-tabs.view/<view>" does the same for all six, and is the one to bind: it works with the sidebar hidden);
     // "ws-switcher.show/<screen>/<workspace>" only shows it (a toast's action: Notes' Move to the board);
     // "ws-switcher.settings" opens or closes our Settings window (ws-settings) and
-    // "ws-switcher.settings/<section>" opens it on that section (features, agents, experimental, look, machines, …; extras is an alias for agents).
+    // "ws-switcher.settings/<section>" opens it on that section (features, agents, phone, experimental, look, machines, …; extras is an alias for agents).
     // "ws-switcher.show/board/<workspace>/<card>" also opens that card (a pull request's toast), and
     // "ws-switcher.show/board/<workspace>/<card>/reveal" shows it lit, with no dialog (Specs' Open on board).
     // "ws-switcher.history-at/<app>/<id>[/<workspace>]" opens History at a conversation (a put-back wipe).
@@ -1222,7 +1222,8 @@ export default class Workspaces extends View {
     cx.spawn(async (cx) => {
       const gen = this.arrangeGen;
       const saved = await loadOrder();
-      const defs = await loadDefs(saved);
+      const noFile = [];
+      const defs = await loadDefs(saved, noFile);
       this.loaded = true;
       // A workspace.jsonc that read before and doesn't now (a save with a mistake): said once, not only in
       // the menu row's tooltip. Not at start: a file broken then is the row's dim name and tooltip.
@@ -1238,6 +1239,7 @@ export default class Workspaces extends View {
       // What's shown already has a drag or group change being written: only a read
       // that began after it was written may replace it.
       if (!this.arranging && gen === this.arrangeGen) {
+        this.noFile = new Set(noFile); // together with defs: sync() looks at both
         if (JSON.stringify(defs) !== JSON.stringify(shared("workspaces.defs") ?? [])) setShared("workspaces.defs", defs);
         if (JSON.stringify(saved) !== JSON.stringify(shared("workspaces.order") ?? null)) setShared("workspaces.order", saved);
       }
@@ -1436,6 +1438,25 @@ export default class Workspaces extends View {
         const lead = this.win.leads();
         if (lead === null) return;
         if (!on || running) { b.tries = 0; b.failed = false; }
+        // Herdr on your phone (herdr-ws-phone, macOS): its own program runs from login on; if it's turned on and isn't
+        // there when Herdr opens, it's started, once. Settings > Phone says so when that didn't help.
+        if (lead && !b.phone && window()?.platform === "macos") {
+          b.phone = true;
+          if (((await readTextFile(`${home()}/.herdr/phone/switch`).catch(() => null)) ?? "").trim() === "on") {
+            exec("env", [`HOME=${home()}`, `${appHome()}/mods/ws-switcher/bin/herdr-ws-phone`, "--start"], { timeout: 60000 })
+              .then((r) => { if (r.code) console.log(`ws-switcher: herdr-ws-phone --start: ${String(r.stderr).trim()}`); }, () => {});
+          }
+        }
+        // A phone draws a session in this theme's colors: they're written down for that program whenever they change.
+        if (lead && shared("workspaces.settings")?.experimental?.phone === true && window()?.platform === "macos") {
+          const c = theme(), ansi = Array.from({ length: 16 }, (_, i) => c[`ansi${i}`]);
+          const text = `${JSON.stringify({ fg: c.foreground, bg: c.background, cursor: c.foreground, ansi })}\n`, at = `${home()}/.herdr/phone`;
+          if (text !== b.colors && ((await readTextFile(`${at}/switch`).catch(() => null)) ?? "").trim() === "on") {
+            const was = await readTextFile(`${at}/colors.json`).catch(() => null);
+            if (was !== text) await writeTextFile(`${at}/colors.json`, text, was);
+            b.colors = text;
+          }
+        }
         // On but not running (the computer restarted, or it stopped): start it. After
         // three tries, this copy runs them while Herdr is open, and says so once.
         if (lead && on && !running && !b.failed && now - b.tried > 20000) {
@@ -1625,10 +1646,12 @@ export default class Workspaces extends View {
     const sp = spaces(), ps = panes(), now = Date.now();
     const assigned = { ...(shared("workspaces.assigned") ?? {}) };
     let changed = false;
-    // A workspace that's gone (deleted here or by hand): its spaces are decided again.
+    // A workspace that's gone (deleted here or by hand): its spaces are decided again. Not one whose folder is
+    // still there without its workspace.jsonc (moved away for a moment): its spaces stay its own, or they'd be
+    // another's for good.
     if (this.loaded) {
       for (const [id, ws] of Object.entries(assigned)) {
-        if (ws !== false && !defs.some((d) => d.id === ws)) { delete assigned[id]; this.known.add(id); changed = true; }
+        if (ws !== false && !defs.some((d) => d.id === ws) && !this.noFile?.has(ws)) { delete assigned[id]; this.known.add(id); changed = true; }
       }
     }
     for (const s of sp) {

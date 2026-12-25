@@ -176,7 +176,10 @@ drawerfacts.js ws-tabs ws-terminal ws-status
 
 # A workspace's group in Workspace settings (ws-spaces) follows the switcher's own rules: the name typed, the
 # "group" line and its note, and the menu's order after a change.
-arrange.js ws-switcher ws-spaces
+arrange.js ws-switcher ws-spaces ws-settings
+
+# Settings > Phone lists the workspaces the switcher hides apart, by the switcher's own rule.
+hiddenwsfacts.js ws-switcher ws-settings
 
 # Closing a view shown full size: the tab bar's × asks, the view's full-size copy takes the ask and starts over.
 viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktrees ws-specs

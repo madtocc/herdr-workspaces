@@ -72,7 +72,7 @@ import {
   groupsOf, decisionsOf, keyOf, rowOf, firstPick, startScreen, subLine, coversTitle, textParts, plain, latestReviews, reviewCount, against,
   toldNow, toldState, who, whoName, when, clock, ago, statusLine, whereRows, alreadyLine, keepLine, onArgs, startLine, countWords, total, listWords,
   ownBranch, byLatest, filePlace, prProps, switcherAway, AWAY, detailSig, branchStrip, prWords, sendBackError, dropWords, branchPr, prNumber, besideRows, besideMeta, tooSoon, actionArgs, cliError, againstStrip, shortDir,
-  TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
+  TABS, SPEC_GROUPS, DOC_GROUPS, specKey, specsOf, specRow, specGroupsOf, firstOf, specSub, specActions, specAgent, specToldNow, toldWords, fromPhone, goneQuotes, docBoxes, decisionBoxes, sliceBoxes,
   criterionRows, criteriaRight, settledRows, shapedRight, openRows, roundLabel, specSection, madeWords, broughtRows, backWords, specActionArgs, specError, specSig, specPrProps, specWorktree, noCard,
   docKey, docGroup, docRow, docGroupsOf, docSub, quotedRight, docQuotes, quotedQuotes, buildSig, refusalFor, pruneRefusals,
 } from "./viewfacts.js";
@@ -2443,7 +2443,7 @@ export default class Specs extends View {
         buttons.push(openFile());
     }
     out.push(...strips.flatMap((x) => [x, div().h(14)]));
-    out.push(this.head(t, d.title, subLine(d), buttons));
+    out.push(this.head(t, d.title, subLine(d, { from: s?.from }), buttons));
     out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
 
     // It stays after all, or the agent that read for it is still there.
@@ -2455,7 +2455,7 @@ export default class Specs extends View {
       const first = told[0];
       const asks = told.filter((x) => x.what === "changes" && x.said);
       const st = toldState(lastTold);
-      const verb = lastTold.what === "reopen" ? "You reopened it" : lastTold.what === "against" ? "You sent the change back" : "You asked for changes";
+      const verb = lastTold.what === "reopen" ? "You reopened it" : lastTold.what === "against" ? "You sent the change back" : `You asked for changes${fromPhone(told)}`;
       const lead = st === "told" ? `${verb} at ${clock(first.at)}; ${agentName} was told at ${clock(lastTold.told_at)}.`
         : st === "noted" ? `${verb} at ${clock(first.at)}.`
         : st === "nobody" ? `${verb} at ${clock(first.at)}. Nobody was told: ${lastTold.nobody}.`
@@ -2621,7 +2621,7 @@ export default class Specs extends View {
       if (st.foot) out.push(h_flex().flex_none().pt(5).justify_end().when(this.dw > 0, (el) => el.w(this.dw)).child(div().text_size(11.5).text_color(t.dim).child(st.foot)));
       out.push(div().h(14));
     }
-    out.push(this.head(t, s.title || key, specSub(s, ctx), head.map(btn)));
+    out.push(this.head(t, s.title || key, specSub(s, { ...ctx, from: show?.from }), head.map(btn)));
     out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
     if (s.group === "unreadable") { out.push(div().pt(12).child(this.quiet(t, "Every other spec is read as usual."))); return out; }
     if (!show) { out.push(div().pt(14).child(this.quiet(t, "Reading…"))); return out; }

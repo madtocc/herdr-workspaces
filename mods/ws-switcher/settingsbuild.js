@@ -27,7 +27,7 @@ export function hash(text) {
 }
 
 // Names the patches add at the top level of Herdr's file: none may be there already.
-const OURS = ["packagePage", "packageInit", "askedSection", "updatesBlock", "updatesDot", "UPDATES_SECTION", "PACKAGE_SECTIONS", "HERDR_SECTIONS", "WS_SECTIONS"];
+const OURS = ["packagePage", "packageInit", "askedSection", "updatesBlock", "updatesDot", "UPDATES_SECTION", "PACKAGE_SECTIONS", "HERDR_SECTIONS", "WS_SECTIONS", "sectionShown", "packageClose"];
 
 const count = (text, piece) => text.split(piece).length - 1;
 
@@ -99,6 +99,9 @@ function patch(source) {
   const ownDot = updates ? "" : ".when(s.id === UPDATES_SECTION.id && updatesDot(), (el) => el.child(div().absolute().top(13).right(10).w(7).h(7).rounded(4).bg(t.accent)))";
   s = s.replace(row, (m) => `${m}.relative().when(s.id === WS_SECTIONS[0].id && HERDR_SECTIONS.length > 0, (el) => el.mt(11).child(div().absolute().top(-6).left(10).right(10).h(1).bg(t.border)))${ownDot}`);
 
+  // 2c. A section of ours that isn't there now (Phone, while its experiment is off) stays out of the list.
+  s = s.replace(/(?<![A-Z_])SECTIONS\.map\(\(s\) => \{/, "SECTIONS.filter((s) => !WS_SECTIONS.includes(s) || sectionShown(s)).map((s) => {");
+
   // 3. The section to open: Herdr's props (app.settings), else the one asked for through shared state.
   const asked = "const asked = props()?.section;";
   if (count(s, asked) !== 1) return fail("the section it opens on isn't read where this copy looks");
@@ -128,6 +131,12 @@ function patch(source) {
     herdrInit.call(this, p, cx);
     packageInit(this, cx);
   };
+  // However the window closes (Escape and its ×, and Herdr's own last call of close() when it goes).
+  const herdrClose = ${name}.prototype.close;
+  ${name}.prototype.close = function (...a) {
+    packageClose(this);
+    return herdrClose?.apply(this, a);
+  };
 ${updates ? `  // Workspaces' own updates under Herdr's and herdr-core's.
   const herdrUpdates = ${name}.prototype.updates;
   ${name}.prototype.updates = function (t) {
@@ -137,7 +146,7 @@ ${updates ? `  // Workspaces' own updates under Herdr's and herdr-core's.
 ` : ""}}
 `;
   s = scrollNav(s);
-  return { ok: true, updates, text: `import { packagePage, packageInit, askedSection, updatesBlock, updatesDot, UPDATES_SECTION, PACKAGE_SECTIONS } from "${EXTRAS}";\n${s}` };
+  return { ok: true, updates, text: `import { packagePage, packageInit, packageClose, askedSection, sectionShown, updatesBlock, updatesDot, UPDATES_SECTION, PACKAGE_SECTIONS } from "${EXTRAS}";\n${s}` };
 }
 
 // 0. What Herdr's "herdr" module gives only to frame-settings, with what the copy uses instead.
@@ -190,7 +199,7 @@ function fallback() {
   return `import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { theme, run, props, closeOverlay } from "herdr";
-import { packagePage, packageInit, askedSection, updatesDot, UPDATES_SECTION, PACKAGE_SECTIONS } from "${EXTRAS}";
+import { packagePage, packageInit, packageClose, askedSection, sectionShown, updatesDot, UPDATES_SECTION, PACKAGE_SECTIONS } from "${EXTRAS}";
 
 // Workspaces' updates first (Herdr's own Updates is a button away), then the package's sections.
 const SECTIONS = [{ ...UPDATES_SECTION, title: "Updates" }, ...PACKAGE_SECTIONS];
@@ -205,12 +214,15 @@ export default class Settings extends View {
     packageInit(this, cx);
   }
 
+  // Herdr calls it once more when the window goes, however it was closed.
+  close() { packageClose(this); }
+
   render(cx) {
     const t = theme();
     const herdrs = () => { closeOverlay(props()?.overlay); run("app.settings"); };
     const nav = v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
-      .children(SECTIONS.map((s) => {
+      .children(SECTIONS.filter(sectionShown).map((s) => {
         const on = s.id === this.section;
         return h_flex().id(\`st-s-\${s.id}\`).gap(10).px(10).py(7).items_center().rounded(7).cursor_pointer()
           .bg(on ? t.raised : "#00000000").hover((st) => st.bg(t.raised))

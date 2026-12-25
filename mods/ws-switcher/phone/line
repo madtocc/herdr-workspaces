@@ -1,0 +1,19 @@
+#!/bin/sh
+# What sshd starts for a phone's key: joins the phone to the worker's socket for that key, and says why when it can't.
+# It starts nothing and needs no Node: /bin/sh, /bin/cat and /usr/bin/nc come with macOS. $1 is an id the Mac made.
+#
+# Its first frame (kind 0) tells the worker this script's own number: a phone that froze leaves nc hanging on what it can't
+# pass on, and the worker ends that by number. $$ is this script's also inside the braces. Once nc is through, the script
+# ends itself, sshd closes the line, and cat ends with it.
+case ${1:-} in '' | *[!a-z0-9-]*) exit 64 ;; esac
+run=${0%/*}/run
+why() {
+  why=$(/usr/bin/head -c 40 "$run/why" 2>/dev/null)
+  case $why in *[!a-z-]*) why= ;; esac
+  printf 'HRDRPH1 %s\n' "${why:-not-running}"
+}
+[ -S "$run/$1.sock" ] || { why; exit 0; }
+{ printf '\000\010\000\000\000%08d' $$; exec /bin/cat; } 2>/dev/null | {
+  /usr/bin/nc -U "$run/$1.sock" 2>/dev/null || why
+  kill -TERM $$
+}

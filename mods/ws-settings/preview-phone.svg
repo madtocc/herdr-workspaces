@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" font-family="Geist, -apple-system, 'Helvetica Neue', sans-serif">
+  <!-- Settings on its Phone section (phone.js), a code just made. The code says "a drawing, not a code". Demo names only (the main drawing's Acme). -->
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="800" fill="#111215"/>
+
+  <!-- sidebar -->
+  <rect width="288" height="800" fill="#17181b"/>
+  <rect x="288" width="1" height="800" fill="#25272b"/>
+  <circle cx="20" cy="24" r="6" fill="#ff5f57"/><circle cx="40" cy="24" r="6" fill="#febc2e"/><circle cx="60" cy="24" r="6" fill="#28c840"/>
+  <text x="124" y="30" fill="#e8e9eb" font-size="15" font-weight="600">Herdr</text>
+
+  <!-- the switcher: the workspace (opens the switcher) and its gear (the workspace menu) -->
+  <rect x="10" y="60" width="240" height="40" rx="8" fill="#232428"/>
+  <rect x="20" y="70" width="20" height="20" rx="5" fill="#5b8def"/>
+  <text x="30" y="85" fill="#fff" font-size="11" font-weight="700" text-anchor="middle">A</text>
+  <text x="52" y="85" fill="#e8e9eb" font-size="14" font-weight="500">Acme</text>
+  <path d="M228 78 l4 4 l4 -4" stroke="#7d8089" stroke-width="1.5" fill="none"/>
+  <g transform="translate(258 73) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g>
+
+  <!-- spaces: the Projects list, the workspace's folders, each with its branch and where it stands against its upstream -->
+  <text x="19" y="128" fill="#7d8089" font-size="12">Projects</text>
+  <g transform="translate(201 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
+  <!-- the root's folder icon (Open in Files) and the chevron that folds the list to this header -->
+  <g transform="translate(227 116) scale(0.5417)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <g transform="translate(253.5 116.5) scale(0.5)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
+  <rect x="10" y="144" width="268" height="30" rx="8" fill="#26272c"/>
+  <g transform="translate(20 152) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="164" fill="#e8e9eb" font-size="14">api</text><text x="268" y="164" fill="#7d8089" font-size="11.5" text-anchor="end">main ✓</text>
+  <g transform="translate(20 182) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="194" fill="#e8e9eb" font-size="14">web</text><text x="246" y="194" fill="#7d8089" font-size="11.5" text-anchor="end">billing</text><text x="268" y="194" fill="#e5534b" font-size="11.5" text-anchor="end">↓3</text>
+  <g transform="translate(20 212) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g><text x="46" y="224" fill="#e8e9eb" font-size="14">docs</text><text x="268" y="224" fill="#7d8089" font-size="11.5" text-anchor="end">main <tspan fill="#3fae6a">↑1</tspan></text>
+
+  <!-- agents: each row's second line is its model, a context meter and its compactions -->
+  <g transform="translate(0 -174)">
+  <rect y="420" width="288" height="1" fill="#25272b"/>
+  <text x="19" y="454" fill="#7d8089" font-size="12">Agents</text>
+  <!-- the sort button (clock: Priority), New always-on agent, and + (Start an agent in the root) -->
+  <circle cx="212" cy="450" r="5.5" stroke="#7d8089" stroke-width="1.3" fill="none"/><path d="M212 447 v3 l2 1.3" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+  <g transform="translate(229 443) scale(0.5833)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>
+  <text x="255" y="456" fill="#7d8089" font-size="16">+</text>
+  <text x="19" y="490" fill="#e5534b" font-size="12">Needs you 1</text>
+  <rect x="10" y="500" width="268" height="42" rx="8" fill="#1f2024"/>
+  <rect x="20" y="513" width="16" height="16" rx="4" fill="#d97757"/>
+  <text x="46" y="518" fill="#e8e9eb" font-size="13.5">web</text><text x="80" y="518" fill="#7d8089" font-size="13">· Add billing page</text>
+  <text x="46" y="535" fill="#7d8089" font-size="11">Opus 5.5</text>
+  <rect x="96" y="531" width="26" height="4" rx="2" fill="#2c2e33"/><rect x="96" y="531" width="10" height="4" rx="2" fill="#a5a8ae"/>
+  <text x="127" y="535" fill="#7d8089" font-size="11">38%</text>
+  <text x="19" y="562" fill="#7d8089" font-size="12">Working 1</text>
+  <rect x="20" y="579" width="16" height="16" rx="4" fill="#d97757"/>
+  <text x="46" y="584" fill="#e8e9eb" font-size="13.5">api</text><text x="74" y="584" fill="#7d8089" font-size="13">· Fix login redirect</text>
+  <text x="46" y="601" fill="#7d8089" font-size="11">Fable 5.2</text>
+  <rect x="99" y="597" width="26" height="4" rx="2" fill="#2c2e33"/><rect x="99" y="597" width="21" height="4" rx="2" fill="#d6a541"/>
+  <text x="130" y="601" fill="#d6a541" font-size="11">81%</text>
+  <g transform="translate(154 592.5) scale(0.4167)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-6"/><path d="M12 8V2"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/><path d="m15 19-3-3-3 3"/><path d="m15 5-3 3-3-3"/></g><text x="166" y="601" fill="#7d8089" font-size="11">1</text>
+  </g>
+  <!-- footer -->
+  <rect y="621" width="288" height="1" fill="#25272b"/>
+  <!-- footer-fold: the Setup header; its chevron folds the rows into one strip of icons -->
+  <text x="19" y="639" fill="#7d8089" font-size="12">Setup</text>
+  <path d="M257 632 l4 4 4-4" stroke="#7d8089" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(19 660) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12z"/></g><text x="44" y="672" fill="#a5a8ae" font-size="13">Automations</text>
+  <g transform="translate(19 688) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></g><text x="44" y="700" fill="#a5a8ae" font-size="13">Agent presets</text>
+  <g transform="translate(19 716) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></g><text x="44" y="728" fill="#a5a8ae" font-size="13">Secrets</text>
+  <g transform="translate(19 744) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g><text x="44" y="756" fill="#a5a8ae" font-size="13">Settings</text>
+  <g transform="translate(19 772) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g><text x="44" y="784" fill="#a5a8ae" font-size="13">Add machine</text>
+
+  <!-- tab bar and pane -->
+  <g transform="translate(312.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M5.5 7h1.5"/><path d="M11.5 7h1.5"/><path d="M11.5 11h1.5"/><path d="M17.5 7h1"/></g>
+  <text x="333.0" y="29" fill="#a5a8ae" font-size="13">Board</text>
+  <g transform="translate(398.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/></g>
+  <text x="419.0" y="29" fill="#a5a8ae" font-size="13">Notes</text>
+  <g transform="translate(484.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g>
+  <text x="505.0" y="29" fill="#a5a8ae" font-size="13">Worktrees</text>
+  <g transform="translate(598.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>
+  <text x="619.0" y="29" fill="#a5a8ae" font-size="13">History</text>
+  <g transform="translate(694.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2V14a4 4 0 0 0 4 4h5.8M13 15l2.8 3-2.8 3"/></g>
+  <text x="715.0" y="29" fill="#a5a8ae" font-size="13">Changes</text>
+  <g transform="translate(797.0 17) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <text x="818.0" y="29" fill="#a5a8ae" font-size="13">Files</text>
+  <rect x="867.0" y="16" width="1" height="16" fill="#2f3137"/>
+  <!-- Hide agent tabs: the agent's tab isn't drawn and no tab is lit; its Agents row is -->
+  <text x="906.0" y="29" fill="#a5a8ae" font-size="13">zsh</text>
+  <!-- the bell (ws-notifications, at the bar's right end): what needs you and what finished; red count while anything needs you -->
+  <g transform="translate(1222 17) scale(0.5833)" fill="none" stroke="#e8e9eb" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>
+  <rect x="1242" y="16" width="17" height="16" rx="8" fill="#e5534b"/>
+  <text x="1250.5" y="28" fill="#111215" font-size="10.5" font-weight="600" text-anchor="middle">1</text>
+  <rect x="300.5" y="56.5" width="969" height="707" rx="10" fill="#1b1c20" stroke="#8ab4f8"/>
+  <rect x="301" y="57" width="968" height="34" rx="10" fill="#1d1e22"/>
+  <text x="322" y="79" fill="#e8e9eb" font-size="13" font-weight="500">Fix login redirect</text>
+  <text x="432" y="79" fill="#7d8089" font-size="12.5">~/work/acme/api</text>
+  <!-- pane header (ws-pane): the agent's conversation in place of the program's name, its numbers on the right (ws-agents' shared stats), shed as the pane narrows -->
+  <text x="1119" y="79" fill="#7d8089" font-size="11" text-anchor="end">Fable 5.2 · high</text><rect x="1125" y="75" width="26" height="4" rx="2" fill="#2c2e33"/><rect x="1125" y="75" width="21" height="4" rx="2" fill="#d6a541"/><text x="1176" y="79" fill="#d6a541" font-size="11" text-anchor="end">81%</text><text x="1232" y="79" fill="#7d8089" font-size="11" text-anchor="end">162k/200k</text><g transform="translate(1238 70.5) scale(0.4167)" fill="none" stroke="#7d8089" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-6"/><path d="M12 8V2"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/><path d="m15 19-3-3-3 3"/><path d="m15 5-3 3-3-3"/></g><text x="1255" y="79" fill="#7d8089" font-size="11" text-anchor="end">1</text>
+  <g font-family="'JetBrains Mono', Menlo, monospace" font-size="15" fill="#c9ccd1">
+    <text x="322" y="130">Read the workspace instructions: use pnpm, run make verify.</text>
+    <text x="322" y="160" fill="#7d8089">● Reading src/auth/redirect.ts</text>
+    <text x="322" y="190" fill="#7d8089">● Reading ../web/src/routes/login.tsx</text>
+    <text x="322" y="230">The redirect drops the return path when the session</text>
+    <text x="322" y="256">expires. I'll keep it in the login URL and restore it</text>
+    <text x="322" y="282">after sign-in, in both api and web.</text>
+    <text x="322" y="700" fill="#7d8089">❯</text>
+  </g>
+
+  <!-- status bar: each plan's most used limit before the commands hint (ws-status: Claude, Antigravity); a click opens the usage popup -->
+  <rect x="288" y="772" width="992" height="28" fill="#111215"/><rect x="288" y="772" width="992" height="1" fill="#25272b"/>
+  <g transform="translate(302 779.5) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8.5 20h7M12 16v4"/></g>
+  <text x="321" y="790" fill="#a5a8ae" font-size="11.5">This computer</text>
+  <circle cx="420" cy="786" r="3" fill="#7d8089"/><text x="429" y="790" fill="#a5a8ae" font-size="11.5">2 agents</text><text x="480" y="790" fill="#e5534b" font-size="11.5">· 1 needs you</text>
+  <g transform="translate(1021 780) scale(0.5)" fill="#D97757"><path clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" fill-rule="evenodd"></path></g><rect x="1038" y="782" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1038" y="782" width="10.1" height="3" rx="1.5" fill="#d6a541"/><rect x="1038" y="787" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1038" y="787" width="6.6" height="3" rx="1.5" fill="#a5a8ae"/><text x="1057" y="790" fill="#d6a541" font-size="11.5">72%</text>
+  <g transform="translate(1093 780) scale(0.5)"><defs><linearGradient id="agy-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE432"/><stop offset=".35" stop-color="#FC413D"/><stop offset=".65" stop-color="#00B95C"/><stop offset="1" stop-color="#3186FF"/></linearGradient></defs><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="url(#agy-grad)"/></g><rect x="1110" y="782" width="14" height="3" rx="1.5" fill="#25272b"/><rect x="1110" y="782" width="2.5" height="3" rx="1.5" fill="#a5a8ae"/><rect x="1110" y="787" width="14" height="3" rx="1.5" fill="#25272b"/><text x="1129" y="790" fill="#a5a8ae" font-size="11.5">18%</text>
+  <text x="1266" y="790" fill="#7d8089" font-size="11.5" text-anchor="end">⌘⇧P  commands</text>
+
+  <!-- dimmed behind the dialog -->
+  <rect width="1280" height="800" fill="#000" opacity="0.45"/>
+
+  <!-- the Settings dialog, 880 wide like Herdr's: its sections, then Features, Agents, App icon, Skills, Accounts, Automations, Files, Vault, Browser and Experimental -->
+  <g filter="url(#shadow)"><rect x="200" y="90" width="880" height="654" rx="12" fill="#202125" stroke="#303237"/></g>
+  <clipPath id="st-dialog"><rect x="200" y="90" width="880" height="654" rx="12"/></clipPath>
+  <g clip-path="url(#st-dialog)">
+  <rect x="390" y="91" width="1" height="652" fill="#303237"/>
+  <text x="220" y="128" fill="#e8e9eb" font-size="16" font-weight="600">Settings</text>
+  <g transform="translate(220 154.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/></g>
+  <text x="245" y="167" fill="#a5a8ae" font-size="13.5">Look</text>
+  <g transform="translate(220 188.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 16h10"/></g>
+  <text x="245" y="201" fill="#a5a8ae" font-size="13.5">Keyboard</text>
+  <g transform="translate(220 222.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></g>
+  <text x="245" y="235" fill="#a5a8ae" font-size="13.5">Machines</text>
+  <g transform="translate(220 256.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></g>
+  <text x="245" y="269" fill="#a5a8ae" font-size="13.5">Alerts</text>
+  <g transform="translate(220 290.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
+  <text x="245" y="303" fill="#a5a8ae" font-size="13.5">Updates</text>
+  <g transform="translate(220 324.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></g>
+  <text x="245" y="337" fill="#a5a8ae" font-size="13.5">Privacy</text>
+  <rect x="220" y="355" width="150" height="1" fill="#303237"/>
+  <g transform="translate(220 369.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"/><rect x="14" y="2" width="8" height="8" rx="1"/></g>
+  <text x="245" y="382" fill="#a5a8ae" font-size="13.5">Features</text>
+  <g transform="translate(220 398.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></g>
+  <text x="245" y="411" fill="#a5a8ae" font-size="13.5">Agents</text>
+  <g transform="translate(220 427.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></g>
+  <text x="245" y="440" fill="#a5a8ae" font-size="13.5">App icon</text>
+  <g transform="translate(220 456.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></g>
+  <text x="245" y="469" fill="#a5a8ae" font-size="13.5">Skills</text>
+  <g transform="translate(220 485.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></g>
+  <text x="245" y="498" fill="#a5a8ae" font-size="13.5">Accounts</text>
+  <g transform="translate(220 514.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12z"/></g>
+  <text x="245" y="527" fill="#a5a8ae" font-size="13.5">Automations</text>
+  <rect x="210" y="536" width="170" height="30" rx="7" fill="#2a2b30"/>
+  <g transform="translate(220 543.5) scale(0.625)" fill="none" stroke="#5b8def" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></g>
+  <text x="245" y="556" fill="#e8e9eb" font-size="13.5">Phone</text>
+  <g transform="translate(220 572.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+  <text x="245" y="585" fill="#a5a8ae" font-size="13.5">Files</text>
+  <g transform="translate(220 601.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></g>
+  <text x="245" y="614" fill="#a5a8ae" font-size="13.5">Secrets</text>
+  <g transform="translate(220 630.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></g>
+  <text x="245" y="643" fill="#a5a8ae" font-size="13.5">Browser</text>
+  <g transform="translate(220 659.5) scale(0.625)" fill="none" stroke="#7d8089" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/></g>
+  <text x="245" y="672" fill="#a5a8ae" font-size="13.5">Experimental</text>
+  <rect x="210" y="696" width="170" height="32" rx="7" fill="#2a2b30" stroke="#303237"/><text x="222" y="717" fill="#e8e9eb" font-size="13">Send feedback</text>
+  <!-- the page: the switch, the code (a plate as light as paper in every theme, 4 cells of margin), and what keeps the Mac awake -->
+  <text x="421" y="122" fill="#e8e9eb" font-size="13" font-weight="600">Phone</text>
+  <rect x="419" y="132" width="633" height="88" rx="11" fill="#1b1c20" stroke="#303237"/>
+  <text x="435" y="157" fill="#e8e9eb" font-size="13.5">Herdr on your phone</text>
+  <text x="435" y="177" fill="#a5a8ae" font-size="12">See what waits, open your sessions and answer, from an iPhone or an Android phone.</text>
+  <text x="435" y="197" fill="#a5a8ae" font-size="12">Keep running is on too, so automations run with Herdr closed.</text>
+  <rect x="1000" y="166" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="176" r="8" fill="#fff"/>
+  <text x="421" y="250" fill="#e8e9eb" font-size="13" font-weight="600">Phones</text>
+  <rect x="419" y="260" width="633" height="244" rx="11" fill="#1b1c20" stroke="#303237"/>
+  <rect x="435" y="276" width="212" height="212" rx="8" fill="#fff"/>
+  <path transform="translate(451 292) scale(4)" d="M0 0h7v1h-7zM9 0h2v1h-2zM14 0h3v1h-3zM19 0h1v1h-1zM22 0h2v1h-2zM28 0h4v1h-4zM33 0h1v1h-1zM36 0h1v1h-1zM38 0h7v1h-7zM0 1h1v1h-1zM6 1h1v1h-1zM9 1h1v1h-1zM11 1h1v1h-1zM13 1h3v1h-3zM18 1h1v1h-1zM20 1h1v1h-1zM23 1h2v1h-2zM26 1h2v1h-2zM31 1h2v1h-2zM35 1h1v1h-1zM38 1h1v1h-1zM44 1h1v1h-1zM0 2h1v1h-1zM2 2h3v1h-3zM6 2h1v1h-1zM8 2h2v1h-2zM11 2h3v1h-3zM16 2h4v1h-4zM23 2h1v1h-1zM27 2h7v1h-7zM35 2h1v1h-1zM38 2h1v1h-1zM40 2h3v1h-3zM44 2h1v1h-1zM0 3h1v1h-1zM2 3h3v1h-3zM6 3h1v1h-1zM8 3h1v1h-1zM10 3h9v1h-9zM20 3h4v1h-4zM30 3h2v1h-2zM35 3h2v1h-2zM38 3h1v1h-1zM40 3h3v1h-3zM44 3h1v1h-1zM0 4h1v1h-1zM2 4h3v1h-3zM6 4h1v1h-1zM8 4h1v1h-1zM10 4h1v1h-1zM13 4h1v1h-1zM17 4h1v1h-1zM19 4h7v1h-7zM28 4h4v1h-4zM34 4h3v1h-3zM38 4h1v1h-1zM40 4h3v1h-3zM44 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM10 5h4v1h-4zM15 5h1v1h-1zM17 5h1v1h-1zM20 5h1v1h-1zM24 5h1v1h-1zM26 5h2v1h-2zM31 5h3v1h-3zM38 5h1v1h-1zM44 5h1v1h-1zM0 6h7v1h-7zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM22 6h1v1h-1zM24 6h1v1h-1zM26 6h1v1h-1zM28 6h1v1h-1zM30 6h1v1h-1zM32 6h1v1h-1zM34 6h1v1h-1zM36 6h1v1h-1zM38 6h7v1h-7zM8 7h2v1h-2zM13 7h3v1h-3zM19 7h2v1h-2zM24 7h7v1h-7zM32 7h1v1h-1zM34 7h2v1h-2zM0 8h1v1h-1zM2 8h5v1h-5zM9 8h2v1h-2zM13 8h2v1h-2zM17 8h1v1h-1zM20 8h5v1h-5zM26 8h1v1h-1zM29 8h3v1h-3zM38 8h5v1h-5zM1 9h5v1h-5zM12 9h1v1h-1zM18 9h4v1h-4zM24 9h2v1h-2zM30 9h1v1h-1zM32 9h1v1h-1zM35 9h3v1h-3zM39 9h1v1h-1zM41 9h3v1h-3zM0 10h1v1h-1zM2 10h6v1h-6zM10 10h1v1h-1zM14 10h1v1h-1zM18 10h2v1h-2zM24 10h1v1h-1zM26 10h3v1h-3zM33 10h2v1h-2zM38 10h1v1h-1zM41 10h3v1h-3zM2 11h3v1h-3zM8 11h1v1h-1zM11 11h1v1h-1zM16 11h2v1h-2zM21 11h1v1h-1zM23 11h2v1h-2zM28 11h1v1h-1zM30 11h6v1h-6zM37 11h2v1h-2zM40 11h1v1h-1zM42 11h1v1h-1zM0 12h3v1h-3zM4 12h4v1h-4zM12 12h1v1h-1zM15 12h5v1h-5zM21 12h6v1h-6zM29 12h1v1h-1zM31 12h1v1h-1zM33 12h1v1h-1zM37 12h1v1h-1zM44 12h1v1h-1zM0 13h1v1h-1zM2 13h1v1h-1zM4 13h1v1h-1zM8 13h1v1h-1zM15 13h2v1h-2zM22 13h1v1h-1zM25 13h1v1h-1zM29 13h3v1h-3zM35 13h3v1h-3zM40 13h1v1h-1zM42 13h1v1h-1zM44 13h1v1h-1zM0 14h2v1h-2zM3 14h2v1h-2zM6 14h1v1h-1zM9 14h2v1h-2zM12 14h1v1h-1zM15 14h1v1h-1zM20 14h5v1h-5zM26 14h1v1h-1zM28 14h1v1h-1zM31 14h4v1h-4zM36 14h1v1h-1zM38 14h1v1h-1zM40 14h2v1h-2zM43 14h1v1h-1zM0 15h1v1h-1zM2 15h2v1h-2zM5 15h1v1h-1zM11 15h1v1h-1zM13 15h2v1h-2zM17 15h3v1h-3zM22 15h5v1h-5zM28 15h3v1h-3zM32 15h1v1h-1zM36 15h2v1h-2zM40 15h1v1h-1zM42 15h1v1h-1zM44 15h1v1h-1zM0 16h3v1h-3zM4 16h1v1h-1zM6 16h1v1h-1zM9 16h1v1h-1zM17 16h2v1h-2zM20 16h2v1h-2zM23 16h1v1h-1zM25 16h1v1h-1zM30 16h1v1h-1zM34 16h1v1h-1zM43 16h2v1h-2zM3 17h2v1h-2zM7 17h2v1h-2zM10 17h3v1h-3zM14 17h2v1h-2zM25 17h1v1h-1zM29 17h3v1h-3zM33 17h1v1h-1zM36 17h2v1h-2zM40 17h5v1h-5zM1 18h1v1h-1zM5 18h2v1h-2zM8 18h1v1h-1zM11 18h1v1h-1zM16 18h3v1h-3zM20 18h2v1h-2zM24 18h1v1h-1zM26 18h4v1h-4zM33 18h3v1h-3zM38 18h1v1h-1zM40 18h2v1h-2zM43 18h1v1h-1zM0 19h1v1h-1zM4 19h1v1h-1zM8 19h1v1h-1zM10 19h2v1h-2zM15 19h1v1h-1zM17 19h1v1h-1zM19 19h1v1h-1zM21 19h1v1h-1zM23 19h1v1h-1zM26 19h1v1h-1zM28 19h1v1h-1zM32 19h2v1h-2zM36 19h2v1h-2zM39 19h2v1h-2zM42 19h1v1h-1zM0 20h1v1h-1zM2 20h7v1h-7zM12 20h2v1h-2zM16 20h9v1h-9zM30 20h1v1h-1zM34 20h1v1h-1zM36 20h5v1h-5zM43 20h1v1h-1zM0 21h1v1h-1zM2 21h3v1h-3zM8 21h2v1h-2zM11 21h1v1h-1zM13 21h3v1h-3zM20 21h1v1h-1zM24 21h2v1h-2zM29 21h3v1h-3zM35 21h2v1h-2zM40 21h1v1h-1zM42 21h1v1h-1zM44 21h1v1h-1zM0 22h1v1h-1zM2 22h3v1h-3zM6 22h1v1h-1zM8 22h1v1h-1zM10 22h1v1h-1zM13 22h1v1h-1zM16 22h1v1h-1zM18 22h3v1h-3zM22 22h1v1h-1zM24 22h1v1h-1zM26 22h1v1h-1zM28 22h1v1h-1zM31 22h1v1h-1zM33 22h2v1h-2zM36 22h1v1h-1zM38 22h1v1h-1zM40 22h1v1h-1zM42 22h2v1h-2zM1 23h4v1h-4zM8 23h1v1h-1zM10 23h3v1h-3zM14 23h2v1h-2zM17 23h4v1h-4zM24 23h2v1h-2zM27 23h3v1h-3zM31 23h4v1h-4zM36 23h1v1h-1zM40 23h1v1h-1zM42 23h1v1h-1zM3 24h9v1h-9zM13 24h4v1h-4zM18 24h1v1h-1zM20 24h7v1h-7zM31 24h1v1h-1zM35 24h7v1h-7zM43 24h1v1h-1zM1 25h5v1h-5zM7 25h7v1h-7zM16 25h4v1h-4zM21 25h2v1h-2zM24 25h1v1h-1zM28 25h4v1h-4zM36 25h1v1h-1zM39 25h1v1h-1zM41 25h1v1h-1zM2 26h1v1h-1zM4 26h3v1h-3zM8 26h5v1h-5zM14 26h2v1h-2zM18 26h1v1h-1zM20 26h3v1h-3zM26 26h1v1h-1zM29 26h1v1h-1zM31 26h1v1h-1zM34 26h1v1h-1zM36 26h1v1h-1zM40 26h4v1h-4zM1 27h1v1h-1zM3 27h1v1h-1zM7 27h2v1h-2zM10 27h1v1h-1zM14 27h1v1h-1zM16 27h1v1h-1zM23 27h2v1h-2zM27 27h3v1h-3zM32 27h1v1h-1zM34 27h2v1h-2zM38 27h1v1h-1zM40 27h3v1h-3zM3 28h1v1h-1zM6 28h11v1h-11zM25 28h1v1h-1zM27 28h1v1h-1zM29 28h1v1h-1zM34 28h1v1h-1zM38 28h1v1h-1zM40 28h2v1h-2zM43 28h1v1h-1zM0 29h1v1h-1zM8 29h1v1h-1zM10 29h2v1h-2zM13 29h1v1h-1zM18 29h1v1h-1zM20 29h1v1h-1zM22 29h2v1h-2zM25 29h1v1h-1zM30 29h2v1h-2zM36 29h1v1h-1zM41 29h1v1h-1zM44 29h1v1h-1zM2 30h1v1h-1zM5 30h2v1h-2zM8 30h1v1h-1zM10 30h3v1h-3zM15 30h1v1h-1zM18 30h2v1h-2zM22 30h1v1h-1zM26 30h2v1h-2zM31 30h1v1h-1zM33 30h3v1h-3zM37 30h1v1h-1zM39 30h5v1h-5zM0 31h1v1h-1zM3 31h1v1h-1zM8 31h1v1h-1zM10 31h1v1h-1zM12 31h1v1h-1zM14 31h1v1h-1zM16 31h1v1h-1zM18 31h3v1h-3zM23 31h2v1h-2zM26 31h3v1h-3zM30 31h1v1h-1zM32 31h1v1h-1zM34 31h2v1h-2zM38 31h1v1h-1zM40 31h4v1h-4zM1 32h4v1h-4zM6 32h3v1h-3zM10 32h2v1h-2zM16 32h5v1h-5zM25 32h1v1h-1zM31 32h1v1h-1zM39 32h2v1h-2zM44 32h1v1h-1zM0 33h3v1h-3zM5 33h1v1h-1zM7 33h1v1h-1zM9 33h1v1h-1zM16 33h1v1h-1zM19 33h5v1h-5zM25 33h1v1h-1zM27 33h1v1h-1zM29 33h3v1h-3zM37 33h1v1h-1zM41 33h1v1h-1zM44 33h1v1h-1zM4 34h1v1h-1zM6 34h1v1h-1zM8 34h1v1h-1zM12 34h1v1h-1zM15 34h3v1h-3zM21 34h1v1h-1zM25 34h4v1h-4zM31 34h5v1h-5zM39 34h5v1h-5zM1 35h4v1h-4zM8 35h1v1h-1zM15 35h1v1h-1zM20 35h1v1h-1zM24 35h5v1h-5zM30 35h1v1h-1zM32 35h1v1h-1zM34 35h2v1h-2zM38 35h1v1h-1zM40 35h3v1h-3zM44 35h1v1h-1zM0 36h1v1h-1zM3 36h2v1h-2zM6 36h2v1h-2zM9 36h1v1h-1zM11 36h2v1h-2zM20 36h8v1h-8zM29 36h3v1h-3zM34 36h1v1h-1zM36 36h5v1h-5zM43 36h2v1h-2zM8 37h3v1h-3zM12 37h1v1h-1zM14 37h2v1h-2zM17 37h1v1h-1zM20 37h1v1h-1zM24 37h2v1h-2zM27 37h1v1h-1zM29 37h2v1h-2zM35 37h2v1h-2zM40 37h1v1h-1zM42 37h1v1h-1zM44 37h1v1h-1zM0 38h7v1h-7zM9 38h1v1h-1zM12 38h1v1h-1zM17 38h1v1h-1zM19 38h2v1h-2zM22 38h1v1h-1zM24 38h1v1h-1zM26 38h1v1h-1zM29 38h1v1h-1zM31 38h1v1h-1zM33 38h2v1h-2zM36 38h1v1h-1zM38 38h1v1h-1zM40 38h1v1h-1zM43 38h1v1h-1zM0 39h1v1h-1zM6 39h1v1h-1zM8 39h1v1h-1zM10 39h2v1h-2zM14 39h1v1h-1zM20 39h1v1h-1zM24 39h3v1h-3zM28 39h3v1h-3zM32 39h2v1h-2zM36 39h1v1h-1zM40 39h1v1h-1zM42 39h3v1h-3zM0 40h1v1h-1zM2 40h3v1h-3zM6 40h1v1h-1zM8 40h1v1h-1zM11 40h3v1h-3zM15 40h4v1h-4zM20 40h6v1h-6zM30 40h2v1h-2zM34 40h7v1h-7zM43 40h2v1h-2zM0 41h1v1h-1zM2 41h3v1h-3zM6 41h1v1h-1zM8 41h2v1h-2zM11 41h1v1h-1zM15 41h3v1h-3zM21 41h1v1h-1zM23 41h1v1h-1zM25 41h1v1h-1zM29 41h2v1h-2zM33 41h1v1h-1zM38 41h3v1h-3zM42 41h3v1h-3zM0 42h1v1h-1zM2 42h3v1h-3zM6 42h1v1h-1zM8 42h1v1h-1zM10 42h2v1h-2zM14 42h1v1h-1zM16 42h1v1h-1zM19 42h1v1h-1zM24 42h1v1h-1zM26 42h2v1h-2zM32 42h5v1h-5zM41 42h1v1h-1zM43 42h1v1h-1zM0 43h1v1h-1zM6 43h1v1h-1zM10 43h1v1h-1zM15 43h2v1h-2zM20 43h1v1h-1zM22 43h2v1h-2zM25 43h5v1h-5zM32 43h1v1h-1zM34 43h4v1h-4zM39 43h4v1h-4zM0 44h7v1h-7zM8 44h1v1h-1zM10 44h5v1h-5zM17 44h1v1h-1zM19 44h1v1h-1zM23 44h2v1h-2zM26 44h1v1h-1zM29 44h3v1h-3zM33 44h3v1h-3zM38 44h1v1h-1zM40 44h1v1h-1zM43 44h1v1h-1z" fill="#000" shape-rendering="crispEdges"/>
+  <text x="671" y="344" fill="#e8e9eb" font-size="13.5">Scan this with the Herdr app on your phone</text>
+  <text x="671" y="368" fill="#a5a8ae" font-size="12">It works once, for one phone.</text>
+  <text x="671" y="390" fill="#a5a8ae" font-size="12">Ends in 4:32</text>
+  <rect x="671" y="404" width="66" height="28" rx="7" fill="#2a2b30" stroke="#303237"/>
+  <text x="704" y="422.5" fill="#e8e9eb" font-size="13" text-anchor="middle">Cancel</text>
+  <rect x="419" y="534" width="633" height="216" rx="11" fill="#1b1c20" stroke="#303237"/>
+  <text x="435" y="559" fill="#e8e9eb" font-size="13.5">Keep this Mac awake</text>
+  <text x="435" y="579" fill="#a5a8ae" font-size="12">While it's plugged in and its lid is open. The screen still goes off and locks.</text>
+  <text x="435" y="599" fill="#a5a8ae" font-size="12">Off: when this Mac sleeps, it doesn't answer your phone.</text>
+  <rect x="1000" y="568" width="36" height="20" rx="10" fill="#2a2b30"/><circle cx="1010" cy="578" r="8" fill="#7d8089"/>
+  <path d="M419 622H1052" stroke="#303237"/>
+  <text x="435" y="647" fill="#e8e9eb" font-size="13.5">Workspaces on the phone</text>
+  <text x="435" y="667" fill="#a5a8ae" font-size="12">2 of 3. Initech is off.</text>
+  <path d="M1025 650l5 5-5 5" fill="none" stroke="#7d8089" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M419 684H1052" stroke="#303237"/>
+  <text x="435" y="709" fill="#e8e9eb" font-size="13.5">What phones did</text>
+  <text x="435" y="729" fill="#a5a8ae" font-size="12">Nothing yet</text>
+  <path d="M1025 712l5 5-5 5" fill="none" stroke="#7d8089" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
