@@ -55,7 +55,7 @@ export async function answer(host, cmd, args, at) {
   const own = ours(host, words);
   const before = own ? words.slice(0, own.at) : [], c = before.indexOf("-c");
   if (own && (c < 0 ? before.every((w) => /^[A-Z_]+=/.test(w) || /^(env|node|sh)$/.test(base(w))) : /^(unset [\w ]+; )?exec node "\$@"$/.test(before[c + 1] ?? ""))) {
-    const done = await command(host, own, { cwd: at.cwd, env: at.env, program: (x, a, o) => now(host, x, a, { ...at, ...o }) ?? none() });
+    const done = await host.als.run({ ...host.here, view: null }, () => command(host, own, { cwd: at.cwd, env: at.env, program: (x, a, o) => now(host, x, a, { ...at, ...o }) ?? none() }));
     return done.none ? none(done.note) : done;
   }
   return now(host, cmd, args, at) ?? none();

@@ -38,8 +38,9 @@ function answer(spec, parent) {
   throw new Error(`${shortFile(parent)} imports "${spec}", which the stand-in doesn't have (it has ${STAND_INS.join(", ")} and the mod's own files)`);
 }
 
-// What a mod's file sees instead of Node's own: gone, as in Herdr, or this run's.
-const GONE = ["process", "Buffer", "setImmediate", "clearImmediate", "TextEncoder", "WebSocket", "EventSource", "BroadcastChannel", "Worker", "navigator", "performance", "module", "exports"];
+// What a mod's file sees instead of Node's own: what the engine doesn't have either, and what leads to this computer (the
+// engine has a `process` and a `Buffer` too; no mod uses them, and Node's process is the way to everything).
+const GONE = ["process", "Buffer", "setImmediate", "clearImmediate", "structuredClone", "TextEncoder", "TextDecoder", "AbortController", "AbortSignal", "Intl", "WebAssembly", "WebSocket", "EventSource", "BroadcastChannel", "MessageChannel", "MessagePort", "MessageEvent", "Event", "EventTarget", "CustomEvent", "Headers", "Request", "Response", "FormData", "ReadableStream", "WritableStream", "TransformStream", "CompressionStream", "DecompressionStream", "Worker", "navigator", "Navigator", "performance", "Performance", "reportError", "module", "exports"];
 const OURS = ["globalThis", "global", "Date", "fetch", "localStorage", "console", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "require", "Function"];
 // On the file's first line, so its line numbers stay true. A name the file declares itself is left to it. The same text for
 // every run (a run is told apart by the file's address), kept: a second run in this process reads no file again.
@@ -108,7 +109,22 @@ export async function bring(url) {
     return m;
   };
   const m = get(url);
-  if (m.status === "unlinked") await m.link((spec, from) => get(answer(spec, from.identifier).url));
-  if (m.status !== "evaluated") await m.evaluate();
+  try {
+    if (m.status === "unlinked") await m.link((spec, from) => get(answer(spec, from.identifier).url));
+    if (m.status !== "evaluated") await m.evaluate();
+  } catch (e) { throw placed(e, [...made.keys()]); }
   return m.namespace;
+}
+// A name that isn't exported: Node's own loader says which file asked, this one doesn't. Put where a stack has it.
+function placed(e, files) {
+  const [, spec, name] = /module '([^']+)' does not provide an export named '([^']+)'/.exec(e?.message ?? "") ?? [];
+  if (!spec || /\?drive=[\w-]+(&tool=\d+)?:\d+/.test(e.stack ?? "")) return e;
+  for (const at of files.filter((f) => !f.startsWith("drive:"))) {
+    const text = dress(at);
+    for (const m of text.matchAll(/(?<=^|; )(?:import|export)\b([^;"']*?)\bfrom\s*["']([^"']+)["']/gm)) {
+      const i = m[1].search(new RegExp(`(^|[^\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`));
+      if (m[2] === spec && i >= 0) { e.stack = `${at}:${text.slice(0, m.index).split("\n").length + m[1].slice(0, i + 1).split("\n").length - 1}\n${e.stack}`; return e; }
+    }
+  }
+  return e;
 }

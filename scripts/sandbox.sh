@@ -25,25 +25,36 @@
 # drive is scripts/drive.mjs's commands on this window, for how a screen really looks: the same steps (press <id>, right,
 # double, type <id> <text>, key <name>, wait <ms>, look) and the same lines, from Herdr's own engine.
 #   --shot <file.png>    the window's picture after the last step
-#   --fresh              the demo as it was first; without it, what an earlier press changed stays changed
+#   --fresh              the demo as it was first: its window closes and opens again, behind the others. Without it, what
+#                        an earlier press changed stays changed
 #   --live               your live mods, as `sync` brought them (else: the mods of the checkout this script is in)
 #   --props, --workspace, --all, --json    as in scripts/drive.mjs
 # It writes only in the sandbox's folder: its driver goes into the sandbox's copies of the mods, until `sync` or `down`.
 # A press is a real one there: the sandbox's files, repos and windows change. What would reach you or the world is held
 # back and listed: opening links, the clipboard, the Trash, sounds, notices on your desktop, `git push`, gh (answered from the demo's pull requests),
-# launchd, the keychain, curl, wget, ssh, and starting an agent. What fetches from GitHub reads bare repos beside its home.
+# launchd, curl, wget, ssh, and starting an agent. Secrets keeps its key in a file there, not in your keychain. What fetches from GitHub reads bare repos beside its home.
 #
 # Agents aren't signed in there (it has another HOME): Claude stops at its
 # first-run questions, which is enough to see a run start, show in its tab and
 # be told apart from one that's working. gh isn't signed in either: test GitHub
 # against a throwaway workspace in the real setup.
-# HERDR_WS_SANDBOX picks another folder than /tmp/herdr-ws-sandbox.
+# It's in /tmp/herdr-ws-sandbox when a person runs this. An agent gets a folder of its own, named for its terminal and
+# checkout (`up` says which), and is refused in another agent's. HERDR_WS_SANDBOX picks another: nine characters at most
+# after /tmp/herdr-ws-sandbox-, or its core can't open its sockets.
 # HERDR_WS_SANDBOX_APP runs another Herdr.app (macOS), such as a copy made to
 # try the app icon setting on: it changes the bundle Herdr runs from.
 set -eu
 
-root=${HERDR_WS_SANDBOX:-/tmp/herdr-ws-sandbox}
 here=$(cd "$(dirname "$0")" && pwd)
+# Who runs this: an agent (its marks, or no terminal to type in) or a person; and from which terminal and checkout.
+agent=
+[ -n "${CLAUDECODE:-}${AI_AGENT:-}${CLAUDE_CODE_ENTRYPOINT:-}${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}${GEMINI_CLI:-}${OPENCODE:-}" ] && agent=1
+[ -t 0 ] || [ -t 1 ] || agent=1
+me="${HC_TERMINAL_ID:-${TERM_SESSION_ID:-no terminal}} in ${here%/scripts}"
+# An agent's own sandbox is named for its terminal and checkout, so two never meet in one; a person has the plain one.
+if [ -n "${HERDR_WS_SANDBOX:-}" ]; then root=$HERDR_WS_SANDBOX
+elif [ -n "$agent" ]; then root=/tmp/herdr-ws-sandbox-$(printf %s "$me" | cksum | awk '{ printf "%x", $1 }')
+else root=/tmp/herdr-ws-sandbox; fi
 live=${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app
 bin=$(command -v herdr-app) || { echo "sandbox: herdr-app isn't on PATH" >&2; exit 1; }
 path=$PATH
@@ -52,9 +63,43 @@ export HOME="$root/home"
 export HC_SESSION=ws-sandbox HERDR_APP_HOME="$HOME/.config/herdr-app" HERDR_APP_NO_SOUND=1
 export PATH="$HERDR_APP_HOME/mods/ws-switcher/bin:$path"
 # Started by an agent, its window would hand the agent's marks on to every program its mods run.
+export HERDR_VAULT_KEY=file # Secrets keeps its key in a file of the sandbox's, not in your keychain
 unset XDG_CONFIG_HOME XDG_STATE_HOME HC_SOCKET HERDR_ENV CLAUDECODE AI_AGENT CLAUDE_CODE_ENTRYPOINT
 
 running() { herdr-app status >/dev/null 2>&1; }
+
+# Whose sandbox this is, written down by the first `up` (the shell makes the file only when there's none). Another agent
+# that names the same folder is refused, before it changes, drives or deletes what the first one is trying.
+owned() {
+  who=$(cat "$root/owner" 2>/dev/null) || return 0
+  [ -z "$agent" ] || [ "$who" = "$me" ] && return 0
+  echo "sandbox: $root is another agent's ($who). Leave HERDR_WS_SANDBOX unset for one of your own." >&2
+  exit 1
+}
+own() { mkdir -p "$root"; (set -C; printf '%s\n' "$me" >"$root/owner") 2>/dev/null || true; owned; }
+
+start() {
+  real=$(readlink "$bin" 2>/dev/null || echo "$bin"); app=${HERDR_WS_SANDBOX_APP:-${real%/Contents/MacOS/*}}
+  if [ "$(uname)" = Darwin ] && [ -d "$app" ] && [ "$app" != "$real" ]; then
+    # -g: it doesn't come to the front. -n: beside the Herdr that's already open.
+    open -g -n -a "$app" --env "HOME=$HOME" --env "HC_SESSION=$HC_SESSION" --env "HERDR_APP_HOME=$HERDR_APP_HOME" --env HERDR_APP_NO_SOUND=1 --env HERDR_VAULT_KEY=file --env "PATH=$PATH"
+  else
+    nohup herdr-app >"$root/window.log" 2>&1 &
+  fi
+  i=0; until running; do i=$((i + 1)); [ "$i" -gt 120 ] && { echo "sandbox: its window didn't come up" >&2; exit 1; }; sleep 0.25; done
+}
+
+# The demo as it was before anything was pressed. Its window closes and opens again: what Herdr and the mods remember (a
+# merge, the bell, what was read) is in the window's own state, which goes too. The core and its terminals stay.
+fresh() {
+  [ -e "$root/long.made" ] && { echo "sandbox: it holds the long lists (sandbox.sh long --undo first)" >&2; exit 1; }
+  herdr-app do app.quit >/dev/null 2>&1 || true
+  i=0; while running; do i=$((i + 1)); [ "$i" -gt 60 ] && { echo "sandbox: its window didn't close" >&2; exit 1; }; sleep 0.25; done
+  rm -rf "$HERDR_APP_HOME/shared.json" "$HERDR_APP_HOME/data"
+  node "$here/drive/sandbox.mjs" "$root" again
+  demo
+  start
+}
 
 sync() {
   mkdir -p "$HERDR_APP_HOME"
@@ -171,32 +216,29 @@ unlong() {
 }
 
 case ${1:-} in
-  long) if [ "${2:-}" = "--undo" ]; then unlong; else long; fi ;;
+  long) owned; if [ "${2:-}" = "--undo" ]; then unlong; else long; fi ;;
   up)
-    sync; demo
+    own; sync; demo
     if running; then echo "sandbox: its window is open already"; exit 0; fi
-    real=$(readlink "$bin" 2>/dev/null || echo "$bin"); app=${HERDR_WS_SANDBOX_APP:-${real%/Contents/MacOS/*}}
-    if [ "$(uname)" = Darwin ] && [ -d "$app" ] && [ "$app" != "$real" ]; then
-      # -g: it doesn't come to the front. -n: beside the Herdr that's already open.
-      open -g -n -a "$app" --env "HOME=$HOME" --env "HC_SESSION=$HC_SESSION" --env "HERDR_APP_HOME=$HERDR_APP_HOME" --env HERDR_APP_NO_SOUND=1 --env "PATH=$PATH"
-    else
-      nohup herdr-app >"$root/window.log" 2>&1 &
-    fi
-    i=0; until running; do i=$((i + 1)); [ "$i" -gt 60 ] && { echo "sandbox: its window didn't come up" >&2; exit 1; }; sleep 0.5; done
+    start
     node "$here/drive/sandbox.mjs" "$root" spaces || echo "sandbox: its demo has no spaces or agents" >&2
     echo "sandbox: up in $root (workspaces Acme and Blog)"
     ;;
-  sync) sync ;;
+  sync) owned; sync ;;
   drive)
     shift
     running || { echo "sandbox: it isn't up, so there's no window to drive (sandbox.sh up first)" >&2; exit 1; }
+    owned
+    # A picture's path counts from where you are. --compare always starts from the demo as it was.
+    for a; do case $a in --fresh | --compare) fresh; break ;; esac; done
     exec node "$here/drive/sandbox.mjs" "$root" drive "$@"
     ;;
   app) shift; exec herdr-app "$@" ;;
   hc) shift; exec hc "$@" ;;
   run) shift; exec "$@" ;;
-  quit) running && herdr-app do app.quit >/dev/null 2>&1 || true ;;
+  quit) owned; running && herdr-app do app.quit >/dev/null 2>&1 || true ;;
   down)
+    owned
     if running; then herdr-app do app.quit >/dev/null 2>&1 || true; fi
     [ -e "$HOME/.herdr/runner/switch" ] && echo off >"$HOME/.herdr/runner/switch"
     hc server stop >/dev/null 2>&1 || true

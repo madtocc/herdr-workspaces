@@ -79,7 +79,7 @@ exec '${real[0]}' "$@"`);
   sh("gh", `WS_DRIVE_DIR='${dir}' exec '${process.execPath}' '${join(HERE, "gh.mjs")}' "$@"`);
   // hc: the sandbox's own core, but no agent is started on it.
   sh("hc", `case $1 in run) for a; do case \${a##*/} in ${String(AGENT.source).replace(/^\^\(|\)\$$/g, "")}) ${held}; echo '{"address":"t0","id":"held"}'; exit 0 ;; esac; done ;; esac\nexec '${real[1]}' "$@"`);
-  sh("../run", `PATH='${bin}':"$PATH"; export PATH; unset CLAUDECODE AI_AGENT CLAUDE_CODE_ENTRYPOINT; exec "$@"`);
+  sh("../run", `PATH='${bin}':"$PATH"; export PATH; HERDR_VAULT_KEY=file; export HERDR_VAULT_KEY; unset CLAUDECODE AI_AGENT CLAUDE_CODE_ENTRYPOINT; exec "$@"`);
 }
 const walk = (at) => readdirSync(at, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(at, e.name)).map((f) => join(e.name, f)) : [e.name]));
 const same = (path, text) => existsSync(path) && readFileSync(path).equals(Buffer.from(text));
@@ -177,7 +177,6 @@ async function drive(args) {
   if (!existsSync(join(PACKAGE, "mods", mod, "main.js"))) stop(`there's no mod named ${mod}. In mods/: ${modsIn().join(", ")}`);
   if (typeof steps === "string") stop(steps);
   if (o.shot && !/\.png$/.test(o.shot)) stop("--shot takes a file that ends in .png");
-  if (o.fresh) await again();
   await ready(o);
   heldNow();
   await ask({ ...opening(mod, o.props ? JSON.parse(o.props) : undefined), ...(o.workspace ? { active: o.workspace } : {}) });
@@ -207,9 +206,7 @@ async function drive(args) {
 
 // --- both ways --------------------------------------------------------------------------------------------------------------
 async function compare(only, o) {
-  await again();
   await ready(o);
-  await sleep(2500); // the screens read the demo again as its files change
   const made = JSON.parse(readFileSync(join(dir, "demo.json"), "utf8"));
   // The stand-in on what the window has at that moment: its files, its clock, its spaces, agents and terminals. (Not what
   // its switcher keeps for itself: the stand-in's own would take the window's for another window, in charge.)
@@ -253,12 +250,12 @@ function writeAll() {
   put(join(dir, "github.json"), JSON.stringify(github));
   put(join(dir, "demo.json"), JSON.stringify({ now }));
 }
-// The demo as it was before anything was pressed: its workspaces, repos and pull requests written again.
-async function again() {
+// The demo as it was before anything was pressed: its workspaces, repos and pull requests written again (sandbox.sh's
+// fresh() closes the window first, and opens it after).
+function again() {
   mine();
-  if (existsSync(join(ROOT, "long.made"))) stop("it holds the long lists: `sandbox.sh long --undo` first");
   const was = JSON.parse(readFileSync(join(dir, "demo.json"), "utf8"));
-  for (const p of ["work", ".herdr/workspaces/acme", ".herdr/workspaces/blog", ".herdr/notifications.json", ".herdr/runner"]) rmSync(join(home, p), { recursive: true, force: true });
+  for (const p of ["work", ".herdr/workspaces", ".herdr/notifications.json", ".herdr/runner", ".herdr/windows", ".herdr/cache"]) rmSync(join(home, p), { recursive: true, force: true });
   rmSync(join(ROOT, "remotes"), { recursive: true, force: true });
   writeAll();
   put(join(dir, "demo.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "demo.json"), "utf8")), tabs: was.tabs }));
@@ -288,6 +285,7 @@ async function spaces() {
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) try {
   if (verb === "demo") writeAll();
+  else if (verb === "again") again();
   else if (verb === "spaces") await spaces();
   else if (verb === "drive") await drive(argv);
   else stop("run it through scripts/sandbox.sh");

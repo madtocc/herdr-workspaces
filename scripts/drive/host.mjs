@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { runs, install, bring, shortFile } from "./load.mjs";
 import { El, makers, finish, isRow, walk } from "./elements.mjs";
 import { Person } from "./person.mjs";
-import { Files, gone } from "./files.mjs";
+import { Files, norm, up } from "./files.mjs";
 import { answer, isRead } from "./programs.mjs";
 import { toolModule, toolGlobals } from "./commands.mjs";
 
@@ -35,6 +35,30 @@ const oneLine = (s, n = 160) => { const l = String(s).replace(/\s+/g, " ").trim(
 export const quoted = (a, i, all) => (all?.[i - 1] === "-c" && a.length > 200 ? `'${a.trim().split("\n")[0].slice(0, 80)}…'` : /^[\w@%+=:,./~^{}-]+$/.test(a) ? a : `'${a}'`);
 // Every promise that can go on has gone on: a tick comes only then. Not setImmediate, which goes round Node's event loop
 // for each of a screen's hundreds of turns, and waits there on a busy computer.
+const LIMIT = 1024 * 1024; // of a text file that Herdr reads or writes for a mod
+// The engine's own words for a number and a date: it has no languages, so what a mod asks for ("en-GB", { weekday: "short" })
+// changes nothing, and names sort by their letters' codes. (Measured in Herdr 0.1.21; tests/engine.test.mjs has the answers.)
+const p2 = (n) => String(n).padStart(2, "0");
+const WORDS = {
+  date: (d) => `${p2(d.getMonth() + 1)}/${p2(d.getDate())}/${String(d.getFullYear()).padStart(4, "0")}`,
+  time: (d) => `${p2(d.getHours() % 12 || 12)}:${p2(d.getMinutes())}:${p2(d.getSeconds())} ${d.getHours() < 12 ? "AM" : "PM"}`,
+};
+const dated = (f) => function () { return Number.isNaN(this.getTime()) ? "Invalid Date" : f(this); };
+// One store for every run: whose code is running, which run() below tells apart from this program's own.
+const RUNNING = new AsyncLocalStorage();
+// These belong to every number and text in the process, so they answer as the engine does only while a mod's code runs.
+let spoken = false;
+function speak() {
+  if (spoken) return;
+  spoken = true;
+  const inMod = () => Boolean(RUNNING.getStore()?.view);
+  const over = (proto, name, f) => { const was = proto[name]; Object.defineProperty(proto, name, { configurable: true, writable: true, value: { [name](...a) { return inMod() ? f(this.valueOf(), ...a) : was.apply(this, a); } }[name] }); };
+  over(Number.prototype, "toLocaleString", String);
+  over(BigInt.prototype, "toLocaleString", String);
+  over(String.prototype, "localeCompare", (a, b) => { const x = [...String(a).normalize()], y = [...String(b).normalize()]; for (let i = 0; i < x.length && i < y.length; i++) if (x[i] !== y[i]) return x[i].codePointAt(0) < y[i].codePointAt(0) ? -1 : 1; return Math.sign(x.length - y.length); });
+  over(String.prototype, "toLocaleUpperCase", (s) => s.toUpperCase());
+  over(String.prototype, "toLocaleLowerCase", (s) => s.toLowerCase());
+}
 const drained = () => new Promise((r) => process.nextTick(r));
 let count = 0;
 
@@ -42,6 +66,7 @@ export class Host extends Person {
   constructor(state, { mods, layout, only = false, size = null } = {}) {
     super();
     install();
+    speak();
     this.id = `${process.pid.toString(36)}-${++count}`;
     this.modsDir = mods;
     this.state = state;
@@ -52,7 +77,7 @@ export class Host extends Person {
     this.window = { width: 1280, height: 860, ...size };
     this.layout = layout;
     this.only = only;
-    this.als = new AsyncLocalStorage();
+    this.als = RUNNING;
     this.events = []; // what's due: { due, kind, what, fn, bg, mod }
     this.asks = [];
     this.errors = [];
@@ -194,7 +219,7 @@ export class Host extends Person {
     this.busy++;
     try {
       if (!existsSync(join(this.modsDir, mod, "main.js"))) throw new Error(`there's no mod named ${mod} in mods/`);
-      const m = await bring(`${this.modsUrl()}${mod}/main.js?drive=${this.id}`);
+      const m = await this.als.run({ ...this.here, view }, () => bring(`${this.modsUrl()}${mod}/main.js?drive=${this.id}`));
       if (typeof m.default !== "function") throw new Error(`mods/${mod}/main.js has no default export`);
       if (view.closed) return view;
       this.make(m.default, mod, props, view);
@@ -285,8 +310,10 @@ export class Host extends Person {
   }
   async exec(cmd, args = [], opts = {}) {
     if (typeof cmd !== "string" || !Array.isArray(args) || args.some((a) => typeof a !== "string")) throw new TypeError(`exec(command, args) expects words, not ${oneLine(JSON.stringify([cmd, args]))}`);
-    const cwd = opts?.cwd ? this.full(opts.cwd) : this.home;
+    const cwd = opts?.cwd ?? this.home;
     const a = this.ask("exec", [cmd, ...args].map(quoted).join(" "), { cmd, args, full: this.short([cmd, ...args].join(" ")), cwd: this.short(cwd), on: opts?.on ?? null });
+    // No "~" here, nor a folder that isn't there: Herdr can't start a program in it.
+    if (!String(cwd).startsWith("/") || !this.files.isDir(cwd)) { a.answered = null; a.note = `it can't start in ${this.short(cwd) || "no folder"}`; throw new Error(`\`herdr.exec\`: cannot run ${cmd}: No such file or directory (os error 2)`); }
     this.busy++;
     let r;
     try { r = await answer(this, cmd, args, { cwd, on: opts?.on ?? null }); } finally { this.busy--; }
@@ -363,7 +390,14 @@ export class Host extends Person {
       this.stores.set(mod, { getItem: (k) => m.get(String(k)) ?? null, setItem: (k, v) => { m.set(String(k), String(v)); }, removeItem: (k) => { m.delete(String(k)); }, clear: () => m.clear(), key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; }, flush: async () => {} });
     }
     const host = this, Real = Date;
-    this.Clock ??= class Date extends Real { constructor(...a) { if (a.length) super(...a); else super(host.now); } static now() { return host.now; } };
+    // The run's clock, for the package's own commands (Node runs those) and, with the engine's words, for the mods.
+    this.NodeClock ??= class Date extends Real { constructor(...a) { if (a.length) super(...a); else super(host.now); } static now() { return host.now; } };
+    if (!this.Clock) {
+      const { toDateString: day, toTimeString: hour } = Real.prototype, time = function () { return hour.call(this).replace(/ \(.*\)$/, ""); };
+      this.Clock = class Date extends this.NodeClock {};
+      const words = { toLocaleDateString: dated(WORDS.date), toLocaleTimeString: dated(WORDS.time), toLocaleString: dated((d) => `${WORDS.date(d)}, ${WORDS.time(d)}`), toTimeString: dated((d) => time.call(d)), toString: dated((d) => `${day.call(d)} ${time.call(d)}`) };
+      for (const [name, value] of Object.entries(words)) Object.defineProperty(this.Clock.prototype, name, { configurable: true, writable: true, value });
+    }
     const no = (name, use) => () => { throw new TypeError(`\`${name}\` is not available in Herdr: ${use}`); };
     const log = (...a) => { this.ask("log", oneLine(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" "), 400)); };
     this.world ??= { Date: this.Clock, console: { log, info: log, warn: log, error: log, debug: log }, window: { viewport_size: () => ({ ...this.window }), mouse_position: () => ({ x: this.window.width / 2, y: this.window.height / 2 }) } };
@@ -385,28 +419,49 @@ export class Host extends Person {
       return { ...makers, View: class View {}, ScrollHandle: scroll, VirtualListScrollHandle: scroll, InputState: state("Input"), TextareaState: state("Textarea"), EditorState: state("Editor") };
     }
     const files = this.files, full = (p) => this.full(p);
+    // What a mod's own file calls can reach: they read in the home and write in the app's folder, and nowhere else. A path
+    // that isn't absolute counts from there: "~/x" is a folder named "~", as in Herdr.
     if (name === "fs/promises") {
-      const wrote = (kind, p, content) => this.ask(kind, full(p), { content });
-      const m = {
-        readFile: (p, enc) => this.soon(`reading ${this.short(p)}`, () => { const t = files.read(full(p)); if (t === null) throw gone(p); return enc ? t : new TextEncoder().encode(t); }),
-        writeFile: (p, t) => { wrote("write", p, String(t)); return this.soon(`writing ${this.short(p)}`, () => files.write(full(p), t)); },
-        readdir: (p, o) => this.soon(`listing ${this.short(p)}`, () => { const l = files.list(full(p)); if (!l) throw gone(p); return o?.withFileTypes ? l.map((n) => ({ name: n, isDirectory: () => files.isDir(`${full(p)}/${n}`) })) : l; }),
-        exists: (p) => this.soon(`looking for ${this.short(p)}`, () => files.has(full(p))),
-        unlink: (p) => { wrote("delete", p); return this.soon(`deleting ${this.short(p)}`, () => { if (!files.remove(full(p))) throw gone(p); }); },
-        rmdir: (p) => { wrote("delete", p); return this.soon(`deleting ${this.short(p)}`, () => { if (files.list(full(p))?.length) throw new Error(`Directory not empty: ${p}`); if (!files.remove(full(p))) throw gone(p); }); },
-        mkdir: (p) => this.soon(`making ${this.short(p)}`, () => { files.mkdir(full(p)); }),
+      const at = (p, access) => {
+        const root = access === "read" ? this.home : this.app, path = norm(String(p).startsWith("/") ? String(p) : `${root}/${p}`);
+        if (path !== root && !path.startsWith(`${root}/`)) throw new TypeError(`\`${path}\` is outside every granted ${access} root; add its directory to capabilities.fs.${access} in the manifest`);
+        return path;
       };
-      return m;
+      const cannot = (what, path, access, why = "No such file or directory (os error 2)") => new Error(`cannot ${what} \`${path.slice((access === "read" ? this.home : this.app).length + 1)}\`: ${why}`);
+      const change = (kind, p, content) => { const path = at(p, "write"); this.ask(kind, path, { content }); return path; };
+      return {
+        readFile: (p, enc) => { const path = at(p, "read"); return this.soon(`reading ${this.short(path)}`, () => { const t = files.read(path); if (t === null) throw cannot("read", path, "read", files.isDir(path) ? "Is a directory (os error 21)" : undefined); return enc ? t : new TextEncoder().encode(t); }); },
+        writeFile: (p, t) => { const path = change("write", p, String(t)); return this.soon(`writing ${this.short(path)}`, () => { if (!files.isDir(up(path))) throw cannot("write", path, "write"); files.write(path, t); }); },
+        readdir: (p, o) => { const path = at(p, "read"); return this.soon(`listing ${this.short(path)}`, () => { const l = files.list(path); if (!l) throw cannot("list", path, "read", files.has(path) ? "Not a directory (os error 20)" : undefined); return o?.withFileTypes ? l.map((n) => ({ name: n, isDirectory: () => files.isDir(`${path}/${n}`) })) : l; }); },
+        exists: (p) => { const path = at(p, "read"); return this.soon(`looking for ${this.short(path)}`, () => files.has(path)); },
+        unlink: (p) => { const path = change("delete", p); return this.soon(`deleting ${this.short(path)}`, () => { if (!files.has(path)) throw cannot("remove", path, "write"); if (files.isDir(path)) throw cannot("remove", path, "write", "Operation not permitted (os error 1)"); files.remove(path); }); },
+        rmdir: (p) => { const path = change("delete", p); return this.soon(`deleting ${this.short(path)}`, () => { const l = files.list(path); if (!l || l.length) throw cannot("remove", path, "write", l ? "Directory not empty (os error 66)" : undefined); files.remove(path); }); },
+        mkdir: (p, o) => { const path = at(p, "write"); return this.soon(`making ${this.short(path)}`, () => { if (o?.recursive) { files.mkdir(path); return; } if (files.has(path)) throw cannot("create", path, "write", "File exists (os error 17)"); if (!files.isDir(up(path))) throw cannot("create", path, "write"); files.mkdir(path); }); },
+      };
     }
     const live = (k) => () => copy(this.state[k] ?? []);
     const agent = (key, label, color) => ({ key, name: label, icon: `icons/${key}.svg`, tint: true, tile: null, color, shell: false, agent: true, run: [key], installed: true });
     return {
       exec: (c, a, o) => this.exec(c, a, o), hc: (a) => this.exec("hc", a),
       home: () => this.home, appHome: () => this.app, checking: () => false,
-      readTextFile: (p) => this.soon(`reading ${this.short(p)}`, () => files.read(full(p))),
+      // Herdr's own two take a path as it is, from anywhere: one with "~" or a relative one finds nothing, and can't be written.
+      readTextFile: (p) => this.soon(`reading ${this.short(p)}`, () => {
+        const path = String(p);
+        if (!path.startsWith("/")) return null;
+        if (files.isDir(path)) throw new Error("`herdr.readTextFile`: Not a regular file");
+        const t = files.read(path);
+        if (t !== null && Buffer.byteLength(t) > LIMIT) throw new Error("`herdr.readTextFile`: Text file exceeds 1 MiB");
+        return t;
+      }),
       writeTextFile: (p, text, expected) => {
-        const a = this.ask("write", full(p), { content: String(text) });
-        return this.soon(`writing ${this.short(p)}`, () => { if (files.read(full(p)) !== (expected ?? null)) { a.note = "refused: the file isn't what it was"; throw new Error(`stale snapshot: ${p}`); } files.write(full(p), text); return null; });
+        const path = String(p), a = this.ask("write", path, { content: String(text) }), no = (why, note) => { a.note = `refused: ${note}`; return new Error(`\`herdr.writeTextFile\`: ${why}`); };
+        return this.soon(`writing ${this.short(path)}`, () => {
+          if (Buffer.byteLength(String(text)) > LIMIT) throw no("Text file exceeds 1 MiB", "it's over 1 MiB");
+          if (!path.startsWith("/")) throw no("Read-only file system (os error 30)", "the path isn't absolute (Herdr doesn't know ~)");
+          if (files.read(path) !== (expected ?? null)) throw no("The file changed outside Herdr. Reload before saving; your draft is still here.", "the file isn't what it was");
+          files.write(path, text);
+          return null;
+        });
       },
       knownAgents: () => this.soon("the installed agents", () => copy(this.state.knownAgents ?? [agent("claude", "Claude Code", "#d97757"), agent("codex", "Codex", "#d7dae0")])),
       pickFolder: (o) => { this.ask("dialog", "the system's folder picker", { spec: copy(o ?? {}) }); return this.soon("the folder picker", () => (this.state.pickFolder ? full(this.state.pickFolder) : null)); },
@@ -431,8 +486,9 @@ export class Host extends Person {
       nextCommand: () => { const q = this.commands.get(mod) ?? { waiting: [], queue: [] }; this.commands.set(mod, q); return q.queue.length ? this.soon("a command", () => q.queue.shift()) : new Promise((r) => q.waiting.push(r)); },
       watchFolder: (path) => {
         let done;
+        if (!String(path).startsWith("/") || !files.has(path)) { const p = this.soon("watching a folder", () => { throw new Error(`\`herdr.watchFolder\`: ${path}: No such file or directory (os error 2)`); }); p.cancel = () => {}; return p; }
         const p = new Promise((r) => { done = r; }), seen = new Set();
-        const w = { path: this.full(path).replace(/\/$/, ""), touch(f) { if (!seen.size) host.due(50, "answer", `changes under ${host.short(path)}`, () => { host.watches.delete(w); done([...seen]); }); seen.add(f); } };
+        const w = { path: String(path).replace(/\/$/, ""), touch(f) { if (!seen.size) host.due(50, "answer", `changes under ${host.short(path)}`, () => { host.watches.delete(w); done([...seen]); }); seen.add(f); } };
         this.watches.add(w);
         p.cancel = () => { this.watches.delete(w); done([]); };
         return p;

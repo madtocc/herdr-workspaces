@@ -25,6 +25,29 @@ test("with no sandbox up it says so, exits 1 and makes nothing", () => {
     assert.equal(existsSync(join(dir, "box")), false);
   } finally { rmSync(dir, { recursive: true }); }
 });
+test("two agents never meet in one sandbox: each has its own name, and is refused in the other's", () => {
+  const dir = mkdtempSync("/tmp/sbx-"), box = join(dir, "box");
+  try {
+    writeFileSync(join(dir, "herdr-app"), "#!/bin/sh\nexit 0\n"); // a window that's always there
+    writeFileSync(join(dir, "hc"), "#!/bin/sh\nexit 0\n");
+    for (const f of ["herdr-app", "hc"]) chmodSync(join(dir, f), 0o755);
+    const run = (terminal, args, at = box) => spawnSync("sh", [join(ROOT, "scripts/sandbox.sh"), ...args], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, CLAUDECODE: "1", HC_TERMINAL_ID: terminal, ...(at ? { HERDR_WS_SANDBOX: at } : {}) } });
+    const where = (t) => run(t, ["run", "sh", "-c", 'echo "$HOME"'], null).stdout.trim();
+    assert.match(where("t1"), /^\/tmp\/herdr-ws-sandbox-[0-9a-f]{1,8}\/home$/);
+    assert.equal(where("t1"), where("t1"));
+    assert.notEqual(where("t1"), where("t2"));
+    const up = run("t1", ["up"]);
+    assert.equal(up.status, 0, up.stderr);
+    for (const cmd of [["up"], ["sync"], ["drive", "ws-notes"], ["quit"], ["long"], ["down"]]) {
+      const r = run("t2", cmd);
+      assert.equal(r.status, 1, cmd[0]);
+      assert.match(r.stderr, /is another agent's \(t1 in /, cmd[0]);
+    }
+    assert.ok(existsSync(join(box, "home/.herdr/workspaces/acme/tasks/acm-1.md")));
+    assert.equal(run("t1", ["down"]).status, 0);
+    assert.equal(existsSync(box), false);
+  } finally { rmSync(dir, { recursive: true }); }
+});
 test("a driven copy differs from the mod only in its imports of Herdr's modules, line for line", () => {
   let files = 0;
   for (const m of modsIn()) for (const f of readdirSync(join(ROOT, "mods", m)).filter((x) => x.endsWith(".js"))) {

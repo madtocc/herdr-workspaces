@@ -41,8 +41,7 @@ It opens on two demo workspaces, Acme and Blog (`scripts/drive/demo.mjs`). `--wo
 The same steps on a second Herdr's real window, with a picture. It opens behind the other windows, so tell the person first when one is there; an automation with nobody there may just open it.
 
 ```sh
-export HERDR_WS_SANDBOX=/tmp/herdr-ws-sandbox-mine                # a folder of your own; nine characters at most after the last dash
-sh scripts/sandbox.sh up
+sh scripts/sandbox.sh up                                          # a sandbox of your own: named for your terminal and checkout
 sh scripts/sandbox.sh drive ws-notes press note-new --shot /tmp/after.png
 sh scripts/sandbox.sh drive --compare ws-notes                    # what the window shows and scripts/drive.mjs doesn't
 sh scripts/sandbox.sh down

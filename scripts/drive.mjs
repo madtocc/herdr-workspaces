@@ -126,7 +126,7 @@ class Screen {
   double(id) { return this.pressed(id, "left", 2); }
   async type(id, text) { await this.step(`type ${id}`, () => { const r = this.host.type(id, text); if (r !== "ok") this.cannot(id, "type in", r); }); return this; }
   async key(name) { await this.step(`key ${name}`, () => { this.took = this.host.key(name); }); return this; }
-  async wait(ms) { const until = this.host.now + Number(ms); while (this.host.now < until) { this.host.due(until - this.host.now, "sleep", "wait", () => {}); await this.step("wait", () => {}); } return this; }
+  async wait(ms) { if (!(Number(ms) >= 0)) throw new Failed(`wait takes milliseconds, not "${ms}"`); const until = this.host.now + Number(ms); while (this.host.now < until) { this.host.due(until - this.host.now, "sleep", "wait", () => {}); await this.step("wait", () => {}); } return this; }
   // Everything still due, timers too, 5 s at most; what's left over is in `waiting`.
   async settle() { this.host.onDraw = () => this.note(); await this.host.settle({ full: true }); this.host.onDraw = null; this.check("waiting"); return this; }
   get waiting() { return this.host.waiting ?? []; }
@@ -223,6 +223,7 @@ export function stepsOf(rest) {
     const verb = rest.shift(), n = ARGS[verb];
     if (n === undefined) return `"${verb}" isn't a step: ${Object.keys(ARGS).join(", ")}`;
     if (rest.length < n) return `${verb} needs ${n > 1 ? "an id and the text" : verb === "wait" ? "milliseconds" : verb === "key" ? "a key's name" : "an id"}`;
+    if (verb === "wait" && !(/^\d+$/.test(rest[0]) && Number(rest[0]) <= 5000)) return `wait takes milliseconds, 5000 at most, not "${rest[0]}"`;
     steps.push([verb, ...rest.splice(0, n)]);
   }
   return steps;

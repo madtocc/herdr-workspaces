@@ -107,6 +107,17 @@ test("Enter in several lines is a new line, kept from the elements around it, an
   await s.key("enter");
   assert.deepEqual(s.asked("run").slice(1).map((a) => [a.name, a.args]), [["change", { value: "One\n" }], ["submit", { secondary: false, shift: false }]]);
 });
+test("a wrong command line ends with 2 and does nothing", () => {
+  for (const args of [["ws-notes", "wait", "abc"], ["ws-notes", "wait", "9000"], ["ws-notes", "pres", "x"], ["ws-notes", "press"]]) {
+    const r = childProcess.spawnSync(process.execPath, [new URL("../scripts/drive.mjs", import.meta.url).pathname, ...args], { encoding: "utf8" });
+    assert.deepEqual([r.status, r.stdout], [2, ""], args.join(" "));
+  }
+});
+test("New secret looks for the broker without an error of the stand-in's own", async () => {
+  const s = await open("ws-vault");
+  await s.press("v-middle");
+  assert.ok(s.has("Protected broker off") && !s.has("Couldn't check"), s.text);
+});
 test("a double click clicks twice, the second time saying so", async () => {
   const s = await tried('render() { return div().id("card").on_mouse_down("left", (e) => { run("down", { n: e.click_count }); }).on_click((e) => { run("click", { n: e.click_count }); }).child("Card"); }');
   await s.double("card");

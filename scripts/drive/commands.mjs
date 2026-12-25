@@ -60,7 +60,7 @@ export function toolModule(host, name, call) {
 // What a command's file sees for Node's globals.
 export const toolGlobals = (host, call) => {
   const proc = {
-    argv: ["/usr/bin/node", call.path, ...call.args], env: { HOME: host.home, PATH: "/usr/bin:/bin", HERDR_APP_HOME: host.app, USER: "sam", ...call.env }, pid: 4242, ppid: 4241, platform: "darwin", execPath: "/usr/bin/node", version: process.version, versions: process.versions, exitCode: 0,
+    argv: ["/usr/bin/node", call.path, ...call.args], env: { HOME: host.home, PATH: "/usr/bin:/bin", HERDR_APP_HOME: host.app, USER: "sam", ...call.env }, pid: 4242, ppid: 4241, getuid: () => 501, geteuid: () => 501, getgid: () => 20, getegid: () => 20, platform: "darwin", execPath: "/usr/bin/node", version: process.version, versions: process.versions, exitCode: 0,
     cwd: () => call.cwd, exit: (c) => { call.left ??= { code: c ?? proc.exitCode ?? 0 }; throw new Exit(call.left.code); }, on: () => proc, once: () => proc, off: () => proc, removeAllListeners: () => proc, removeListener: () => proc, listenerCount: () => 0, kill: () => { throw code("ESRCH", "", "kill"); }, uptime: () => 1, hrtime: process.hrtime, emitWarning() {},
     stdout: { write: (s) => { call.out += s; return true; }, isTTY: false, on() {} }, stderr: { write: (s) => { call.err += s; return true; }, isTTY: false, on() {} }, stdin: { isTTY: true, on() {}, setEncoding() {} },
   };
@@ -68,7 +68,7 @@ export const toolGlobals = (host, call) => {
   const line = (k) => (...a) => { call[k] += `${a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")}\n`; };
   // Its own address: in the run's app folder, not in this checkout.
   const here = (url) => nodeUrl.pathToFileURL(nodeUrl.fileURLToPath(url).replace(host.modsDir, `${host.app}/mods`)).href;
-  return { here, process: proc, Date: host.Clock, console: { log: line("out"), info: line("out"), error: line("err"), warn: line("err") }, fetch: async () => { throw new Error("no network in the stand-in"); }, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder };
+  return { here, process: proc, Date: host.NodeClock, console: { log: line("out"), info: line("out"), error: line("err"), warn: line("err") }, fetch: async () => { throw new Error("no network in the stand-in"); }, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder };
 };
 
 // Which of the package's scripts a call runs: { file (in mods/), args }, null: none of them. A short sh file that only

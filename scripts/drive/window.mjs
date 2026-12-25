@@ -78,7 +78,7 @@ export class Driver extends Person {
         kind_: kind, placeholder_: o?.placeholder ?? "",
         on: (e, f) => { (on[e] ??= []).push(f); return real.on(e, (ev, cx) => f(ev, d.cx(v, cx))); },
         fire: (e, ev = {}) => { for (const f of on[e] ?? []) d.brief(v, "event", `${kind} ${e}`, (cx) => f(ev, cx)); return (on[e] ?? []).length > 0; },
-        type_: (t) => { real.set_value(String(t)); s.fire("change"); },
+        type_: (t) => { const n = String(t).length; real.set_value(String(t)); real.set_selected_range({ start: n, end: n }); s.fire("change"); }, // typed: the cursor is after it
         enter_: () => { real.replace("\n"); s.fire("change"); },
         focus: () => { d.focusOn(s); real.focus(); }, blur: () => { if (d.focus === s) d.focusOn(null); real.blur(); },
       });
@@ -94,7 +94,8 @@ export class Driver extends Person {
         super(...a);
         const p = copy(props()), v = { mod, inst: this, props: p, key: JSON.stringify(p), overlay: p?.overlay ? { id: p.overlay, kind: d.opened?.[p.overlay]?.kind ?? "dialog" } : null, tree: null, dirty: true };
         // A copy that's made again (its file changed) takes the old one's place.
-        d.views = d.views.filter((x) => !(x.mod === mod && x.key === v.key));
+        for (const x of d.views) if (x.mod === mod && x.key === v.key) x.closed = true;
+        d.views = d.views.filter((x) => !x.closed);
         d.views.push(v);
         const init = this.init, render = this.render, close = this.close;
         this.init = (props_, cx) => { v.cx = cx; if (mod === "ws-switcher" && !p) d.listen(v, cx); d.serve(v, cx); return d.within(v, "init()", () => init?.call(this, props_, d.cx(v, cx))); };
@@ -117,7 +118,7 @@ export class Driver extends Person {
     this.errors.push({ mod: v?.mod ?? null, doing, message: String(e?.message ?? e), at: at ? `mods/${at[2]}:${at[3]}` : String(e?.stack ?? "").split("\n")[0].trim() });
   }
   // (mod: who waits. The window has every mod in it; a step waits for its own screen's, and for the switcher's.)
-  waits(what, p, mod = this.current?.mod ?? null) { const k = ++this.seq; this.pending.set(k, { what, mod }); const end = () => { this.pending.delete(k); }; p.then(end, end); return p; }
+  waits(what, p, mod = this.current?.mod ?? null) { const k = ++this.seq; this.pending.set(k, { what, mod, view: this.current, at: Date.now() }); const end = () => { this.pending.delete(k); }; p.then(end, end); return p; }
   cx(v, raw) {
     const d = this, c = (f, doing) => (r) => d.within(v, doing, () => f(d.cx(v, r)));
     if (raw?.driven_) return raw;
@@ -142,6 +143,7 @@ export class Driver extends Person {
   ask(kind, text, more = {}) { const a = { kind, text: this.short(text), mod: this.mod ?? this.current?.mod ?? null, step: this.step, ...more }; this.mod = null; this.asks.push(a); return a; }
   herdr(H, mod) {
     this.H = H;
+    this.drop(mod);
     // (by: whose call it is, also after an await, where nothing else says.)
     const d = this, tell = (...a) => { this.mod = mod; return this.ask(...a); }, answer = (r) => Promise.resolve({ stdout: "", stderr: "", code: 0, ...r });
     const exec = (cmd, args = [], o) => {
@@ -232,6 +234,7 @@ export class Driver extends Person {
     const at = (o.do === "key" || !o.args[0] ? null : this.find(o.args[0])?.view) ?? this.shown().pop();
     if (!at) return this.say({ result: null, gone: true });
     this.errors = [];
+    this.mark = this.seq;
     const from = this.asks.length;
     let result = null, over = false;
     at.job = async (c) => {
@@ -249,7 +252,14 @@ export class Driver extends Person {
     const waiting = await this.settle(cx);
     return this.say({ result, from, waiting });
   }
-  still() { const ours = new Set(["ws-switcher", this.wanted?.mod, ...this.shown().map((v) => v.mod)]); return [...this.pending.values()].filter((p) => ours.has(p.mod)).map((p) => p.what); }
+  // Only what began since the step did (or, before any, a moment ago): Herdr drops the calls of a copy that closes or is
+  // loaded again without a word, and those never end.
+  still() {
+    const ours = new Set(["ws-switcher", this.wanted?.mod, ...this.shown().map((v) => v.mod)]), old = Date.now() - 8000;
+    return [...this.pending].filter(([k, p]) => ours.has(p.mod) && k > (this.mark ?? 0) && !p.view?.closed && (this.mark || p.at > old)).map(([, p]) => p.what);
+  }
+  // A mod's calls so far, when its file is loaded again.
+  drop(mod) { for (const [k, p] of this.pending) if (p.mod === mod) this.pending.delete(k); }
   // Until nothing it started is pending: a second at least, five at most.
   async settle(cx) {
     for (let t = 0, calm = 0; t < 5000; t += 50) { await cx.sleep(50); calm = this.still().length ? 0 : calm + 1; if (t >= 1000 && calm > 4) return []; }
@@ -258,7 +268,7 @@ export class Driver extends Person {
   // Shows a mod where the layout has it, or opens it as the dialog it is, and calls that copy the main one.
   async open(o, cx) {
     this.errors = [];
-    this.step = 0;
+    this.step = this.mark = 0;
     for (const v of [...this.views]) { v.main = false; if (v.overlay) this.closeOverlay(v.overlay.id); }
     if (o.active && this.H.shared("workspaces.active") !== o.active) { const s = this.H.spaces().find((x) => x.folder.includes(`/work/${o.active}/`)); if (s) this.H.run("space.select", { id: s.id }); this.H.setShared("workspaces.active", o.active); await cx.sleep(300); }
     this.H.setShared("workspaces.screen", !o.screen ? null : { ws: this.H.shared("workspaces.active"), space: this.H.spaces().find((x) => x.active)?.id ?? null, screen: o.screen, at: Date.now() });

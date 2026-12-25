@@ -1688,7 +1688,8 @@ drawing, sync, and run `scripts/render-preview.sh`.
 
 To try a change without touching your own window, `scripts/sandbox.sh up`
 opens a second Herdr with its own core, home and two demo workspaces under
-`/tmp/herdr-ws-sandbox`, running copies of the live mods. `sandbox.sh drive
+`/tmp/herdr-ws-sandbox` (an agent gets one named for itself, and is refused in
+another agent's), running copies of the live mods. `sandbox.sh drive
 <mod> press <id> --shot <file.png>` takes `scripts/drive.mjs`'s steps on its
 real window, with this checkout's mods, and saves a picture; `drive --compare`
 lists what the two show differently. `sandbox.sh app …`
