@@ -184,9 +184,11 @@ export class Papers {
     return mine.done;
   }
   async make(ws) {
-    const list = await this.ask(ws, ["list"]), files = new Map();
-    if (list.on === false) return { on: false, why: ["master", "workspace", "jsonc"].includes(list.why) ? list.why : null, specs: [], decisions: [], files, tried: Date.now() };
-    const specs = arr((await this.ask(ws, ["spec", "list"])).specs), decisions = arr(list.decisions), told = this.told(ws);
+    const list = await this.ask(ws, ["list"]), more = list.on === false ? list : await this.ask(ws, ["spec", "list"]), files = new Map();
+    // Specs may be switched off between the two. "On, and there are none" would make a phone throw away what's half written.
+    if (more.on === false) return { on: false, why: ["master", "workspace", "jsonc"].includes(more.why) ? more.why : null, specs: [], decisions: [], files, tried: Date.now() };
+    if (!Array.isArray(more.specs) || !Array.isArray(list.decisions)) throw new Error("an answer without its list");
+    const specs = more.specs, decisions = list.decisions, told = this.told(ws);
     for (const x of [...specs, ...decisions]) if (typeof x.file === "string") files.set(x.file, stampOf(x.file));
     const k = {
       on: true, why: null, files, tried: Date.now(),
@@ -278,6 +280,8 @@ export class Papers {
       const before = await file(), t = textOf(before.bytes);
       let said;
       try { said = await this.ask(ws.id, [...args, "--at", x.file], by); } catch (e) { if ((await file()).stamp !== before.stamp) continue; throw e; }
+      // Specs was switched off since the lists were read: they're read again, and nothing here changed.
+      if (said.on === false) { this.read(ws.id).catch(() => {}); throw no("failed", "Specs is off"); }
       const after = await file();
       if (after.stamp === before.stamp && after.bytes.equals(before.bytes) && said.file === x.file) return { said, text: t };
     }

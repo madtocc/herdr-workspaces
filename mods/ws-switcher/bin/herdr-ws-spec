@@ -1932,7 +1932,7 @@ function acceptedFrom(w, entry, id) {
 // The requests for changes and the answers that came from a phone since it was last proposed, the oldest first.
 function answersFrom(w, id, since) {
   if (!fs.existsSync(signedFile(w))) return [];
-  return [...signedOnce(w).values()].filter((r) => r.state === "in" && ["changes", "answers"].includes(r.do) && r.item === id && r.at >= (Date.parse(since ?? "") || 0))
+  return [...signedOnce(w).values()].filter((r) => r.state === "in" && ["changes", "answers", "decline"].includes(r.do) && r.item === id && r.at >= (Date.parse(since ?? "") || 0))
     .map((r) => ({ do: r.do, name: r.name, at: new Date(r.at).toISOString(), ...(r.count ? { count: r.count } : {}) }));
 }
 // Herdr's record of a status that changed says nothing any more of the phone the one before came from.
@@ -2040,7 +2040,8 @@ function cmdSigned(w, flags, on) {
       const { open } = F.parseSpec(t);
       for (const a of p.answers) {
         const q = open.filter((x) => x.n === a.n);
-        if (q.length !== 1 || S.questionSum({ ...q[0], recommended: q[0].recommendedLetter }) !== a.sum) fail(`question ${a.n} changed`, 1, null, "question");
+        // One that was answered since, on the Mac or from another phone, keeps that answer.
+        if (q.length !== 1 || q[0].answer || S.questionSum({ ...q[0], recommended: q[0].recommendedLetter }) !== a.sum) fail(`question ${a.n} changed`, 1, null, "question");
       }
     },
     // All rules are met, and nothing is written yet.
