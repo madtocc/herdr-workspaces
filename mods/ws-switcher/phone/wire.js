@@ -20,7 +20,7 @@ const CALLS = ["events.subscribe", "terminal.get", "terminal.attach", "terminal.
 
 const num = (v) => (Number.isFinite(v) ? v : null), str = (v) => (typeof v === "string" ? v : null);
 const reportOf = (s) => (typeof s?.state === "string" ? { state: s.state, msg: str(s.msg) ?? "" } : null);
-export const bare = (t) => ({ live: t?.state === "live", pid: num(t?.pid), made: num(t?.created_ms), agent: agentOf(t?.status, t?.foreground), front: num(t?.foreground?.pid), report: reportOf(t?.status), turn: num(t?.turn) ?? 0, submit: str(t?.submit), stop: str(t?.stop), gap: num(t?.paste_gap_ms), size: [num(t?.cols) ?? 0, num(t?.rows) ?? 0] });
+export const bare = (t) => ({ live: t?.state === "live", pid: num(t?.pid), made: num(t?.created_ms), agent: agentOf(t?.status, t?.foreground), front: num(t?.foreground?.pid), program: str(t?.foreground?.name), report: reportOf(t?.status), turn: num(t?.turn) ?? 0, submit: str(t?.submit), stop: str(t?.stop), gap: num(t?.paste_gap_ms), size: [num(t?.cols) ?? 0, num(t?.rows) ?? 0] });
 
 export function frame(channel, kind, payload = Buffer.alloc(0)) {
   const h = Buffer.alloc(HEAD);

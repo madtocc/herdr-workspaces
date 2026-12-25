@@ -78,7 +78,8 @@ export function whyNot(live, mark, is, front, agent = null, key = null) {
   if (!m) return live.marks.old(mark) ? WHY.late : WHY.unwhole;
   const age = live.all.now() - m.at;
   if (!(age >= 0 && age <= AGE)) return WHY.late;
-  if (m.start !== live.start || !m.whole) return WHY.unwhole;
+  // Also a mark of an agent that was started anew since: a session that isn't open is opened afresh by each call.
+  if (m.start !== live.start || !m.whole || live.anew(m.ran)) return WHY.unwhole;
   if (mark <= live.deaf) return WHY.behind;
   return live.agent !== null ? agent(live, mark, is) : null;
 }
@@ -86,8 +87,9 @@ export function whyNot(live, mark, is, front, agent = null, key = null) {
 // Whether this mark is too old by now, for what goes on typing after its first key.
 export const old = (live, mark) => { const m = live.marks.get(mark), age = m ? live.all.now() - m.at : -1; return !(age >= 0 && age <= AGE); };
 
-// Whether the engine says that it's another session or program than the phone has open, or none any more.
-const another = (live, is) => !is.live || is.pid !== live.pid || is.made !== live.made || is.agent !== live.named || live.changed;
+// Whether the engine says that it's another session or program than the phone has open, or none any more. An agent's also
+// when another process is in front: it may have been started anew.
+const another = (live, is) => !is.live || is.pid !== live.pid || is.made !== live.made || live.anew(is.front) || !live.still(is, live.named) || live.changed;
 // The same for an agent that may have ended just now: the engine still names it for up to half a second.
 export const ended = (live, is) => another(live, is) || (is.front !== null && !alive(is.front));
 // Ctrl C as the one byte it is, with nothing behind it.
@@ -103,6 +105,8 @@ export function gone(live, is, front, key = null) {
   // The engine names no program when it can't read one (a root shell's, say): then there's nothing to compare.
   const sure = live.agent === null && key !== null && (stopsIt(key) || front?.prompt === true);
   if (!front || (is.front !== null && front.group !== is.front && !sure)) return WHY.program;
+  // With no front named by the engine, `ps` still sees an agent that was started anew.
+  if (live.anew(is.front ?? front.group)) return WHY.program;
   // For up to half a second it still names an agent that has just ended.
   if (live.agent !== null && ((live.named === null && front.agent !== live.agent) || !alive(is.front ?? front.group))) return WHY.program;
   return live.all.typing().ok ? null : WHY.typing;

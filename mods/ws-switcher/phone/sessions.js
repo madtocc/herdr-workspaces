@@ -163,7 +163,7 @@ export class Sessions {
     }
     if (!ws || !on.has(ws) || t.made !== made) return null;
     const seen = t.labels["herdr.seen"];
-    return { ws, by: p.by(id), agent: t.status?.state ? t.status.app || "agent" : t.coder, turn: t.turn, seen: /^\d+$/.test(seen ?? "") ? Number(seen) : null };
+    return { ws, by: p.by(id), agent: t.status?.state ? t.status.app || "agent" : t.coder, front: t.front, program: t.program, turn: t.turn, seen: /^\d+$/.test(seen ?? "") ? Number(seen) : null };
   }
 }
 

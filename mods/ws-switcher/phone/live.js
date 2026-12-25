@@ -25,7 +25,8 @@ import { Asked, Pressed, Shares } from "./asked.js";
 import { answer, message, interrupt } from "./tell.js";
 import { cuts } from "./asks.js";
 import { Pace, FULL } from "./pace.js";
-import { Front } from "./front.js";
+import { Front, SHELLS } from "./front.js";
+import { sameAgent } from "./engine.js";
 
 const SIZE = 2, PICTURE = 3, MARK = 4, TYPED = 5, REFUSED = 6, START = 8;
 const SEEN = 65, PRESS = 66, SHOWN = 67;
@@ -66,10 +67,10 @@ export class Marks {
   constructor() { Object.assign(this, { last: 0, pictures: 0, by: new Map(), passed: 0, credited: 0, seen: 0 }); }
   get ahead() { return this.passed - this.credited; } // on its way to the phone
   begin() { this.passed = this.credited = 0; } // a new stream: its bytes are counted from here
-  // asked: what the session's agent asked there (asked.js).
-  next(at, start, whole, turn, asked = null) {
+  // asked: what the session's agent asked there (asked.js). ran: the process that was in front of it.
+  next(at, start, whole, turn, asked = null, ran = null) {
     this.last++;
-    this.by.set(this.last, { at, start, whole, turn, asked, passed: this.passed, ahead: this.ahead, sent: Date.now() });
+    this.by.set(this.last, { at, start, whole, turn, asked, ran, passed: this.passed, ahead: this.ahead, sent: Date.now() });
     for (const [n, m] of this.by) { if (this.by.size <= MARKS && !(n < this.seen && at - m.at > 60000)) break; this.by.delete(n); }
     return this.last;
   }
@@ -118,9 +119,9 @@ class Live {
   async facts(is) {
     if (!is.live || is.made !== this.made || is.pid === null) throw no("not_there");
     if (this.front?.pid !== is.pid) this.front = new Front(is.pid);
-    const agent = is.agent ?? (await this.front.look())?.agent ?? null;
+    const seen = is.agent === null || is.front === null ? await this.front.look() : null, agent = is.agent ?? seen?.agent ?? null;
     if (this.over) throw no("not_there");
-    Object.assign(this, { changed: false, pid: is.pid, agent, named: is.agent, size: is.size, told: is.agent, refused: null });
+    Object.assign(this, { changed: false, pid: is.pid, agent, named: is.agent, size: is.size, told: is.agent, ran: is.front ?? seen?.group ?? null, others: 0, refused: null });
     const was = this.asked;
     this.asked = agent === null ? null : new Asked(this);
     was?.stop(); // behind the new one, so what they share stays
@@ -252,7 +253,7 @@ class Live {
     return true;
   }
   mark() {
-    const now = Date.now(), whole = this.alone || this.whole(now), n = this.marks.next(this.all.now(), this.start, whole, this.program()?.turn ?? null, this.asked?.is ?? null);
+    const now = Date.now(), whole = this.alone || this.whole(now), n = this.marks.next(this.all.now(), this.start, whole, this.program()?.turn ?? null, this.asked?.is ?? null, this.ran);
     this.fresh = 0;
     this.markAt = now;
     this.markedWhole = whole;
@@ -365,11 +366,31 @@ class Live {
     if (this.allowed() === false) return; // where it is now: its space may close with it, and be forgotten before the next look
     this.last = setTimeout(() => this.leave("finished"), LAST);
   }
+  // Whether the engine's word for the agent (is) still means the one that was opened. The other key of its pair does while
+  // the same process is in front, and from then on that's the one that's known. Not behind a shell: a script that stays in
+  // front may start the agent anew.
+  still(is, was) {
+    if (is.agent === was) return true;
+    if (is.front === null || is.front !== this.ran || SHELLS.has(is.program) || !sameAgent(is.agent, was)) return false;
+    this.named = this.told = is.agent;
+    return true;
+  }
+  // Whether another process is in front of the agent than when it was opened. With none named, nobody knows: no.
+  anew(front) { return this.agent !== null && this.ran !== null && front !== null && front !== this.ran; }
+  changedTo(app) { this.told = app; this.changed = true; this.say({ event: "program", app }); }
+  // The list may be behind the engine, so that's asked before the phone hears of another process. No call waits for this.
+  async confirm() {
+    const ran = this.ran, is = await this.wire.get(this.session);
+    // Not twice, not once the line is over, and not of a session that was opened again meanwhile.
+    if (!this.over && !this.early && !this.last && !this.changed && this.ran === ran && is.pid === this.pid && this.anew(is.front)) this.changedTo(is.agent);
+  }
   // Whether an agent runs in it, and which. Once that's another one than at `open` the phone is told, and nothing is typed
   // until it opens the session again: also not when the old one is back, because the phone may still show the other.
   program() {
     const is = this.all.gate.sessionAt(this.session, this.made);
-    if (is && is.agent !== this.told) { this.told = is.agent; this.changed = true; this.say({ event: "program", app: is.agent }); }
+    // The other key of its pair with no front named, or another process there, refuses at once (acts.js), but one look may
+    // be wrong about that: look() says it. With no process to compare, or a shell there, it's said here.
+    if (is && !this.still(is, this.told) && !(sameAgent(is.agent, this.told) && this.ran !== null && is.front !== this.ran)) this.changedTo(is.agent);
     return is && is.agent ? is : null;
   }
   // Each second, and when a workspace is switched.
@@ -379,6 +400,11 @@ class Live {
     if (this.early || this.allowed() !== true || this.last) return;
     this.program();
     if (!second || this.alone) return;
+    // Also the same agent started anew takes no key (acts.js), and the engine may still name it by the old one's report.
+    // Once two looks in a row saw another process (in one it may be there for a moment only), confirm() says it.
+    const there = this.all.gate.sessionAt(this.session, this.made);
+    this.others = there && this.anew(there.front) ? this.others + 1 : 0;
+    if (this.others >= 2 && !this.changed) this.confirm().catch(() => {});
     if (this.asked?.is && this.asked.is.reports !== this.all.reports(this.session)) this.asked.stir();
     if (this.T && !this.T.over) this.all.fits.hold(this).catch(() => {}); // the Mac may have given it another size since
     const t = this.mayType();

@@ -7,6 +7,10 @@ import { agentIn } from "./engine.js";
 
 const ask = (file, args) => new Promise((done) => execFile(file, args, { timeout: 3000, maxBuffer: 16e6, env: { LC_ALL: "C" } }, (_e, out) => done(String(out ?? ""))));
 
+// Shells, by the system's own name for what runs: `ps`'s ucomm, and the engine's name of a program. EDITS are the two
+// whose line editing edits() knows.
+const EDITS = ["zsh", "bash"];
+export const SHELLS = new Set([...EDITS, "sh", "dash", "ksh", "csh", "tcsh", "fish", "nu", "pwsh"]);
 // A shell that takes a person's lines: no script and no -c among its words, only letters and long names.
 const TAKES_LINES = /^\S+(?: (?:-[abd-zA-Z]+|--(?!command)[a-z-]+))*\s*$/;
 // rows: `ps`'s text of a terminal's processes. { group: the one in front, agent: a known one in it, or null }, or null.
@@ -33,7 +37,7 @@ export class Front {
   async edits() {
     if (!await this.terminal()) return false;
     const [name, modes] = await Promise.all([ask("/bin/ps", ["-o", "ucomm=", "-p", String(this.pid)]), ask("/bin/stty", ["-f", `/dev/${this.tty}`, "-a"])]);
-    return /^(?:zsh|bash)$/.test(name.trim()) && /(?:^|\s)-icanon\b/.test(modes) && /\blnext = <undef>;/.test(modes);
+    return EDITS.includes(name.trim()) && /(?:^|\s)-icanon\b/.test(modes) && /\blnext = <undef>;/.test(modes);
   }
   // The size its program really has, [cols, rows], or null: the engine may believe another one (fit.js).
   async size() {

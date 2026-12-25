@@ -40,6 +40,9 @@ const coderOf = (f) => agentIn([f?.name, ...(Array.isArray(f?.argv) ? f.argv.sli
 // The agent in a terminal by what it reports, else by the program in front; null: a plain terminal.
 export const agentOf = (status, foreground) => (status?.state ? str(status.app) || "agent" : coderOf(foreground));
 const statusOf = (s) => (s && typeof s === "object" ? { state: str(s.state), app: str(s.app), kind: str(s.kind) || null, msg: str(s.msg) } : null);
+// Whether two keys are the same agent: Claude and Antigravity have one for their program and one for their reports.
+const PAIRS = [["claude", "claude-code"], ["agy", "antigravity"]];
+export const sameAgent = (a, b) => a === b || PAIRS.some((p) => p.includes(a) && p.includes(b));
 // What's kept of a terminal. pid, size, front (the number of the program in front) and coder (an agent it is) are for the worker alone: sessions.js
 // makes a phone's record field by field, without them.
 function keep(t) {
