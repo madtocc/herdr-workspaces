@@ -60,7 +60,7 @@ export async function answer(host, cmd, args, at) {
   }
   return now(host, cmd, args, at) ?? none();
 }
-const HC_READS = ["ls", "get", "read", "screen", "status", "machine", "templates"];
+const HC_READS = ["ls", "get", "read", "status", "machine", "templates"];
 // Whether a call only looks (it's counted, not listed, after a press).
 export function isRead(cmd, args) {
   const n = base(cmd);
@@ -171,7 +171,7 @@ export const TOOLS = {
   ln: (a, c) => { const { rest } = flags(a); c.f.link(c.abs(rest[0]), c.abs(rest[1])); return ok("", { wrote: true }); },
   touch: (a, c) => { for (const p of flags(a, "rt").rest) c.f.write(c.abs(p), c.f.read(c.abs(p)) ?? ""); return ok("", { wrote: true }); },
   trash: (a, c) => { for (const p of flags(a).rest) if (!c.f.remove(c.abs(p))) return no(`trash: ${p}: no such file`); return ok("", { wrote: true }); },
-  chmod: (a, c) => (flags(a).rest.slice(1).every((p) => c.f.has(c.abs(p))) ? ok() : no("chmod: No such file or directory")),
+  chmod: (a, c) => { const [bits, ...of] = flags(a).rest; if (!of.every((p) => c.f.has(c.abs(p)))) return no("chmod: No such file or directory"); if (/^[0-7]+$/.test(bits)) for (const p of of) { const n = c.f.at.get(c.f.real(c.abs(p))); if (n) n.mode = (n.dir ? 0o40000 : 0o100000) | parseInt(bits, 8); } return ok(); },
   head: (a, c) => { const m = /^-(\d+)$/.exec(a[0] ?? ""), { o, rest } = flags(m ? a.slice(1) : a, "nc"), r = reads(c, rest); return r.bad ? no(`head: ${r.bad}`) : ok(o.c ? r.text.slice(0, +o.c) : lines(split1(r.text).slice(0, +(m?.[1] ?? o.n ?? 10)))); },
   tail: (a, c) => { const m = /^-(\d+)$/.exec(a[0] ?? ""), { o, rest } = flags(m ? a.slice(1) : a, "nc"), r = reads(c, rest), n = String(m?.[1] ?? o.n ?? 10); return r.bad ? no(`tail: ${r.bad}`) : ok(o.c ? r.text.slice(o.c[0] === "+" ? +o.c.slice(1) - 1 : -o.c) : lines(split1(r.text).slice(n[0] === "+" ? +n.slice(1) - 1 : -Number(n)))); },
   wc: (a, c) => {
@@ -218,26 +218,55 @@ export const TOOLS = {
     if (a[0] === "repo" && a[1] === "view") { const named = a.slice(2).find((x) => /^[\w.-]+\/[\w.-]+$/.test(x)) ?? slug, r = hub.repos?.[named]; if (!r) return no("GraphQL: Could not resolve to a Repository"); const v = { nameWithOwner: named, defaultBranchRef: { name: "main" }, viewerPermission: "ADMIN", viewerDefaultMergeMethod: "SQUASH", squashMergeAllowed: true, mergeCommitAllowed: true, rebaseMergeAllowed: false, deleteBranchOnMerge: false, url: `https://github.com/${named}`, isPrivate: false, ...r.view }; return ok(q ? jq(v, q) : JSON.stringify(picked([v], fields)[0])); }
     if (!["pr", "issue"].includes(a[0]) || !repo) return repo || a[0] === "api" ? null : no("no git remotes found");
     const all = (repo[a[0] === "pr" ? "prs" : "issues"] ?? []).map((x) => ({ state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "", statusCheckRollup: [], ...x }));
+    const bare = (l) => l.filter((x, i) => !(i && /^--(json|jq|repo|state|limit|head|base|title|body|body-file|label|author|search|match-head-commit|subject|reviewer|assignee|template)$/.test(l[i - 1]))), end = a.indexOf("--");
+    const word = end < 0 ? flags(bare(a.slice(2)), "RqHBLsltAaSbFr").rest[0] : a[end + 1] ?? flags(bare(a.slice(2, end)), "RqHBLsltAaSbFr").rest[0];
+    if (a[1] === "list" && word !== undefined) return no(`unknown argument "${word}"; please quote all values that have spaces`);
+    // One of them, as gh finds it: by its number or address, or by its branch ("owner:branch" from a fork), else the
+    // folder's own branch. A branch's open one comes first, then the newest; a main branch's closed ones don't count.
+    const find = (rows) => {
+      const number = /^#?(\d+)$|\/(?:pull|issues)\/(\d+)/.exec(word ?? ""), nr = number?.[1] ?? number?.[2];
+      if (nr || a[0] === "issue") return rows.find((p) => String(p.number) === nr) ?? `GraphQL: Could not resolve to a ${a[0] === "pr" ? "PullRequest" : "issue or pull request"} with the number of ${nr}. (repository.pullRequest)`;
+      const branch = word ?? opt(a, "--head") ?? branchOf(c), open = (p) => (p.state ?? "OPEN") === "OPEN", label = (p) => (p.isCrossRepository ? `${p.headRepositoryOwner?.login ?? "fork"}:${p.headRefName}` : p.headRefName);
+      return rows.filter((p) => (word ? label(p) : p.headRefName) === branch && (open(p) || branch !== (repo.view?.defaultBranchRef?.name ?? "main"))).sort((x, y) => open(y) - open(x) || y.number - x.number)[0] ?? `no pull requests found for branch "${branch}"`;
+    };
     if (a[1] === "list") { const head = opt(a, "--head") ?? opt(a, "-H"), st = String(opt(a, "--state") ?? "open").toUpperCase(); return ok(`${JSON.stringify(picked(all.filter((p) => (!head || p.headRefName === head) && (st === "ALL" || p.state === st)), fields))}\n`); }
-    if (a[1] === "view" || a[1] === "checks") { const n = a.slice(2).find((x) => /^\d+$|\/pull\/\d+/.test(x)), one = all.find((p) => (n ? String(p.number) === n.match(/\d+$/)[0] : p.headRefName === branchOf(c))); return one ? ok(q ? jq(one, q) : JSON.stringify(picked([one], fields)[0])) : no("no pull requests found"); }
+    if (a[1] === "view" || a[1] === "checks") { const one = find(all); return typeof one !== "string" ? ok(q ? jq(one, q) : JSON.stringify(picked([one], fields)[0])) : no(one); }
     // What changes GitHub is answered as done, on the state's own pull requests.
-    const n = a.slice(2).find((x) => /^\d+$|\/pull\/\d+/.test(x)), one = (repo.prs ??= []).find((p) => (n ? String(p.number) === n.match(/\d+$/)[0] : p.headRefName === (opt(a, "--head") ?? branchOf(c))));
-    if (a[1] === "create") { const p = { number: 100 + repo.prs.length, title: opt(a, "--title") ?? "", headRefName: opt(a, "--head") ?? branchOf(c), isDraft: a.includes("--draft") }; p.url = `https://github.com/${String(slug).replace(/^.*github\.com[/:]/, "")}/pull/${p.number}`; repo.prs.push(p); return ok(`${p.url}\n`, { wrote: true }); }
-    if (!one) return no("no pull requests found");
+    if (a[1] === "create") { const p = { number: 100 + (repo.prs ??= []).length, title: opt(a, "--title") ?? "", headRefName: opt(a, "--head") ?? branchOf(c), isDraft: a.includes("--draft") }; p.url = `https://github.com/${String(slug).replace(/^.*github\.com[/:]/, "")}/pull/${p.number}`; repo.prs.push(p); return ok(`${p.url}\n`, { wrote: true }); }
+    const one = find((repo.prs ??= []));
+    if (typeof one === "string") return no(one);
     if (a[1] === "merge") Object.assign(one, a.includes("--auto") ? { autoMergeRequest: {} } : { state: "MERGED", mergedAt: new Date(c.host.now).toISOString() });
     if (a[1] === "ready") one.isDraft = a.includes("--undo");
     if (a[1] === "close") one.state = "CLOSED";
     return ok("", { wrote: true });
   },
+  // hc: the state's terminals, in hc's own shapes and exit codes (herdr-core's cli.rs): JSON when it's piped, as it is here.
   hc: (a, c) => {
-    const ts = c.host.state.terminals ?? [], one = ts.find((t) => t.address === a[1]);
-    if (a[0] === "ls") return ok(`${JSON.stringify(ts)}\n`);
-    if (a[0] === "get") return one ? ok(`${JSON.stringify(one)}\n`) : no(`no terminal ${a[1]}`);
-    if (a[0] === "read" || a[0] === "screen") return one ? ok(one.screen ?? "") : no(`no terminal ${a[1]}`);
-    if (a[0] === "machine") return ok(a.includes("--json") ? "[]\n" : "");
-    if (["send", "kill", "set", "label", "rename"].includes(a[0])) return ok("", { wrote: true });
-    if (a[0] === "run") return ok(a.includes("--json") ? `${JSON.stringify({ address: `t${90 + ++c.host.seq}`, id: "new" })}\n` : "t90\n", { wrote: true });
-    return null;
+    const all = [...(c.host.state.terminals ?? []), ...(c.host.ran ?? [])], json = (v) => ok(`${JSON.stringify(v)}\n`), did = (v) => ({ ...json(v), wrote: true });
+    const end = a.indexOf("--"), before = end < 0 ? a.slice(1) : a.slice(1, end), VALUED = /^--(lines|label|if|timeout|cwd|name|on|output|where)$/;
+    const words = [...before.filter((x, i) => !/^-/.test(x) && !VALUED.test(before[i - 1] ?? "")), ...(end < 0 ? [] : a.slice(end + 1))];
+    const full = (t) => {
+      const at = t.created_ms ?? (t.created_at === undefined ? c.host.now : typeof t.created_at === "number" ? t.created_at : Date.parse(t.created_at)), argv = t.argv ?? [], app = t.report?.app ?? t.app ?? null;
+      return { address: t.address, argv, cols: 120, created_ms: at, cwd: t.cwd ?? null, die_with_parent: Boolean(t.parent), exit_code: t.exit_code ?? null, finished_ms: t.finished_ms ?? null, foreground: t.foreground ?? { argv, cwd: t.cwd ?? null, name: base(argv[0] ?? "sh"), pid: t.pid ?? null }, identity: `demo-${t.address}`, keep: false, labels: t.labels ?? {}, name: t.name ?? null, notify: true, parent: t.parent ?? null, pid: t.pid ?? null, reason: t.reason ?? null, reported: Boolean(t.status), rm: false, rows: 40, screen: t.screen ?? "", signal: null, state: t.state ?? "live", status: typeof t.status === "string" ? { app, msg: "", state: t.status } : t.status ?? null, status_ms: at, template: t.template ?? null, title: t.title ?? "", turn: t.turn ?? 0 };
+    };
+    const short = (t) => { const f = full(t), o = {}; for (const k of ["address", "name", "template", "parent", "state", "turn", "exit_code", "signal", "reason", "cwd"]) if (f[k] !== null) o[k] = f[k]; if (f.status) o.status = f.status.state; o.agent = f.status?.app ?? f.foreground.name; if (f.labels.where) o.where = f.labels.where; return o; };
+    if (a[0] === "ls") {
+      const labels = before.filter((_x, i) => before[i - 1] === "--label").map((l) => l.split("=")), rows = all.filter((t) => labels.every(([k, v]) => t.labels?.[k] === v)), live = rows.filter((t) => (t.state ?? "live") === "live");
+      return json({ hidden_finished: before.includes("--all") ? 0 : rows.length - live.length, terminals: (before.includes("--all") ? rows : live).map(short) });
+    }
+    if (a[0] === "machine") return a[1] === "ls" ? json({ machines: [] }) : null;
+    if (a[0] === "run") {
+      if (!before.includes("--bg")) return null; // it waits for its program, which nobody runs here
+      const t = { address: `t${90 + ++c.host.seq}`, argv: words, cwd: opt(before, "--cwd") ?? c.cwd, name: opt(before, "--name"), created_ms: c.host.now };
+      (c.host.ran ??= []).push(t);
+      return did(short(t));
+    }
+    if (!["get", "read", "send", "keys", "interrupt", "kill", "rm", "label", "keep"].includes(a[0])) return null;
+    const one = all.find((t) => t.address === words[0] || (t.name && t.name === words[0]));
+    if (!one) return no(JSON.stringify({ error: { hint: "see `hc ls --all`", kind: "not_found", message: `no terminal ${JSON.stringify(words[0] ?? "")}` } }), 3);
+    if (a[0] === "get") return json(full(one));
+    if (a[0] === "read") return before.includes("--json") ? json({ complete: true, how: "screen", text: one.screen ?? "" }) : ok(one.screen ?? "");
+    return did(a[0] === "send" ? { started: true, status: full(one).status?.state ?? null, turn: full(one).turn + 1 } : a[0] === "rm" ? { removed: one.address } : ["keys", "interrupt"].includes(a[0]) ? {} : full(one));
   },
   "herdr-app": (a, c) => { if (a[0] !== "do") return a[0] === "status" ? ok("Herdr 0.1.21\n") : null; let args = {}; try { args = JSON.parse(a[2] ?? "{}"); } catch { return no("bad arguments"); } c.host.run(a[1], args, true); return ok("{}\n", { wrote: true }); },
 };

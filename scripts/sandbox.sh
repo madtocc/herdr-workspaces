@@ -26,7 +26,8 @@
 # double, type <id> <text>, key <name>, wait <ms>, look) and the same lines, from Herdr's own engine.
 #   --shot <file.png>    the window's picture after the last step
 #   --fresh              the demo as it was first: its window closes and opens again, behind the others. Without it, what
-#                        an earlier press changed stays changed
+#                        an earlier press changed stays changed. (Its terminals are kept as they are: a tab that was
+#                        closed, with cmd-w say, or one that was opened, needs down and up.)
 #   --live               your live mods, as `sync` brought them (else: the mods of the checkout this script is in)
 #   --props, --workspace, --all, --json    as in scripts/drive.mjs
 # It writes only in the sandbox's folder: its driver goes into the sandbox's copies of the mods, until `sync` or `down`.

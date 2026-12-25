@@ -310,6 +310,14 @@ const VERBS = {
     if (what === "add") { const b = opt(more, "-b") ?? opt(more, "-B"), [path, from] = names.filter((n) => n !== b), start = resolve(repo, repo.trees[0], from ?? (b ? "HEAD" : posix.basename(path))); if (!start) return no(`fatal: invalid reference: ${from}`, 128); const name = b ?? from?.replace(/^origin\//, "") ?? posix.basename(path); if (!repo.refs.has(`refs/heads/${name}`)) repo.refs.set(`refs/heads/${name}`, start); addTree(host, repo, posix.resolve(repo.main, path), name); return ok(); }
     return what === "prune" || what === "unlock" || what === "lock" ? ok() : null;
   },
+  // origin's branches, as this repo last saw them; HEAD is its default one.
+  "ls-remote": (_h, repo, _t, rest) => {
+    if (!repo.remote) return no("fatal: 'origin' does not appear to be a git repository", 128);
+    if (rest.some((a) => a.startsWith("-") && !["--symref", "--heads", "-h", "--exit-code", "--refs"].includes(a))) return null;
+    const [, ...want] = plain(rest), far = [...repo.refs].filter(([r]) => r.startsWith("refs/remotes/origin/")).map(([r, id]) => [r.replace("remotes/origin", "heads"), id]), head = far.find(([r]) => r === `refs/heads/${repo.base}`);
+    const rows = [...(head && !rest.some((a) => ["--heads", "-h", "--refs"].includes(a)) ? [["HEAD", head[1]]] : []), ...far].filter(([r]) => !want.length || want.some((w) => r === w || r.endsWith(`/${w}`)));
+    return rows.length || !rest.includes("--exit-code") ? ok(lines(rows.flatMap(([r, id]) => [...(r === "HEAD" && rest.includes("--symref") ? [`ref: refs/heads/${repo.base}\tHEAD`] : []), `${id}\t${r}`]))) : no("", 2);
+  },
   fetch: (_h, repo) => (repo.remote ? ok() : no("fatal: 'origin' does not appear to be a git repository", 128)),
   pull: (host, repo, tree, rest) => { const u = upstream(repo, tree.head); return u ? VERBS.merge(host, repo, tree, [u, ...rest.filter((a) => a.startsWith("--ff"))]) : no("There is no tracking information for the current branch."); },
   push: (_h, repo, tree, rest) => { if (!repo.remote) return no("fatal: 'origin' does not appear to be a git repository", 128); const ref = plain(rest).filter((a) => a !== "origin")[0] ?? tree.head, [from, to = from] = ref.replace(/^\+/, "").split(":"); if (rest.includes("--delete")) { repo.refs.delete(`refs/remotes/origin/${from}`); return ok(); } if (!from) { repo.refs.delete(`refs/remotes/origin/${to}`); return ok(); } const id = resolve(repo, tree, from); if (!id) return no(`error: src refspec ${from} does not match any`); repo.refs.set(`refs/remotes/origin/${(to === "HEAD" ? tree.head : to).replace("refs/heads/", "")}`, id); return ok(); },

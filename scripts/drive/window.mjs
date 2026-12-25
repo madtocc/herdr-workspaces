@@ -45,7 +45,7 @@ export class Driver extends Person {
     // Herdr calls some handlers itself (a size), with a cx of its own: the mod gets one that holds back what's held.
     const given = (v, f) => (ev, cx) => f(ev, d.cx(v, cx));
     for (const n of HANDLERS) if (p[n]) over(n, function (s, was, [f]) { s.on_[n] = f; return was.call(this, given(d.current, f)); });
-    for (const n of NAMED) if (p[n]) over(n, function (s, was, [b, f]) { s.on_[`${n}:${b}`] = f; return was.call(this, b, given(d.current, f)); });
+    for (const n of NAMED) if (p[n]) over(n, function (s, was, [b, f]) { if (n !== "on_action" || !s.on_[`${n}:${b}`]) s.on_[`${n}:${b}`] = f; return was.call(this, b, given(d.current, f)); });
   }
   kit(K, B) {
     const d = this, one = (kind, make) => (...a) => d.note(make(...a), kind);
@@ -92,11 +92,12 @@ export class Driver extends Person {
     return (mod, props) => class View extends Real {
       constructor(...a) {
         super(...a);
-        const p = copy(props()), v = { mod, inst: this, props: p, key: JSON.stringify(p), overlay: p?.overlay ? { id: p.overlay, kind: d.opened?.[p.overlay]?.kind ?? "dialog" } : null, tree: null, dirty: true };
+        const p = copy(props()), v = { mod, inst: this, props: p, key: JSON.stringify(p), overlay: p?.overlay ? { id: p.overlay, kind: d.opened?.[p.overlay]?.kind ?? "dialog", layout: d.opened?.[p.overlay]?.layout } : null, tree: null, dirty: true };
         // A copy that's made again (its file changed) takes the old one's place.
         for (const x of d.views) if (x.mod === mod && x.key === v.key) x.closed = true;
         d.views = d.views.filter((x) => !x.closed);
         d.views.push(v);
+        if (["dialog", "popup"].includes(v.overlay?.kind) && mod !== "ws-toast") d.focusOn(null); // as Herdr does: the dialog has the keyboard first
         const init = this.init, render = this.render, close = this.close;
         this.init = (props_, cx) => { v.cx = cx; if (mod === "ws-switcher" && !p) d.listen(v, cx); d.serve(v, cx); return d.within(v, "init()", () => init?.call(this, props_, d.cx(v, cx))); };
         this.render = (cx) => {
@@ -165,8 +166,8 @@ export class Driver extends Person {
       exec, hc: (a) => exec("hc", a), run,
       openOverlay: (s) => {
         const id = H.openOverlay(s);
-        (d.opened ??= {})[id] = { kind: s?.kind ?? "dialog" };
-        for (const v of d.views) if (v.overlay?.id === id) v.overlay.kind = s?.kind ?? "dialog";
+        (d.opened ??= {})[id] = { kind: s?.kind ?? "dialog", layout: Boolean(s?.layout) };
+        for (const v of d.views) if (v.overlay?.id === id) Object.assign(v.overlay, d.opened[id]);
         tell("dialog", `${s?.mod ?? "a layout"} (${s?.kind ?? "dialog"})${s?.props && Object.keys(s.props).length ? ` ${JSON.stringify(s.props).slice(0, 120)}` : ""}`);
         return id;
       },
@@ -186,10 +187,13 @@ export class Driver extends Person {
     return { readFile: told("readFile"), writeFile: told("writeFile", "write"), readdir: told("readdir"), exists: told("exists"), unlink: told("unlink", "delete"), rmdir: told("rmdir", "delete"), mkdir: told("mkdir") };
   }
 
+  keys() { return this.H.keys(); }
+  herdrs(name) { const held = !DONE.test(name); this.ask("run", name, { name, held }); if (!held) this.H.run(name); }
+
   // --- a person's press ----------------------------------------------------------------------------------------------
   gone(id) { if (id != null) for (const v of this.views.filter((x) => x.overlay?.id === id)) { v.closed = true; this.views = this.views.filter((x) => x !== v); } }
   closeView(v) { this.closeOverlay(v.overlay?.id); }
-  closeOverlay(id) { this.gone(id); if (id != null) this.H.closeOverlay(id); return null; }
+  closeOverlay(id) { const v = this.views.find((x) => x.overlay && x.overlay.id === id); if (v) { this.mod = v.mod; this.ask("close", `${v.mod} (${v.overlay.kind})`); } this.gone(id); if (id != null) this.H.closeOverlay(id); return null; }
   brief(view, _phase, doing, fn) {
     try { return this.within(view, doing, () => fn(this.cx(view, view === this.task?.view ? this.task.cx : view.cx))); } catch { return undefined; } // noted by within()
   }

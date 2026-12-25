@@ -68,7 +68,7 @@ for (const h of BUTTON_HANDLERS) El.prototype[h] = function (button, f) {
   if (!["left", "right", "middle", "back", "forward"].includes(button)) refuse(`${h}(button, handler) expects "left", "right" or "middle" first, not ${kindOf(button)}`);
   return listen(this, `${h}:${button}`, f);
 };
-El.prototype.on_action = function (action, f) { if (typeof action !== "string" || !action) refuse("on_action(action, handler) expects the action's name first"); return listen(this, `on_action:${action}`, f); };
+El.prototype.on_action = function (action, f) { if (typeof action !== "string" || !action) refuse("on_action(action, handler) expects the action's name first"); return listen(this, `on_action:${action}`, this.on_[`on_action:${action}`] ?? f); }; // (one element, one action twice: the first is asked)
 Object.setPrototypeOf(El.prototype, unknown);
 
 // The makers a mod imports, except the retained states (host.mjs makes those: they need the run).

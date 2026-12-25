@@ -105,7 +105,10 @@ function lay({ live }) {
     if (existsSync(at)) for (const f of walk(at)) if (!all.includes(f) && !f.startsWith(MARK) && !/(^|\/)\.|\.d\.ts$|jsconfig\.json$/.test(f)) { rmSync(join(at, f)); changed++; }
   }
   const layout = readFileSync(join(live ? app : PACKAGE, "layouts/workspaces.json"), "utf8");
-  if (!live) write(join(app, "layouts/workspaces.json"), layout);
+  // Only when it's another than the last time: Herdr writes in this file too (a bottom terminal that's open, a sidebar's
+  // width), and that stays from one drive to the next.
+  const laid = join(dir, "layout.json");
+  if (!live && !same(laid, layout)) { write(join(app, "layouts/workspaces.json"), layout); put(laid, layout); }
   return { changed, stamp: cfg.stamp };
 }
 
@@ -256,6 +259,7 @@ function again() {
   mine();
   const was = JSON.parse(readFileSync(join(dir, "demo.json"), "utf8"));
   for (const p of ["work", ".herdr/workspaces", ".herdr/notifications.json", ".herdr/runner", ".herdr/windows", ".herdr/cache"]) rmSync(join(home, p), { recursive: true, force: true });
+  rmSync(join(dir, "layout.json"), { force: true });
   rmSync(join(ROOT, "remotes"), { recursive: true, force: true });
   writeAll();
   put(join(dir, "demo.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "demo.json"), "utf8")), tabs: was.tabs }));

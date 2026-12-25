@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "../scripts/drive.mjs";
+import { answer } from "../scripts/drive/programs.mjs";
 
 // What a mod gets for each expression: its value as JSON, or "threw …".
 async function asked(list) {
@@ -77,3 +78,63 @@ test("what the engine doesn't have isn't there", () => table([
   ["[typeof structuredClone, typeof TextDecoder, typeof TextEncoder, typeof AbortController, typeof Intl, typeof Headers, typeof Event].join()", '"undefined,undefined,undefined,undefined,undefined,undefined,undefined"'],
   ["[typeof URL, typeof atob, typeof queueMicrotask, typeof crypto.randomUUID, typeof Blob].join()", '"function,function,function,function,function"'],
 ]));
+
+// What a program answers, asked as a mod asks it.
+const said = async (list, state) => {
+  const s = await open("ws-notes", { state }), h = s.host, out = [];
+  for (const [cmd, ...args] of list) out.push(await h.als.run({ view: h.views[0], bg: false }, () => answer(h, cmd, args, { cwd: `${h.home}/work/acme/api`, on: null, env: {} })));
+  out.home = h.home;
+  s.close();
+  return out;
+};
+test("hc answers in its own shapes: a gone terminal is 3, ls has its terminals inside, options may come first", async () => {
+  const [ls, gone, get, read, killed, run] = await said([["hc", "ls", "--json"], ["hc", "get", "t99", "--json"], ["hc", "get", "--json", "--", "t1"], ["hc", "read", "--lines", "0", "--", "t1"], ["hc", "kill", "t99"], ["hc", "run", "--json", "--bg", "--name", "tests", "--cwd", "/tmp", "sleep", "9"]]);
+  const all = JSON.parse(ls.stdout);
+  assert.deepEqual(Object.keys(all), ["hidden_finished", "terminals"]);
+  assert.equal(all.terminals[0].address, "t1");
+  assert.deepEqual([gone.code, gone.stdout, JSON.parse(gone.stderr).error.kind], [3, "", "not_found"]);
+  const t = JSON.parse(get.stdout);
+  assert.deepEqual([t.address, t.state, typeof t.created_ms, typeof t.status.state, typeof t.foreground.name], ["t1", "live", "number", "string", "string"]);
+  assert.ok(read.code === 0 && read.stdout.length);
+  assert.equal(killed.code, 3);
+  assert.deepEqual([JSON.parse(run.stdout).name, JSON.parse(run.stdout).state], ["tests", "live"]);
+});
+test("gh finds a pull request by the branch it's given: its open one first, a fork's only by its owner", async () => {
+  const pr = (number, headRefName, more = {}) => ({ number, headRefName, title: `#${number}`, ...more }), prs = [pr(3, "feat/a", { state: "CLOSED" }), pr(5, "feat/a"), pr(7, "feat/a", { state: "MERGED" }), pr(8, "feat/b", { state: "MERGED" }), pr(9, "feat/c", { isCrossRepository: true, headRepositoryOwner: { login: "ana" } }), pr(10, "main", { state: "MERGED" })];
+  const view = (...what) => ["gh", "pr", "view", "--repo", "acme/api", "--json", "number", ...what];
+  const r = await said([view("--", "feat/a"), view("feat/b"), view("--", "ana:feat/c"), view("--", "8"), view("--", "#8"), view("https://github.com/acme/api/pull/7"), view("--", "feat/c"), view("--", "nope"), view("--", "main"), view("--", "77"), ["gh", "pr", "list", "--repo", "acme/api", "--json", "number", "--", "feat/a"]], { keep: true, github: { user: "sam", repos: { "acme/api": { prs } } } });
+  assert.deepEqual(r.slice(0, 6).map((x) => JSON.parse(x.stdout).number), [5, 8, 9, 8, 8, 7]);
+  assert.deepEqual(r.slice(6, 9).map((x) => [x.code, x.stderr.trim()]), ["feat/c", "nope", "main"].map((b) => [1, `no pull requests found for branch "${b}"`]));
+  assert.match(r[9].stderr, /Could not resolve to a PullRequest with the number of 77/);
+  assert.deepEqual([r[10].code, r[10].stderr.trim()], [1, 'unknown argument "feat/a"; please quote all values that have spaces']);
+});
+test("a script's exec hands on what the program prints, also with a file to read", async () => {
+  const r = await said([["sh", "-c", 'f=$1; shift; exec "$@" <"$f"', "sh", "/tmp/in.txt", "env", "A=1", "claude", "-p"], ["sh", "-c", 'exec cat <"$1"', "sh", "/tmp/in.txt"], ["sh", "-c", '(echo one; exit 4) >/tmp/out.txt; echo $?; cat /tmp/out.txt']], { keep: true, files: { "/tmp/in.txt": "hello\n" }, programs: { claude: { code: 2, stdout: "found it" } } });
+  assert.deepEqual(r.map((x) => [x.code, x.stdout]), [[2, "found it"], [0, "hello\n"], [0, "4\none\n"]]);
+});
+test("origin says which branch is its default one", async () => {
+  const [r] = await said([["git", "ls-remote", "--symref", "origin", "HEAD"]]);
+  assert.match(r.stdout, /^ref: refs\/heads\/main\tHEAD\n[0-9a-f]{40}\tHEAD\n$/);
+});
+test("a package command ends where it says process.exit(), reads a file in pieces, and what the stand-in lacks is named", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "command-test-")), mod = join(dir, "mods/try");
+  try {
+    mkdirSync(mod, { recursive: true });
+    writeFileSync(join(mod, "main.js"), 'import { View, div } from "gpui-kit";\nexport default class Try extends View { render() { return div(); } }\n');
+    writeFileSync(join(mod, "cli.js"), `import fs from "node:fs";
+const what = process.argv[2];
+try {
+  if (what === "exit") { console.error("refused"); process.exit(3); }
+  if (what === "read") { const fd = fs.openSync(process.argv[3], "r"), b = Buffer.alloc(4), n = fs.readSync(fd, b, 0, 4, 2); console.log(n, b.toString("utf8", 0, n), fs.fstatSync(fd).size, fs.fstatSync(0).isFIFO()); fs.closeSync(fd); }
+  if (what === "lacks") fs.watchFile("x");
+} catch (e) { console.error("caught " + e.message); process.exit(1); } finally { if (what === "exit") fs.writeFileSync(process.argv[3], "after"); }
+`);
+    const s = await open("try", { mods: join(dir, "mods"), state: { files: { "~/a.txt": "abcdefgh" } } }), h = s.host;
+    const run = (...a) => h.als.run({ view: h.views[0], bg: false }, () => answer(h, "node", [`${h.app}/mods/try/cli.js`, ...a], { cwd: h.home, on: null, env: {} }));
+    const exit = await run("exit", `${h.home}/a.txt`), read = await run("read", `${h.home}/a.txt`), lacks = await run("lacks");
+    assert.deepEqual([exit.code, exit.stdout, exit.stderr, h.files.read(`${h.home}/a.txt`)], [3, "", "refused\n", "abcdefgh"]);
+    assert.equal(read.stdout, "4 cdef 8 false\n");
+    assert.match(lacks.note, /the stand-in can't do fs\.watchFile for a command/);
+    s.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

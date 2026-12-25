@@ -216,6 +216,8 @@ export class Host extends Person {
   async mount(mod, props = null, more = {}) {
     const view = { mod, props, dirty: true, sizes: new Map(), closed: false, ...more };
     this.views.push(view);
+    // A dialog or popup takes the keyboard as it opens; a mod that takes it while it loads has it then.
+    if (["dialog", "popup"].includes(view.overlay?.kind)) this.focusOn(null);
     this.busy++;
     try {
       if (!existsSync(join(this.modsDir, mod, "main.js"))) throw new Error(`there's no mod named ${mod} in mods/`);
@@ -331,7 +333,7 @@ export class Host extends Person {
     const kind = spec?.kind ?? "dialog", mod = spec?.mod ?? JSON.stringify(spec?.layout ?? null).match(/"mod":"([^"]+)"/)?.[1] ?? null;
     this.ask("dialog", `${mod ?? "a layout"} (${kind})${spec?.props && Object.keys(spec.props).length ? ` ${oneLine(JSON.stringify(spec.props), 120)}` : ""}`, { spec: copy(spec), note: own ? "Herdr's own, not drawn here" : null });
     if (!mod || own) return id;
-    const more = { overlay: { id, kind, key: spec.key, modal: Boolean(spec.modal) }, width: px(spec.width, this.window.width), height: px(spec.height, this.window.height) };
+    const more = { overlay: { id, kind, key: spec.key, modal: Boolean(spec.modal), layout: Boolean(spec.layout) }, width: px(spec.width, this.window.width), height: px(spec.height, this.window.height) };
     this.soon(`the ${mod} ${kind}`, () => { this.als.run({ view: null, bg: false }, () => this.mount(mod, { ...copy(spec.props ?? {}), overlay: id }, more)); }, 1);
     return id;
   }
@@ -348,6 +350,8 @@ export class Host extends Person {
     else if (name === "space.select") { const all = this.state.spaces ?? [], s = all.find((x) => x.id === args?.id) ?? all[(args?.index ?? 0) - 1]; if (s) { for (const x of all) x.active = x === s; this.redraw(); } }
     return null;
   }
+  keys() { return this.state.keys ?? []; }
+  herdrs(name) { this.run(name); }
   block(id, f) { const go = (n) => { if (!n || typeof n !== "object") return; if (n.id === id) f(n); for (const v of Object.values(n)) go(v); }; if (id) go(this.layout); }
   meta(mod) { try { return JSON.parse(readFileSync(join(this.modsDir, String(mod), "mod.json"), "utf8")); } catch { return null; } }
   command(mod, c) {

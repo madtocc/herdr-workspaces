@@ -3,7 +3,8 @@
 // JavaScript with nothing of Node's, since the second runs in Herdr's own engine.
 //
 // Whoever extends it has: views [{ main, overlay: { id, kind }, tree, inst, mod, closed }], errors, bindings (cx.bind_keys'),
-// short(text), brief(view, phase, doing, fn(cx)), draw(), closeView(view), closeOverlay(id).
+// short(text), brief(view, phase, doing, fn(cx)), draw(), closeView(view), closeOverlay(id),
+// keys() (Herdr's keys.json, as a mod gets it), herdrs(name) (a command of Herdr's, by a key).
 import { El, controls, lines, walk } from "./elements.mjs";
 
 export class Person {
@@ -42,6 +43,7 @@ export class Person {
       const f = e.on_[name];
       if (!f || (name === "on_click" && e.is_.disabled)) continue;
       any = true;
+      if (name.startsWith("on_action:")) this.stopped = true;
       this.brief(view, "event", `${name.split(":")[0]} on ${e.id_ ? `"${e.id_}"` : "an element"}`, (cx) => f(name === "on_click" ? ev : { ...ev, bounds: this.box(e) }, cx));
       if (this.errors.length) break;
     }
@@ -111,7 +113,25 @@ export class Person {
     }
     return null;
   }
-  // A key, where the keyboard is: the focused text box or element, else the top view's own (as after a click on it).
+  // The dialog or popup on top: it has the keyboard while it's open, itself when nothing inside took it.
+  modal() { return this.shown().findLast((v) => v.overlay && ["dialog", "popup"].includes(v.overlay.kind) && !v.closed) ?? null; }
+  // An action, from where the keyboard is, outwards. A mod's on_action ends it, also without stop_propagation(), unless
+  // it says propagate(). One that nobody ends is Herdr's: it closes the top dialog, else its tab or pane, else runs it.
+  action(view, el, name) {
+    if (el && this.bubble(view, el, `on_action:${name}`, { action: name }) && this.stopped) return;
+    const top = ["overlay.close", "tab.close", "pane.close"].includes(name) ? this.modal() : null;
+    if (top) this.closeOverlay(top.overlay.id); else if (name !== "overlay.close") this.herdrs(name);
+  }
+  // What Herdr itself does with a key: Esc in a dialog or popup (not in a window, nor in one with a layout of its own),
+  // and the keys that close a tab or a pane, as keys.json has them. (Its other keys aren't pressed for it.)
+  bound(keystroke, view) {
+    if (keystroke === "escape") return view.overlay && ["dialog", "popup"].includes(view.overlay.kind) && !view.overlay.layout ? "overlay.close" : null;
+    const own = this.keys().filter((b) => /^(global$|layout:)/.test(b.section ?? "global")), all = own.length ? own : [{ keys: "cmd-w", action: "tab.close" }, { keys: "cmd-shift-w", action: "pane.close" }];
+    const is = all.findLast((b) => typeof b.keys === "string" && chord(b.keys) === chord(keystroke))?.action;
+    return ["tab.close", "pane.close"].includes(is) ? is : null;
+  }
+  // A key, where the keyboard is: the focused text box or element, else the dialog on top itself, else the view's own (as
+  // after a click on it). A key that's bound to an action is that action, and no on_key_down hears it.
   key(name) {
     this.step++;
     const all = String(name).toLowerCase().split("-"), key = all.pop() || "-", has = (...k) => k.some((x) => all.includes(x));
@@ -119,17 +139,20 @@ export class Person {
     const ev = { key, keystroke: [modifiers.ctrl && "ctrl", modifiers.alt && "alt", modifiers.shift && "shift", modifiers.cmd && "cmd", key].filter(Boolean).join("-"), modifiers, is_held: false, ...(key.length === 1 && !modifiers.cmd && !modifiers.ctrl ? { key_char: modifiers.shift ? key.toUpperCase() : key } : key === "space" ? { key_char: " " } : {}) };
     let view = null, el = null;
     for (const v of this.shown().reverse()) { el = [...walk(v.tree)].find((e) => this.focus && (e.state_ === this.focus || e.is_.track_focus === this.focus)); if (el) { view = v; break; } }
-    if (!view) {
+    if (!view && (view = this.modal())) el = null;
+    else if (!view) {
       view = this.shown().at(-1);
       el = view && ([...walk(view.tree)].find((e) => e.is_.track_focus) ?? [...walk(view.tree)].find((e) => e.on_.on_key_down) ?? view.tree);
       if (el?.is_.track_focus) this.focusOn(el.is_.track_focus);
     }
     if (!view) return "nothing";
     // A key bound with cx.bind_keys goes to the element that takes its action.
-    const contexts = new Set(["Input"].filter(() => el.state_));
+    const contexts = new Set(["Input"].filter(() => el?.state_));
     for (let e = el; e; e = e.parent_) if (e.is_.key_context) contexts.add(e.is_.key_context);
-    const bound = this.bindings.filter((b) => b.keystroke === ev.keystroke && (b.context ?? "").split(/\s*(?:>|&&)\s*/).filter(Boolean).every((c) => contexts.has(c)));
-    for (const b of bound) if (this.bubble(view, el, `on_action:${b.action}`, { action: b.action }) && this.stopped !== false) return "ok";
+    const bound = this.bindings.filter((b) => chord(b.keystroke) === chord(ev.keystroke) && (b.context ?? "").split(/\s*(?:>|&&)\s*/).filter(Boolean).every((c) => contexts.has(c)));
+    const does = bound[0]?.action ?? this.bound(ev.keystroke, view);
+    if (does) { this.action(view, el, does); return "ok"; }
+    if (!el) return "nothing";
     // Enter is the text box's own key. One line lets it through to the elements around it; more lines take it, as a new
     // line. Either way the box then says "submit": once the key is done with, so also when a handler stopped it.
     const s = el.state_, enter = s && key === "enter" && !modifiers.ctrl && !modifiers.alt && !(modifiers.cmd && modifiers.shift);
@@ -138,11 +161,12 @@ export class Person {
     const stopped = this.stopped;
     if (enter) took = s.fire("submit", { secondary: modifiers.cmd, shift: modifiers.shift }) || took;
     this.stopped = stopped;
-    const top = this.shown().at(-1);
-    if (key === "escape" && !this.stopped && top?.overlay && top.overlay.kind !== "window" && !top.closed) { this.closeOverlay(top.overlay.id); took = true; }
     return took ? "ok" : "nothing";
   }
 }
+
+// "shift-cmd-w" and "cmd-shift-w" are one.
+const chord = (k) => { const s = String(k).toLowerCase().replace("secondary-", "cmd-"), key = s.at(-1) === "-" ? "-" : s.split("-").at(-1); return [...s.slice(0, s.length - key.length).split("-").filter(Boolean).sort(), key].join("-"); };
 
 // A text box with no id goes by the field its mod keeps it in: this.query -> "query", this.boxes.name -> "boxes.name".
 function fieldName(inst, state) {

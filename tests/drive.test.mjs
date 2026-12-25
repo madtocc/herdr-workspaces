@@ -81,14 +81,51 @@ test("a dialog a press opens can be pressed in turn", async () => {
 });
 test("typing and keys reach the box that has the keyboard", async () => {
   const s = await tried(`init(_p, cx) { this.name = InputState.new({ placeholder: "Name" }); this.name.on("change", (_e, cx) => { this.n = this.name.value().length; cx.notify(); }); this.name.on("submit", () => { run("space.new", { name: this.name.value() }); }); this.h = cx.focus_handle(); }
-  render() { return v_flex().id("root").track_focus(this.h).on_key_down((e) => { if (e.key === "escape") run("app.help"); }).child(Input.new(this.name)).child(String(this.n ?? 0)); }`);
+  render() { return v_flex().id("root").track_focus(this.h).on_key_down((e) => { if (e.key === "down") run("app.help"); if (e.key === "escape") run("never"); }).child(Input.new(this.name)).child(String(this.n ?? 0)); }`);
   assert.deepEqual(s.controls.map((c) => [c.id, c.kind, c.words]), [["name", "text box", "Name"]]);
   await s.type("name", "Acme");
   assert.ok(s.has("4"));
   await s.key("enter");
   assert.deepEqual(s.asked("run", "space.new")[0].args, { name: "Acme" });
-  await s.key("escape");
+  await s.key("down");
   assert.equal(s.asked("run", "app.help").length, 1);
+  await s.key("escape"); // a dialog's Esc is Herdr's action, no key
+  assert.deepEqual([s.asked("run", "never").length, s.host.shown().length], [0, 0]);
+});
+// A screen with a dialog over it, whose own root (and a step inside it) may claim what closes it.
+const over = (kind, el, own = "") => tried(`init(_p, cx) { this.h = cx.focus_handle(); this.box = InputState.new({}); ${own} }
+  render() { if (!props()?.ask) return div().id("go").on_click(() => openOverlay({ mod: "try", kind: "${kind}", props: { ask: true } })).child("Open");
+    return v_flex().id("root").track_focus(this.h).on_key_down((e) => { run("heard", { key: e.key }); })${el}.child(div().id("in").child(Input.new(this.box))).child(this.back ? "Back" : "Inside"); }`);
+test("Esc and the keys that close a tab ask what has the keyboard first, then close the dialog on top", async () => {
+  const left = (s) => s.host.shown().length;
+  for (const key of ["escape", "cmd-w", "cmd-shift-w"]) {
+    const action = { escape: "overlay.close", "cmd-w": "tab.close", "cmd-shift-w": "pane.close" }[key];
+    // Claimed, without stop_propagation(), and from the text box inside: the dialog stays.
+    let s = await over("dialog", `.on_action("${action}", (_e, cx) => { this.back = true; cx.notify(); })`, "if (props()?.ask) this.h.focus();");
+    await s.press("go"); await s.type("in", "x"); await s.key(key);
+    assert.ok(s.has("Back") && left(s) === 2, key);
+    // Passed on, or never claimed: Herdr closes it, and no on_key_down hears of it.
+    for (const el of [`.on_action("${action}", (_e, cx) => cx.propagate())`, ""]) { s = await over("popup", el, "if (props()?.ask) this.h.focus();"); await s.press("go"); await s.key(key); assert.deepEqual([left(s), s.asked("run").length], [1, 0], key); }
+    // Nothing in the dialog took the keyboard: Herdr's own frame has it, and the mod isn't asked.
+    s = await over("dialog", `.on_action("${action}", (_e, cx) => { this.back = true; cx.notify(); })`);
+    await s.press("go"); await s.key(key);
+    assert.equal(left(s), 1, key);
+  }
+  // In a window Esc is a key, and doesn't close it. In a view, the other closes the tab.
+  const s = await over("window", "", "if (props()?.ask) this.h.focus();");
+  await s.press("go"); await s.key("escape");
+  assert.deepEqual([left(s), s.asked("run").map((a) => a.name)], [2, ["heard"]]);
+  const view = await open("ws-notes");
+  await view.key("cmd-w");
+  assert.equal(view.asked("run", "tab.close").length, 1);
+});
+test("Esc goes back a level in the switcher's menu, and closes it from the first", async () => {
+  const s = await open("ws-switcher");
+  await s.press("ws-gear"); await s.press("ws-move");
+  await s.key("escape");
+  assert.ok(s.controls.some((c) => c.id === "ws-move"));
+  await s.key("escape");
+  assert.equal(s.asked("close", "ws-switcher (popup)").length, 1);
 });
 test("Enter in one line reaches the elements around it first, then the box says submit, also when they stopped it", async () => {
   const body = (stop) => `init() { this.name = InputState.new({}); this.name.on("submit", (e) => { run("submit", e); }); }

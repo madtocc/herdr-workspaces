@@ -256,10 +256,13 @@ export function sh(host, script, argv, { cwd, input = "", env = {}, program }) {
         sink[targets[r.fd]] = { path: to };
       }
     }
-    const code = body(inner);
+    // (exec, exit or return in there ends it by throwing: what was printed until then still goes where it goes.)
+    let code, ended = null;
+    try { code = body(inner); } catch (e) { if (!(e instanceof Exit || e instanceof Return || e instanceof Loop)) throw e; ended = e; }
     const put = (s, k) => { if (s) { if (sink[k].path !== "/dev/null") files.write(abs(sink[k].path), (files.read(abs(sink[k].path)) ?? "") + s); return true; } return false; };
     if (sink.out) put(inner.out, "out"); else if (swap) o.err += inner.out; else o.out += inner.out;
     if (sink.err) put(inner.err, "err"); else if (errToOut) o.out += inner.err; else o.err += inner.err;
+    if (ended) throw ended;
     return code;
   };
   const run = (n, o) => {
