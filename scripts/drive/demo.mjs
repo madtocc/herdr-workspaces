@@ -82,7 +82,7 @@ export function demo(now = NOW) {
     [`${acme}/decisions/ADR-0001-amounts-are-kept-in-cents.md`]: at(150, `---\nid: ADR-0001\ntitle: Amounts are kept in cents\nstatus: accepted\naccepted_by: you\naccepted_at: ${day(10)}\nproposed_by: claude t9\nproposed_at: ${day(11)}T09:00:00Z\ncovers: ["api/src/invoices.js"]\n---\n\n# Amounts are kept in cents\n\n## Context\n\nTotals were off by a cent.\n\n## Decision\n\nEvery amount is a whole number of cents.\n\n## Consequences\n\nScreens divide by 100.\n`),
     [`${acme}/notes/${day(1)}-0930-questions-for-the-demo.md`]: at(24, "Questions for the demo\n\n- Which customer do we show?\n- Is the export ready?\n"),
     [`${acme}/notes/${day(6)}-1500-names-for-the-plans.md`]: at(140, "Names for the plans\n\nStarter, Team, Company.\n"),
-    [`${acme}/automations/weekly-report.md`]: at(200, card({ description: "What was merged this week", when: "every friday at 16:00", agent: "claude", enabled: "true" }, "List the pull requests merged this week in api and web, one line each.")),
+    [`${acme}/automations/weekly-report.md`]: at(200, card({ description: "What was merged this week", when: "fridays 16:00", agent: "claude", enabled: "true" }, "List the pull requests merged this week in api and web, one line each.")),
     [`${blog}/workspace.jsonc`]: `{\n  "name": "Blog",\n  "color": "ansi5",\n  "root": "~/work/blog",\n  "folders": ["site"],\n}\n`,
     [`${blog}/AGENTS.md`]: "# Blog\n\nPosts are Markdown files in site/posts.\n",
     [`${blog}/tasks/blo-1.md`]: at(10, card({ id: "BLO-1", title: "Post: what we learned from the launch", status: "doing", created: day(2), folder: "site", agent: "codex", terminal: "t3", tab: "tab3" }, "800 words.")),

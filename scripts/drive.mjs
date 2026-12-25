@@ -62,22 +62,31 @@ function stateOf(given) {
   return out;
 }
 // The places the layout has for a mod: its props and size in each. A pane's header is told its pane, as Herdr does.
-function placesOf(layout, mod, pane = null) {
+function placesOf(layout, mod, pane = null, size = null) {
   const all = [];
-  const go = (n, px, header = false) => {
+  // (box: the room there is, where the window's size is given.)
+  const go = (n, box, header = false, id = null, hidden = null) => {
     if (!n || typeof n !== "object") return;
-    const row = n.type === "row", at = { ...px, ...(n.size?.px ? { px: n.size.px } : {}) };
-    if (n.mod === mod) all.push({ props: header && pane ? { pane, ...n.props } : n.props ?? null, width: at.across ? at.px : undefined, height: at.across === false ? at.px : undefined });
-    for (const [k, v] of Object.entries(n)) if (k !== "props") go(v, k === "children" ? { across: row } : at, header || k === "header");
+    id = n.id ?? id; // the block's, and the hidden one it's in
+    if (n.hidden) hidden = n.id;
+    if (n.mod === mod) all.push({ id, hidden, props: header && pane ? { pane, ...n.props } : n.props ?? null, ...box });
+    const kids = Array.isArray(n.children) ? n.children : [], side = n.type === "row" ? "width" : n.type === "column" ? "height" : null;
+    const taken = kids.reduce((t, c) => t + (c.hidden ? 0 : c.size?.px ?? 0), 0);
+    for (const c of kids) go(c, side ? { ...box, [side]: c.size?.px ?? (box[side] === undefined ? undefined : box[side] - taken) } : box, header, id, hidden);
+    for (const [k, v] of Object.entries(n)) if (k !== "props" && k !== "children") go(v, box, header || k === "header", id, hidden);
   };
-  go(layout, {});
+  go(layout, { ...size });
   return all;
 }
 // Where it's drawn when nobody says: as a full-size screen ({ screen: true }), else its first place.
-const placeOf = (...a) => { const all = placesOf(...a); return all.find((p) => p.props?.screen) ?? all[0] ?? null; };
-const layoutIn = (root) => { try { return JSON.parse(readFileSync(join(root, "layouts/workspaces.json"), "utf8")); } catch { return {}; } }; // {}: a mod tried on its own
+export const placeOf = (...a) => { const all = placesOf(...a); return all.find((p) => p.props?.screen) ?? all[0] ?? null; };
+// The view a full-size screen's block is ("screen-board": board), as shared "workspaces.screen" names it.
+export const screenOf = (place) => /^screen-(.+)$/.exec(place?.id ?? "")?.[1] ?? null;
+export const layoutIn = (root) => { try { return JSON.parse(readFileSync(join(root, "layouts/workspaces.json"), "utf8")); } catch { return {}; } }; // {}: a mod tried on its own
 // The props of a mod's other places in the layout (the sidebar's footer, say): check-screens.mjs draws those too.
 export const otherPlaces = (mod) => { const layout = layoutIn(ROOT), first = JSON.stringify(placeOf(layout, mod)?.props ?? null); return [...new Set(placesOf(layout, mod).map((p) => JSON.stringify(p.props)))].filter((p) => p !== first).map((p) => JSON.parse(p)); };
+
+const NAMES_PROJECTS = ["ws-agents", "ws-changes", "ws-files"];
 
 class Failed extends Error {}
 class Screen {
@@ -145,8 +154,8 @@ export async function open(mod, { state = null, workspace = null, props, size = 
   for (const k of [...LISTS, "focused"]) s[k] = s[k] && JSON.parse(JSON.stringify(s[k]).replaceAll('"~/', `"${host.home}/`));
   host.repos = makeRepos(s.repos, host);
   for (const r of Object.values(s.github?.repos ?? {})) for (const p of r.prs ?? []) if (!p.headRefOid) for (const g of host.repos) { const id = g.refs.get(`refs/remotes/origin/${p.headRefName}`); if (id) p.headRefOid = id; }
-  const screen = new Screen(host, mod), place = placeOf(layout, mod, s.focused?.pane), meta = host.meta(mod), given = props === undefined ? place?.props ?? null : props;
-  const active = workspace ?? s.workspace ?? Object.keys(s.files ?? {}).map((f) => /^~\/\.herdr\/workspaces\/([^/.]+)\/workspace\.jsonc$/.exec(f)?.[1]).find(Boolean) ?? null, key = mod.replace(/^ws-/, "");
+  const screen = new Screen(host, mod), place = placeOf(layout, mod, s.focused?.pane, host.window), meta = host.meta(mod), given = props === undefined ? place?.props ?? null : props;
+  const active = workspace ?? s.workspace ?? Object.keys(s.files ?? {}).map((f) => /^~\/\.herdr\/workspaces\/([^/.]+)\/workspace\.jsonc$/.exec(f)?.[1]).find(Boolean) ?? null, key = screenOf(place) ?? mod.replace(/^ws-/, "");
   if (active) { host.sharedKeys.set("workspaces.active", active); const sp = s.spaces?.find((x) => x.folder?.includes(`/work/${active}/`)); if (sp) for (const x of s.spaces) x.active = x === sp; }
   return host.als.run({ view: null, bg: false }, async () => {
     const beside = !alone && mod !== "ws-switcher" && existsSync(join(mods, "ws-switcher/main.js"));
@@ -160,6 +169,8 @@ export async function open(mod, { state = null, workspace = null, props, size = 
       // A full-size screen is opened as its tab in the bar opens it.
       if (given?.screen) { host.module("herdr", "ws-tabs").setShared("workspaces.view", [{ id: "drive", key, at: host.now }]); await host.settle(); if (screen.shared("workspaces.screen")?.screen !== key) host.module("herdr", "ws-switcher").setShared("workspaces.screen", { ws: screen.shared("workspaces.active"), screen: key, at: host.now }); screen.check(); }
     }
+    // The Projects list names the projects the Agents list, Changes and Files show, from the sidebar beside them.
+    if (beside && NAMES_PROJECTS.includes(mod) && existsSync(join(mods, "ws-spaces/main.js"))) { await host.mount("ws-spaces", null, { width: 260 }); await host.settle(); screen.check(); }
     host.step = 0;
     // One the layout has no place for is a dialog or a menu: it opens as one, and closes itself.
     const w = place ? null : { kind: "dialog", ...meta?.overlay }, px = (v) => (v > 1 ? v : undefined);
@@ -178,29 +189,44 @@ function controlLines(all) {
   return all.map((c) => `  ${pad(c.id, w)}${pad(c.kind, 10)}"${c.words}"${c.tip ? `    tooltip "${c.tip}"` : ""}${c.off ? "    (disabled)" : ""}`);
 }
 const answered = (a) => (a.kind !== "exec" && a.kind !== "fetch" ? (a.note ? `   (${a.note})` : "") : a.answered === null ? `   nobody gave it an answer${a.note ? ` (${a.note})` : ""}` : `   answered: ${a.answered}${a.note ? ` (${a.note})` : ""}`);
-export function report(screen, { from = 0, all = false, steps = true } = {}) {
-  const out = [], views = screen.views();
+// What's printed: { views (Person.painted()), asks, brief (words that came and went), waiting }, from the stand-in or from
+// the sandbox's window (drive/sandbox.mjs), in the same words.
+export function report({ mod, views, asks = [], brief = [], waiting = [] }, { all = false, steps = true, done = "nothing was run" } = {}) {
+  const out = [];
   for (const v of views) {
-    if (v !== views[0] || !v.main) out.push(...(v !== views[0] ? [""] : []), `${v.overlay.kind === "popup" ? "Menu" : v.overlay.kind === "window" ? "Window" : "Dialog"}: ${v.mod}`);
-    out.push(...lines(v.tree));
-    const cs = screen.host.controls(v);
-    if (screen.host.covered(v)) out.push(`(${cs.length} controls, under the dialog)`);
-    else out.push("Controls", ...(cs.length ? controlLines(cs) : ["  none"]));
+    if (v !== views[0] || !v.main) out.push(...(v !== views[0] ? [""] : []), `${v.kind === "popup" ? "Menu" : v.kind === "window" ? "Window" : "Dialog"}: ${v.mod}`);
+    out.push(...v.lines);
+    if (v.covered) out.push(`(${v.controls.length} controls, under the dialog)`);
+    else out.push("Controls", ...(v.controls.length ? controlLines(v.controls) : ["  none"]));
   }
   if (!views.length) out.push("(closed: nothing is on the screen)");
-  // Words that showed after the last step and went again on their own.
-  const now = new Set(screen.lines()), brief = steps ? [...(screen.seen ?? [])].filter(([l]) => !now.has(l) && !screen.first?.has(l)).map(([l]) => l) : [];
   if (brief.length) out.push("Shown for a moment", ...brief.slice(0, 12).map((l) => `  ${l}`), ...(brief.length > 12 ? [`  … ${brief.length - 12} more lines`] : []));
-  const asks = screen.host.asks.slice(from), told = asks.filter((a) => (steps || all || a.mod === screen.mod) && (all || !a.quiet || (a.kind === "exec" && a.answered === null && !a.bg)));
-  const label = (a) => `${a.mod && a.mod !== screen.mod ? `   [${a.mod}]` : ""}${all && a.bg ? "   [background]" : ""}`;
-  if (told.length) out.push(steps ? "Asked for (nothing was run)" : "Asked for while opening (nothing was run)", ...told.map((a) => `  ${pad(a.kind, 7)}${a.text.length > 400 ? `${a.text.slice(0, 399)}…` : a.text}${answered(a)}${label(a)}`));
+  const told = asks.filter((a) => (steps || all || a.mod === mod) && (all || !a.quiet || (a.kind === "exec" && a.answered === null && !a.bg)));
+  const label = (a) => `${a.mod && a.mod !== mod ? `   [${a.mod}]` : ""}${all && a.bg ? "   [background]" : ""}`;
+  if (told.length) out.push(`${steps ? "Asked for" : "Asked for while opening"} (${done})`, ...told.map((a) => `  ${pad(a.kind, 7)}${a.text.length > 400 ? `${a.text.slice(0, 399)}…` : a.text}${answered(a)}${a.held ? "   held back" : ""}${label(a)}`));
   const more = asks.length - told.length;
   if (more && steps) out.push(`${told.length ? "" : "Asked for nothing. "}${more} read${more > 1 ? "s" : ""} and background call${more > 1 ? "s" : ""} not listed (--all lists them)`);
-  if (screen.waiting.length) out.push("Still waiting after 5 s", ...screen.waiting.slice(0, 8).map((w) => `  ${w}`));
+  if (waiting.length) out.push("Still waiting after 5 s", ...waiting.slice(0, 8).map((w) => `  ${w}`));
   return out.join("\n");
+}
+// The same for a screen of the stand-in's. brief: what showed after the last step and went again on its own.
+function told(screen, { from = 0, steps = true, ...more } = {}) {
+  const now = new Set(screen.lines()), brief = steps ? [...(screen.seen ?? [])].filter(([l]) => !now.has(l) && !screen.first?.has(l)).map(([l]) => l) : [];
+  return report({ mod: screen.mod, views: screen.host.painted(), asks: screen.host.asks.slice(from), brief, waiting: screen.waiting }, { steps, ...more });
 }
 
 const ARGS = { press: 1, right: 1, double: 1, type: 2, key: 1, wait: 1, look: 0 };
+// "press a type b text" as [["press", "a"], …], or what's wrong with it.
+export function stepsOf(rest) {
+  const steps = [];
+  while (rest.length) {
+    const verb = rest.shift(), n = ARGS[verb];
+    if (n === undefined) return `"${verb}" isn't a step: ${Object.keys(ARGS).join(", ")}`;
+    if (rest.length < n) return `${verb} needs ${n > 1 ? "an id and the text" : verb === "wait" ? "milliseconds" : verb === "key" ? "a key's name" : "an id"}`;
+    steps.push([verb, ...rest.splice(0, n)]);
+  }
+  return steps;
+}
 async function main(argv) {
   const usage = (why) => { console.error(`drive: ${why}`); return 2; };
   const o = {}, words = [];
@@ -211,8 +237,8 @@ async function main(argv) {
   }
   const [mod, ...rest] = words;
   if (o.help || !mod) { console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1).filter((l, i, all) => all.slice(0, i + 1).every((x) => x.startsWith("//"))).map((l) => l.slice(3)).join("\n")); return o.help ? 0 : 2; }
-  const steps = [];
-  while (rest.length) { const verb = rest.shift(), n = ARGS[verb]; if (n === undefined) return usage(`"${verb}" isn't a step: ${Object.keys(ARGS).join(", ")}`); if (rest.length < n) return usage(`${verb} needs ${n > 1 ? "an id and the text" : verb === "wait" ? "milliseconds" : verb === "key" ? "a key's name" : "an id"}`); steps.push([verb, ...rest.splice(0, n)]); }
+  const steps = stepsOf(rest);
+  if (typeof steps === "string") return usage(steps);
   let state = o.empty ? "empty" : null, props, size = null;
   try { if (o.state) state = JSON.parse(readFileSync(resolve(o.state), "utf8")); } catch (e) { return usage(`--state ${o.state}: ${e.message}`); }
   try { if (o.props) props = JSON.parse(o.props); } catch (e) { return usage(`--props: ${e.message}`); }
@@ -223,14 +249,14 @@ async function main(argv) {
     if (!steps.length) await screen.settle();
     const from = steps.length ? screen.host.asks.length : 0;
     for (const [verb, ...a] of steps) {
-      if (verb === "look") { console.log(`${report(screen, { from: screen.host.asks.length, steps: false })}\n`); continue; }
+      if (verb === "look") { console.log(`${told(screen, { from: screen.host.asks.length, steps: false })}\n`); continue; }
       screen.first = new Set(screen.lines());
       await screen[verb](...a);
       if (verb === "key" && screen.took === "nothing") console.log(`(key ${a[0]}: nothing on the screen took it)`);
     }
     if (steps.length) { screen.seen ??= new Map(); screen.note(); await screen.settle(); }
     if (o.json) console.log(JSON.stringify({ mod, text: screen.lines(), controls: screen.controls, asked: screen.host.asks.slice(from).map(({ spec: _s, ...a }) => a), waiting: screen.waiting }, null, 2));
-    else console.log(report(screen, { from, all: o.all, steps: steps.length > 0 }));
+    else console.log(told(screen, { from, all: o.all, steps: steps.length > 0 }));
     return 0;
   } catch (e) {
     if (!(e instanceof Failed)) throw e;

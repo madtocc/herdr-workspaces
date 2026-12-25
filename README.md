@@ -1688,7 +1688,10 @@ drawing, sync, and run `scripts/render-preview.sh`.
 
 To try a change without touching your own window, `scripts/sandbox.sh up`
 opens a second Herdr with its own core, home and two demo workspaces under
-`/tmp/herdr-ws-sandbox`, running copies of the live mods. `sandbox.sh app …`
+`/tmp/herdr-ws-sandbox`, running copies of the live mods. `sandbox.sh drive
+<mod> press <id> --shot <file.png>` takes `scripts/drive.mjs`'s steps on its
+real window, with this checkout's mods, and saves a picture; `drive --compare`
+lists what the two show differently. `sandbox.sh app …`
 and `sandbox.sh hc …` talk to it, `sync` copies the live mods in again, and
 `down` ends and deletes it. Agents and `gh` aren't signed in there: Claude
 stops at its first-run question, which is enough to see a run start.

@@ -108,6 +108,7 @@ const hidden = (el) => el.is_.hidden || (el.is_.invisible && !el.is_.visible) ||
 const parts = (el) => (el.slots_.trigger ? [el.slots_.trigger] : []).concat(el.kids_, Object.entries(el.slots_).filter(([k]) => k !== "trigger").map(([, v]) => v));
 export function* walk(el) { if (!(el instanceof El) || hidden(el)) return; yield el; for (const k of parts(el)) yield* walk(k); }
 
+export const isRow = (el) => Boolean((el.kind_ === "h_flex" || el.kind_ === "h_resizable" || el.is_.flex || el.is_.flex_row) && !el.is_.flex_col);
 // The words of an element as lines: a row's parts side by side, anything else one under the other.
 export function lines(el) {
   if (!(el instanceof El)) return String(el).split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
@@ -115,7 +116,7 @@ export function lines(el) {
   if (el.kind_ === "TextView") return el.source_.split("\n").filter((l) => l.trim());
   if (el.state_) { const v = el.state_.value(); return v ? (el.kind_ === "Input" ? [`[${v}]`] : v.split("\n").map((l) => `| ${l}`)) : el.state_.placeholder_ ? [`[${el.state_.placeholder_}]`] : ["[ ]"]; }
   if (Array.isArray(el.is_.frames)) return [String(el.is_.frames[0])];
-  const row = (el.kind_ === "h_flex" || el.kind_ === "h_resizable" || el.is_.flex || el.is_.flex_row) && !el.is_.flex_col;
+  const row = isRow(el);
   const all = parts(el).map(lines).filter((l) => l.length);
   if (!row) return all.flat();
   const out = [];

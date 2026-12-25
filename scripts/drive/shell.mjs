@@ -209,10 +209,11 @@ export function sh(host, script, argv, { cwd, input = "", env = {}, program }) {
   const spread = (parts, o) => {
     const ws = [[]];
     let some = false;
-    for (const p of fill(parts, o)) {
+    const all = fill(parts, o), bare = all.some((p) => p.none); // "$@" with no arguments is no word at all, not an empty one
+    for (const p of all) {
       if (p.none) continue;
       if (p.brk) { ws.push([]); continue; }
-      if (p.q) some = true;
+      if (p.q && !(bare && p.t === "")) some = true;
       if (!p.cut) { ws.at(-1).push(p); if (p.t !== "") some = true; continue; }
       const bits = p.t.split(/[ \t\n]+/);
       bits.forEach((b, i) => { if (i && (ws.at(-1).length || i > 1)) ws.push([]); if (b) { ws.at(-1).push({ t: b, q: false }); some = true; } });

@@ -20,6 +20,7 @@ function given(host, words, cwd) {
   const line = words.join(" "), forms = [line, [base(words[0]), ...words.slice(1)].join(" ")];
   let dir = cwd;
   if (base(words[0]) === "git") { const g = split(words.slice(1), cwd); dir = g.dir; forms.push(["git", g.verb, ...g.rest].join(" ")); }
+  forms.push(...forms.map((f) => host.short(f))); // "~" in a key is the run's home
   const hit = all.filter(([k]) => {
     const at = / in (~?\/\S*)$/.exec(k), key = at ? k.slice(0, at.index) : k;
     if (at && host.full(at[1]) !== dir) return false;
@@ -156,7 +157,7 @@ function sed(c, args) {
   }
   return ok(lines(out));
 }
-const TOOLS = {
+export const TOOLS = {
   true: () => ok(), false: () => no(), ":": () => ok(), sleep: (a) => ok("", { after: Math.max(5, Number(a[0]) * 1000 || 0) }),
   test: (a, c) => (test(c, a) ? ok() : no()), "[": (a, c) => (test(c, a.slice(0, -1)) ? ok() : no()),
   echo: (a) => ok(a[0] === "-n" ? a.slice(1).join(" ") : `${a.join(" ")}\n`), printf: (a) => ok(printf(a[0] === "--" ? a.slice(1) : a)),
@@ -173,7 +174,12 @@ const TOOLS = {
   chmod: (a, c) => (flags(a).rest.slice(1).every((p) => c.f.has(c.abs(p))) ? ok() : no("chmod: No such file or directory")),
   head: (a, c) => { const m = /^-(\d+)$/.exec(a[0] ?? ""), { o, rest } = flags(m ? a.slice(1) : a, "nc"), r = reads(c, rest); return r.bad ? no(`head: ${r.bad}`) : ok(o.c ? r.text.slice(0, +o.c) : lines(split1(r.text).slice(0, +(m?.[1] ?? o.n ?? 10)))); },
   tail: (a, c) => { const m = /^-(\d+)$/.exec(a[0] ?? ""), { o, rest } = flags(m ? a.slice(1) : a, "nc"), r = reads(c, rest), n = String(m?.[1] ?? o.n ?? 10); return r.bad ? no(`tail: ${r.bad}`) : ok(o.c ? r.text.slice(o.c[0] === "+" ? +o.c.slice(1) - 1 : -o.c) : lines(split1(r.text).slice(n[0] === "+" ? +n.slice(1) - 1 : -Number(n)))); },
-  wc: (a, c) => { const { o, rest } = flags(a), r = reads(c, rest); if (r.bad) return no(`wc: ${r.bad}`); const v = [o.l && r.text.split("\n").length - 1, o.w && r.text.split(/\s+/).filter(Boolean).length, (o.c || o.m) && Buffer.byteLength(r.text)].filter((x) => x !== undefined && x !== false); return ok(`${v.map((x) => String(x).padStart(8)).join("")}${rest.length ? ` ${rest[0]}` : ""}\n`); },
+  wc: (a, c) => {
+    const { o, rest } = flags(a), all = !(o.l || o.w || o.c || o.m), rows = [];
+    for (const p of rest.length ? rest : [null]) { const t = p === null ? c.input : c.f.read(c.abs(p)); if (t === null) return no(`wc: ${p}: open: No such file or directory`); rows.push([[(o.l || all) && t.split("\n").length - 1, (o.w || all) && t.split(/\s+/).filter(Boolean).length, (o.c || o.m || all) && Buffer.byteLength(t)].filter((x) => x !== undefined && x !== false), p]); }
+    if (rows.length > 1) rows.push([rows[0][0].map((_, i) => rows.reduce((n, [v]) => n + v[i], 0)), "total"]);
+    return ok(lines(rows.map(([v, p]) => `${v.map((x) => ` ${String(x).padStart(7)}`).join("")}${p === null ? "" : ` ${p}`}`)));
+  },
   sort: (a, c) => { const { o, rest } = flags(a, "kt"), r = reads(c, rest); let l = o.z ? r.text.split("\0").filter(Boolean) : split1(r.text); const key = (x) => (o.k ? x.split(o.t ?? /\s+/)[parseInt(o.k, 10) - 1] ?? "" : x); l.sort((x, y) => (o.n ? parseFloat(key(x)) - parseFloat(key(y)) : key(x) < key(y) ? -1 : key(x) > key(y) ? 1 : 0)); if (o.r) l.reverse(); if (o.u) l = [...new Set(l)]; return ok(o.z ? l.map((x) => `${x}\0`).join("") : lines(l)); },
   uniq: (_a, c) => ok(lines(split1(c.input).filter((l, i, all) => l !== all[i - 1]))),
   grep: (a, c) => {
@@ -190,7 +196,7 @@ const TOOLS = {
   realpath: (a, c) => { const p = flags(a).rest; return p.every((x) => c.f.has(c.abs(x))) ? ok(lines(p.map((x) => c.f.real(c.abs(x))))) : no("realpath: No such file or directory"); }, readlink: (a, c) => { const l = c.f.at.get(c.abs(flags(a).rest[0]))?.link; return l ? ok(`${l}\n`) : no(); },
   date: (a, c) => { const d = new Date(c.host.now), p = (n) => String(n).padStart(2, "0"), f = a.find((x) => x[0] === "+"); return ok(`${f ? f.slice(1).replace(/%([sYmdHMSF])/g, (_m, k) => ({ s: Math.floor(d / 1000), Y: d.getFullYear(), m: p(d.getMonth() + 1), d: p(d.getDate()), H: p(d.getHours()), M: p(d.getMinutes()), S: p(d.getSeconds()), F: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` })[k]) : d.toString()}\n`); },
   stat: (a, c) => { const { o, rest } = flags(a, "fc"), f = o.f ?? o.c; const out = []; for (const p of rest) { const s = c.f.stat(c.abs(p)); if (!s) return no(`stat: ${p}: No such file or directory`); out.push(String(f ?? "%m").replace(/%([mzNaYsnpi])/g, (_m, k) => ({ m: Math.floor(s.mtime / 1000), Y: Math.floor(s.mtime / 1000), z: Buffer.byteLength(s.text ?? ""), s: Buffer.byteLength(s.text ?? ""), N: p, n: p, a: Math.floor(s.mtime / 1000), p: "100644", i: 1 })[k])); } return ok(lines(out)); },
-  du: (a, c) => { const p = flags(a).rest[0] ?? "."; if (!c.f.has(c.abs(p))) return no(`du: ${p}: No such file or directory`); const n = c.f.under(c.abs(p)).reduce((s, x) => s + 4 + Math.ceil((c.f.read(x)?.length ?? 0) / 1024), 0); return ok(`${n}\t${p}\n`); },
+  du: (a, c) => { const p = flags(a).rest[0] ?? "."; if (!c.f.has(c.abs(p))) return no(`du: ${p}: No such file or directory`); const n = c.f.under(c.abs(p)).reduce((s, x) => s + 4 * Math.ceil(Buffer.byteLength(c.f.read(x) ?? "") / 4096), 0); return ok(`${n}\t${p}\n`); },
   cksum: (a, c) => { const t = reads(c, a).text; return ok(`${parseInt(createHash("sha1").update(t).digest("hex").slice(0, 8), 16)} ${Buffer.byteLength(t)}\n`); },
   shasum: (a, c) => { const { o, rest } = flags(a, "a"), t = reads(c, rest); return t.bad ? no(`shasum: ${t.bad}`) : ok(`${createHash(`sha${o.a ?? 1}`).update(t.text).digest("hex")}  ${rest[0] ?? "-"}\n`); },
   tee: (a, c) => { for (const p of flags(a).rest) c.f.write(c.abs(p), c.input); return ok(c.input, { wrote: true }); },
@@ -236,5 +242,5 @@ const TOOLS = {
   "herdr-app": (a, c) => { if (a[0] !== "do") return a[0] === "status" ? ok("Herdr 0.1.21\n") : null; let args = {}; try { args = JSON.parse(a[2] ?? "{}"); } catch { return no("bad arguments"); } c.host.run(a[1], args, true); return ok("{}\n", { wrote: true }); },
 };
 const opt = (a, name) => { const i = a.findIndex((x) => x === name || x.startsWith(`${name}=`)); return i < 0 ? null : a[i] === name ? a[i + 1] : a[i].slice(name.length + 1); };
-const remoteOf = (c) => { const r = git(c.host, ["remote", "get-url", "origin"], c); return r.code === 0 ? r.stdout.trim().replace(/^.*github\.com[/:]/, "").replace(/\.git$/, "") : null; };
-const branchOf = (c) => git(c.host, ["branch", "--show-current"], c).stdout.trim();
+const remoteOf = (c) => { if (c.remote !== undefined) return c.remote; const r = git(c.host, ["remote", "get-url", "origin"], c); return r.code === 0 ? r.stdout.trim().replace(/^.*github\.com[/:]/, "").replace(/\.git$/, "") : null; };
+const branchOf = (c) => c.branch ?? git(c.host, ["branch", "--show-current"], c).stdout.trim();

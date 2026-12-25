@@ -4,8 +4,11 @@
 # terminals or ~/.herdr, and its mods are copies of the live ones
 # (~/.config/herdr-app/mods), so a test can change them freely.
 #
-#   sandbox.sh up        make it and open its window, behind your other windows
+#   sandbox.sh up        make it and open its window, behind your other windows, on the demo workspaces of
+#                        scripts/drive.mjs: Acme and Blog, with real repos, and two stand-in agents
 #   sandbox.sh sync      copy the live mods in again (Herdr reloads them)
+#   sandbox.sh drive <mod> [step]...   press and type in its window (below)
+#   sandbox.sh drive --compare [mod]...   every mod here beside the same in scripts/drive.mjs: the ids and words that differ
 #   sandbox.sh app ...   herdr-app, asking the sandbox's window: status, do, shot, check
 #   sandbox.sh hc ...    hc, on the sandbox's core
 #   sandbox.sh run ...   any command with the sandbox's environment
@@ -19,6 +22,17 @@
 #                        so for those the 200 cards in Blog's Review are the long list
 #   sandbox.sh long --undo   take exactly those away again (what the demo had stays)
 #
+# drive is scripts/drive.mjs's commands on this window, for how a screen really looks: the same steps (press <id>, right,
+# double, type <id> <text>, key <name>, wait <ms>, look) and the same lines, from Herdr's own engine.
+#   --shot <file.png>    the window's picture after the last step
+#   --fresh              the demo as it was first; without it, what an earlier press changed stays changed
+#   --live               your live mods, as `sync` brought them (else: the mods of the checkout this script is in)
+#   --props, --workspace, --all, --json    as in scripts/drive.mjs
+# It writes only in the sandbox's folder: its driver goes into the sandbox's copies of the mods, until `sync` or `down`.
+# A press is a real one there: the sandbox's files, repos and windows change. What would reach you or the world is held
+# back and listed: opening links, the clipboard, the Trash, sounds, notices on your desktop, `git push`, gh (answered from the demo's pull requests),
+# launchd, the keychain, curl, wget, ssh, and starting an agent. What fetches from GitHub reads bare repos beside its home.
+#
 # Agents aren't signed in there (it has another HOME): Claude stops at its
 # first-run questions, which is enough to see a run start, show in its tab and
 # be told apart from one that's working. gh isn't signed in either: test GitHub
@@ -29,6 +43,7 @@
 set -eu
 
 root=${HERDR_WS_SANDBOX:-/tmp/herdr-ws-sandbox}
+here=$(cd "$(dirname "$0")" && pwd)
 live=${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app
 bin=$(command -v herdr-app) || { echo "sandbox: herdr-app isn't on PATH" >&2; exit 1; }
 path=$PATH
@@ -36,7 +51,8 @@ path=$PATH
 export HOME="$root/home"
 export HC_SESSION=ws-sandbox HERDR_APP_HOME="$HOME/.config/herdr-app" HERDR_APP_NO_SOUND=1
 export PATH="$HERDR_APP_HOME/mods/ws-switcher/bin:$path"
-unset XDG_CONFIG_HOME XDG_STATE_HOME HC_SOCKET HERDR_ENV CLAUDECODE
+# Started by an agent, its window would hand the agent's marks on to every program its mods run.
+unset XDG_CONFIG_HOME XDG_STATE_HOME HC_SOCKET HERDR_ENV CLAUDECODE AI_AGENT CLAUDE_CODE_ENTRYPOINT
 
 running() { herdr-app status >/dev/null 2>&1; }
 
@@ -48,32 +64,20 @@ sync() {
     if [ -d "$live/$f" ]; then mkdir -p "$HERDR_APP_HOME/$f" && rsync -a --delete "$live/$f/" "$HERDR_APP_HOME/$f/"
     else cp "$live/$f" "$HERDR_APP_HOME/$f"; fi
   done
+  rm -rf "$root/drive/live" # what `drive --live` kept of the mods this replaces
 }
 
 demo() {
-  mkdir -p "$HOME/.herdr/automations" "$HOME/.config/herdr-core/templates"
+  mkdir -p "$HOME/.herdr/automations" "$HOME/.herdr/notify"
+  # Its toasts stay in its window: the demo has an agent that waits, and that would be a notice on your desktop.
+  [ -e "$HOME/.herdr/notify/switch" ] || echo off >"$HOME/.herdr/notify/switch"
   # The layout your window uses, and no first-run welcome.
   if [ ! -e "$HERDR_APP_HOME/shared.json" ]; then
     layout=$(grep -o '"layout": *"[^"]*"' "$live/shared.json" 2>/dev/null | head -1)
-    printf '{%s"frame.welcomed":"finished"}\n' "${layout:+$layout,}" >"$HERDR_APP_HOME/shared.json"
+    printf '{%s"frame.welcomed":"finished","workspaces.active":"acme"}\n' "${layout:+$layout,}" >"$HERDR_APP_HOME/shared.json"
   fi
-  n=1
-  for ws in "Acme:api web" "Blog:site"; do
-    name=${ws%%:*} id=$(echo "${ws%%:*}" | tr 'A-Z' 'a-z')
-    dir="$HOME/.herdr/workspaces/$id"
-    [ -e "$dir" ] && continue
-    mkdir -p "$dir"
-    folders=""
-    for f in ${ws#*:}; do
-      mkdir -p "$HOME/work/$id/$f"
-      git -C "$HOME/work/$id/$f" init -q 2>/dev/null || true
-      folders="$folders\"$f\", "
-    done
-    printf '{\n  "name": "%s",\n  "color": "ansi%s",\n  "root": "~/work/%s",\n  "folders": [%s],\n}\n' "$name" "$((n + 3))" "$id" "$folders" >"$dir/workspace.jsonc"
-    printf '<!-- What agents in %s should know. -->\n' "$name" >"$dir/AGENTS.md"
-    n=$((n + 1))
-  done
-  [ -e "$HOME/.config/herdr-core/templates/reviewer.md" ] || printf -- '---\ndescription: Reviews a change\ncommand: claude\n---\nReview what you are given and say what you would change.\n' >"$HOME/.config/herdr-core/templates/reviewer.md"
+  # Acme and Blog, with what scripts/drive.mjs shows in them: cards in every column, a spec that waits, repos with worktrees.
+  node "$here/drive/sandbox.mjs" "$root" demo
 }
 
 # What `long` made, one path a line (files, then the folders it made), so --undo takes exactly those away; and
@@ -99,7 +103,7 @@ long() {
     printf -- '---\nid: long-%s\ntitle: "Long list card %s in review"\nstatus: review\ncreated: 2026-12-20\n---\nA card sandbox.sh long made.\n' "$n" "$n" | put "$blog/tasks/long-$n.md"
     dir "$acme/specs/long-sample-$n"
     printf -- '---\ntitle: "Long list spec %s"\nstatus: accepted\nproposed_by: sandbox\naccepted_by: you\naccepted_at: 2026-12-20\ndecisions: []\ndocuments: []\n---\n\n# Long list spec %s\n\n## Problem\n\nA spec sandbox.sh long made.\n' "$n" "$n" | put "$acme/specs/long-sample-$n/spec.md"
-    printf -- '---\nid: ADR-%s\ntitle: Long list decision %s\nstatus: accepted\naccepted_by: you\naccepted_at: 2026-12-20\nproposed_by: sandbox\nproposed_at: 2026-12-20T00:00:00Z\ncovers: []\n---\n\n# Long list decision %s\n\nA decision sandbox.sh long made.\n' "$(printf '%04d' "$i")" "$n" "$n" | put "$acme/decisions/ADR-$(printf '%04d' "$i")-long-sample-$n.md"
+    printf -- '---\nid: ADR-%s\ntitle: Long list decision %s\nstatus: accepted\naccepted_by: you\naccepted_at: 2026-12-20\nproposed_by: sandbox\nproposed_at: 2026-12-20T00:00:00Z\ncovers: []\n---\n\n# Long list decision %s\n\nA decision sandbox.sh long made.\n' "$((i + 1000))" "$n" "$n" | put "$acme/decisions/ADR-$((i + 1000))-long-sample-$n.md"
     printf '# Long list document %s\n\nA document sandbox.sh long made.\n' "$n" | put "$acme/docs/long-sample-$n.md"
     printf '{"schema_version":1,"diagram_type":"architecture","meta":{"title":"Long list map %s"},"components":[{"id":"api","type":"service","label":"API"}]}\n' "$n" | put "$acme/maps/long-sample-$n.architecture.json"
     i=$((i + 1))
@@ -179,9 +183,15 @@ case ${1:-} in
       nohup herdr-app >"$root/window.log" 2>&1 &
     fi
     i=0; until running; do i=$((i + 1)); [ "$i" -gt 60 ] && { echo "sandbox: its window didn't come up" >&2; exit 1; }; sleep 0.5; done
+    node "$here/drive/sandbox.mjs" "$root" spaces || echo "sandbox: its demo has no spaces or agents" >&2
     echo "sandbox: up in $root (workspaces Acme and Blog)"
     ;;
   sync) sync ;;
+  drive)
+    shift
+    running || { echo "sandbox: it isn't up, so there's no window to drive (sandbox.sh up first)" >&2; exit 1; }
+    exec node "$here/drive/sandbox.mjs" "$root" drive "$@"
+    ;;
   app) shift; exec herdr-app "$@" ;;
   hc) shift; exec hc "$@" ;;
   run) shift; exec "$@" ;;

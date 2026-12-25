@@ -19,7 +19,7 @@ export function makeRepos(spec, host) {
       for (const [f, t] of Object.entries(c.files ?? {})) if (t === null) delete files[f]; else files[f] = t;
       const id = sha(`${path} ${c.id}`);
       ids.set(c.id, id);
-      repo.commits.set(id, { id, parents, subject: c.subject ?? c.id, body: c.body ?? "", author: c.author ?? "Sam", email: "sam@hey.dev", at: host.now - (c.days ?? 1) * DAY, files });
+      repo.commits.set(id, { id, parents, subject: c.subject ?? c.id, body: c.body ?? "", author: c.author ?? "Sam", email: "sam@hey.dev", at: host.made - (c.days ?? 1) * DAY, files });
     }
     for (const [b, c] of Object.entries(r.branches ?? {})) repo.refs.set(`refs/heads/${b}`, ids.get(c));
     for (const [b, c] of Object.entries(r.remotes ?? {})) repo.refs.set(`refs/remotes/origin/${b}`, ids.get(c));

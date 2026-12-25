@@ -36,7 +36,21 @@ It opens on two demo workspaces, Acme and Blog (`scripts/drive/demo.mjs`). `--wo
 3. Keep it: a test in `tests/<screen>.test.mjs`, in the way of `tests/worktrees.test.mjs`, that fails without your change. Demo names only.
 4. Run `sh scripts/check.sh`. It runs every test, and draws every mod and presses each control it opens with (`node scripts/check-screens.mjs <mod> --list` for one). That only catches what throws: whether a press does the right thing is your test's job.
 
-Can't be tried this way: how it looks, hover, drag, a real key press, the clipboard, the system's own dialogs, real accounts and agents.
+## When how it looks changed
+
+The same steps on a second Herdr's real window, with a picture. It opens behind the other windows, so tell the person first when one is there; an automation with nobody there may just open it.
+
+```sh
+export HERDR_WS_SANDBOX=/tmp/herdr-ws-sandbox-mine                # a folder of your own; nine characters at most after the last dash
+sh scripts/sandbox.sh up
+sh scripts/sandbox.sh drive ws-notes press note-new --shot /tmp/after.png
+sh scripts/sandbox.sh drive --compare ws-notes                    # what the window shows and scripts/drive.mjs doesn't
+sh scripts/sandbox.sh down
+```
+
+It tries this checkout's mods, on the same demo workspaces. Look at the picture yourself: words cut off, things that overlap or run out of the window. Keep it outside the repo (whose pictures are drawings), say where it is, and always end with `down`. A press is real in there; `sandbox.sh`'s head says what's held back.
+
+Can't be tried either way: hover, drag, a real key press, the clipboard, the system's own dialogs, real accounts and agents.
 
 ## Report
 

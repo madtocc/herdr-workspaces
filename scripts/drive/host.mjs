@@ -5,7 +5,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runs, install, bring, shortFile } from "./load.mjs";
-import { El, makers, finish, controls, lines, pressHandler, walk } from "./elements.mjs";
+import { El, makers, finish, isRow, walk } from "./elements.mjs";
+import { Person } from "./person.mjs";
 import { Files, gone } from "./files.mjs";
 import { answer, isRead } from "./programs.mjs";
 import { toolModule, toolGlobals } from "./commands.mjs";
@@ -37,8 +38,9 @@ export const quoted = (a, i, all) => (all?.[i - 1] === "-c" && a.length > 200 ? 
 const drained = () => new Promise((r) => process.nextTick(r));
 let count = 0;
 
-export class Host {
+export class Host extends Person {
   constructor(state, { mods, layout, only = false, size = null } = {}) {
+    super();
     install();
     this.id = `${process.pid.toString(36)}-${++count}`;
     this.modsDir = mods;
@@ -46,6 +48,7 @@ export class Host {
     this.home = state.home ?? ["", "home", "sam"].join("/");
     this.app = `${this.home}/.config/herdr-app`;
     this.now = Number(state.now);
+    this.made = Number(state.made ?? state.now); // when the repos' commits are counted back from
     this.window = { width: 1280, height: 860, ...size };
     this.layout = layout;
     this.only = only;
@@ -59,8 +62,6 @@ export class Host {
     this.commands = new Map(); // mod -> { waiting: [resolve], queue: [command] }
     this.watches = new Set();
     this.bindings = [];
-    this.focus = null;
-    this.step = 0;
     this.busy = 0; // files of the package being loaded: the run's clock stands still for them
     this.seq = 0;
     this.files = new Files(() => this.now, (p, list) => this.asset(p, list));
@@ -259,9 +260,19 @@ export class Host {
       await drained();
     }
   }
+  // How big an element is, near enough: what it says itself, else what its parent has, less what the parts beside it say
+  // they take. (In the window's own pixels, as Herdr tells it: the mod's times the zoom.)
   sizeOf(el, view) {
-    const side = (name, all) => { for (let e = el; e; e = e.parent_) if (typeof e.is_[name] === "number") return e.is_[name]; return all; };
-    return { width: side("w", view.width ?? this.window.width), height: side("h", view.height ?? this.window.height) };
+    const zoom = this.state.settings?.zoom ?? 1, set = (e, name) => (typeof e.is_[name] === "number" && e.is_[name] > 1 ? e.is_[name] * zoom : null);
+    const side = (e, name, across) => {
+      const own = set(e, name);
+      if (own !== null) return own;
+      const p = e.parent_;
+      if (!p) return view[across ? "width" : "height"] ?? this.window[across ? "width" : "height"];
+      const beside = isRow(p) === across ? p.kids_.reduce((n, k) => n + (k instanceof El && k !== e ? set(k, name) ?? 0 : 0), 0) : 0;
+      return Math.max(0, side(p, name, across) - beside);
+    };
+    return { width: side(el, "w", true), height: side(el, "h", false) };
   }
 
   // --- what a mod asks for ----------------------------------------------------------------------------------------
@@ -319,14 +330,7 @@ export class Host {
     else q.queue.push(c);
   }
 
-  // --- focus and keys ---------------------------------------------------------------------------------------------
-  focusOn(x) {
-    if (this.focus === x) return;
-    const was = this.focus;
-    this.focus = x;
-    was?.fire?.("blur");
-    x?.fire?.("focus");
-  }
+  // --- text ---------------------------------------------------------------------------------------------
   field(kind, o = {}) {
     if (["render", "layout"].includes(this.here.phase)) throw new Error(`${kind}State.new(...) cannot run during render; create it in init() or in an event handler`);
     const host = this, view = this.here.view, on = {};
@@ -340,6 +344,7 @@ export class Host {
       on: (e, f) => { if (!["change", "submit", "focus", "blur", "paste_other"].includes(e)) throw new TypeError(`${kind}State has no "${e}" event`); (on[e] ??= []).push(f); return true; },
       fire: (e, ev = {}) => { for (const f of on[e] ?? []) host.brief(view, "event", `${kind} ${e}`, (cx) => f(ev, cx)); return (on[e] ?? []).length > 0; },
       type_: (t) => { value = String(t); sel = at(value.length); s.fire("change"); },
+      enter_: () => { s.replace("\n"); s.fire("change"); },
       focus: () => host.focusOn(self), blur: () => { if (host.focus === self) host.focusOn(null); }, release: () => true,
       selected_range: () => ({ ...sel }), set_selected_range: (r) => { sel = { start: r.start, end: r.end }; },
       replace: (t) => { value = value.slice(0, sel.start) + t + value.slice(sel.end); sel = { start: sel.start + t.length, end: sel.start + t.length }; },
@@ -410,10 +415,10 @@ export class Host {
       run: (n, a) => this.run(n, a), machines: () => copy(this.state.machines ?? [{ name: null, layout: "ready" }]),
       spaces: live("spaces"), agents: live("agents"), panes: live("panes"), terminals: live("terminals"),
       setAgentOrder: () => null, terminalRows: () => null, focused: () => copy(this.state.focused ?? null),
-      layout: () => copy(this.layout), layoutOptions: () => copy(this.state.layoutOptions ?? {}), layouts: () => ["workspaces"], commands: () => [],
+      layout: () => copy(this.layout), layoutOptions: () => copy(this.state.layoutOptions ?? {}), layouts: () => copy(this.state.layouts ?? ["workspaces"]), commands: () => [],
       window: () => ({ platform: this.state.platform ?? "macos", titlebar: "none", buttons: false, maximized: false, fullscreen: false, active: true, visible: true }),
       setWindowTitle: () => null, setBadge: () => null, placement: () => null,
-      theme: () => ({ ...COLORS }), themes: () => [{ name: "one-dark", light: false, colors: { ...COLORS } }], fonts: () => ["Menlo", "Monaco"],
+      theme: () => ({ ...COLORS }), themes: () => copy(this.state.themes ?? [{ name: "one-dark", light: false, colors: { ...COLORS } }]), fonts: () => copy(this.state.fonts ?? ["Menlo", "Monaco"]),
       updates: () => copy(this.state.updates ?? { app: { version: "0.1.21", available: null, ready: null, updates: true, downloading: false, error: null }, notes: [], core: { version: "0.1.21", managed: null, ready: null, updating: false, error: null }, mode: "auto", off_because: null, checked: Math.floor(this.now / 1000) - 600, check_failed: false, checks: true, checking: false }),
       presentUpdateNotes: () => null, telemetry: () => null,
       settings: () => ({ zoom: 1, dark: true, theme: "one-dark", theme_dark: "one-dark", theme_light: "one-light", font_family: "Menlo", font_size: 14, font_weight: 500, font_weight_bold: 700, ui_font_family: "Geist", ui_font_size: 13, terminal_line_height: 1, terminal_cell_width: 1, terminal_scroll_speed: 1, terminal_padding: [10, 6], terminal_opacity: 1, sounds: { enabled: true, done: null, blocked: null }, ...copy(this.state.settings ?? {}) }),
@@ -435,126 +440,5 @@ export class Host {
     };
   }
 
-  // --- a person ---------------------------------------------------------------------------------------------------
-  // What's on the screen: the driven view, or the dialogs over it; the top one last.
-  shown() { return this.views.filter((v) => v.main || v.overlay).filter((v) => v.tree); }
-  covered(v) { const all = this.shown(), i = all.indexOf(v); return all.slice(i + 1).some((x) => x.overlay?.kind === "dialog"); }
-  // An id with the run's home in it is shown, and taken, with "~".
-  controls(v) { return controls(v.tree, (state) => fieldName(v.inst, state)).map((c) => ({ ...c, id: this.short(c.id) })); }
-  // The control an id names, in the top view that has it.
-  find(name) {
-    const id = this.short(name);
-    for (const v of this.shown().reverse()) {
-      if (this.covered(v)) continue;
-      const c = this.controls(v).find((x) => x.id === id);
-      if (c) return { view: v, ...c };
-    }
-    return null;
-  }
-  ids() { return this.shown().filter((v) => !this.covered(v)).reverse().flatMap((v) => this.controls(v).filter((c) => !c.off).map((c) => c.id)); }
-  // One event from an element up to its view's root, until a handler stops it.
-  // (only: that element alone.)
-  bubble(view, el, name, ev, only = false) {
-    this.stopped = false;
-    let any = false;
-    for (let e = el; e && !this.stopped; e = only ? null : e.parent_) {
-      const f = e.on_[name];
-      if (!f || (name === "on_click" && e.is_.disabled)) continue;
-      any = true;
-      this.brief(view, "event", `${name.split(":")[0]} on ${e.id_ ? `"${e.id_}"` : "an element"}`, (cx) => f(name === "on_click" ? ev : { ...ev, bounds: this.box(e) }, cx));
-      if (this.errors.length) break;
-    }
-    return any;
-  }
-  box(el) { const w = typeof el.is_.w === "number" ? el.is_.w : 120, h = typeof el.is_.h === "number" ? el.is_.h : 28; return { x: 200, y: 200, width: w, height: h }; }
-  async press(id, button = "left", count = 1) {
-    const at = this.find(id), mods = { cmd: false, ctrl: false, alt: false, shift: false, platform: false, control: false, function: false };
-    if (!at || at.off) return at ? "off" : null;
-    this.step++;
-    const { view } = at;
-    const ev = { button, click_count: count, position: { x: 210, y: 210 }, local_position: { x: 10, y: 10 }, modifiers: mods };
-    // A popup closes on a press beside it.
-    for (const v of this.shown().slice(this.shown().indexOf(view) + 1)) if (v.overlay?.kind === "popup") this.closeView(v);
-    const path = new Set();
-    for (let e = at.el; e; e = e.parent_) path.add(e);
-    const inside = new Set(walk(at.el));
-    for (const v of this.shown()) for (const e of walk(v.tree)) if (e.on_.on_mouse_down_out && !path.has(e) && !inside.has(e)) this.brief(v, "event", "on_mouse_down_out", (cx) => e.on_.on_mouse_down_out(ev, cx));
-    // From the control outwards, each element's own on_mouse_down and then its focus, as gpui does: a handler that stops
-    // the press keeps the keyboard where it was, and the first one that takes the keyboard is the only one.
-    let taken = false;
-    this.stopped = false;
-    for (let e = at.el; e && !this.stopped && !this.errors.length; e = e.parent_) {
-      this.bubble(view, e, `on_mouse_down:${button}`, ev, true);
-      const to = e.state_ ?? e.is_.track_focus;
-      if (to && !taken && !this.stopped) { this.focusOn(to); taken = true; }
-    }
-    if (!taken && !this.stopped && this.focus?.kind_) this.focusOn(null);
-    await this.draw();
-    // It's drawn again between the press and its release, as in the window: the release goes to what has the id now.
-    const now = view.closed ? null : this.find(id);
-    if (now && !this.errors.length) {
-      this.bubble(view, now.el, `on_mouse_up:${button}`, ev);
-      for (const v of this.shown()) for (const e of walk(v.tree)) if (e.on_[`on_window_mouse_up:${button}`]) this.brief(v, "event", "on_window_mouse_up", (cx) => e.on_[`on_window_mouse_up:${button}`](ev, cx));
-      if (button === "left" && !this.errors.length) {
-        if (now.kind === "row") { const list = now.el.parent_; this.brief(view, "event", `on_item_click on "${list.id_}"`, (cx) => list.on_.on_item_click({ key: now.el.row_.key, index: now.el.row_.index, click_count: count, modifiers: mods }, cx)); }
-        else this.bubble(view, now.el, "on_click", { click_count: count, modifiers: mods, position: ev.position });
-      }
-    }
-    return "ok";
-  }
-  type(id, text) {
-    const at = this.find(id) ?? this.box1(id);
-    if (!at) return null;
-    if (at.kind !== "text box") return "button";
-    this.step++;
-    this.focusOn(at.el.state_);
-    at.el.state_.type_(text);
-    return "ok";
-  }
-  // A text box is also known by the id of what's drawn around it, when it's the only one in there.
-  box1(id) {
-    for (const v of this.shown().reverse()) {
-      if (this.covered(v)) continue;
-      const all = this.controls(v).filter((c) => { if (c.kind !== "text box") return false; for (let e = c.el; e; e = e.parent_) if (this.short(e.id_) === this.short(id)) return true; return false; });
-      if (all.length === 1) return { view: v, ...all[0] };
-    }
-    return null;
-  }
-  // A key, where the keyboard is: the focused text box or element, else the top view's own (as after a click on it).
-  key(name) {
-    this.step++;
-    const all = String(name).toLowerCase().split("-"), key = all.pop() || "-", has = (...k) => k.some((x) => all.includes(x));
-    const modifiers = { cmd: has("cmd", "platform"), platform: has("cmd", "platform"), ctrl: has("ctrl"), control: has("ctrl"), alt: has("alt", "option"), shift: has("shift"), function: has("fn") };
-    const ev = { key, keystroke: [modifiers.ctrl && "ctrl", modifiers.alt && "alt", modifiers.shift && "shift", modifiers.cmd && "cmd", key].filter(Boolean).join("-"), modifiers, is_held: false, ...(key.length === 1 && !modifiers.cmd && !modifiers.ctrl ? { key_char: modifiers.shift ? key.toUpperCase() : key } : key === "space" ? { key_char: " " } : {}) };
-    let view = null, el = null;
-    for (const v of this.shown().reverse()) { el = [...walk(v.tree)].find((e) => this.focus && (e.state_ === this.focus || e.is_.track_focus === this.focus)); if (el) { view = v; break; } }
-    if (!view) {
-      view = this.shown().at(-1);
-      el = view && ([...walk(view.tree)].find((e) => e.is_.track_focus) ?? [...walk(view.tree)].find((e) => e.on_.on_key_down) ?? view.tree);
-      if (el?.is_.track_focus) this.focusOn(el.is_.track_focus);
-    }
-    if (!view) return "nothing";
-    // A key bound with cx.bind_keys goes to the element that takes its action.
-    const contexts = new Set(["Input"].filter(() => el.state_));
-    for (let e = el; e; e = e.parent_) if (e.is_.key_context) contexts.add(e.is_.key_context);
-    const bound = this.bindings.filter((b) => b.keystroke === ev.keystroke && (b.context ?? "").split(/\s*(?:>|&&)\s*/).filter(Boolean).every((c) => contexts.has(c)));
-    for (const b of bound) if (this.bubble(view, el, `on_action:${b.action}`, { action: b.action }) && this.stopped !== false) return "ok";
-    let took = false;
-    if (el.state_ && key === "enter" && (el.state_.kind_ === "Input" || modifiers.cmd || modifiers.ctrl)) took = el.state_.fire("submit", { secondary: modifiers.cmd || modifiers.ctrl, shift: modifiers.shift });
-    took = this.bubble(view, el, "on_key_down", ev) || took;
-    const top = this.shown().at(-1);
-    if (key === "escape" && !this.stopped && top?.overlay && top.overlay.kind !== "window" && !top.closed) { this.closeOverlay(top.overlay.id); took = true; }
-    return took ? "ok" : "nothing";
-  }
   end() { runs.delete(this.id); this.events = []; for (const v of this.views) v.closed = true; this.views = []; }
 }
-
-// A text box with no id goes by the field its mod keeps it in: this.query -> "query", this.boxes.name -> "boxes.name".
-function fieldName(inst, state) {
-  const own = (o) => (o instanceof Map ? [...o.entries()] : o && typeof o === "object" && !Array.isArray(o) ? Object.entries(o) : []);
-  for (const [k, v] of own(inst)) if (v === state) return k;
-  for (const [k, v] of own(inst)) if (v && typeof v === "object" && !(v instanceof El)) for (const [k2, v2] of own(v)) if (v2 === state) return `${k}.${k2}`;
-  for (const [k, v] of own(inst)) if (v && typeof v === "object") for (const [k2, v2] of own(v)) if (v2 && typeof v2 === "object") for (const [, v3] of own(v2)) if (v3 === state) return `${k}.${k2}`;
-  return null;
-}
-export { lines, pressHandler };

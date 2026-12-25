@@ -212,6 +212,14 @@ tests() {
   ls tests/*.test.mjs | DRIVE_TRACE=1 xargs -P 2 -n 1 node --test --test-reporter=./scripts/drive/reporter.mjs --test-reporter-destination=stdout
 }
 
+# 22: the sandbox's driver (scripts/drive/window.mjs) is only ever in a sandbox's copies of the mods.
+driver() {
+  hits=$(grep -rl 'ws-drive' mods layouts)
+  [ -z "$hits" ] && return 0
+  printf '%s\n' "$hits" | while IFS= read -r h; do bad "$h holds the sandbox's driver" "take it out: git checkout -- $h (or delete it), and sync from a home that isn't a sandbox's"; done
+  return 1
+}
+
 # 21: every mod drawn, with nothing and with the demo workspaces, and each control it shows pressed (check-screens.mjs).
 screens() { node scripts/check-screens.mjs; }
 
@@ -240,6 +248,7 @@ step 11 drawings
 step 13 changelog
 step 14 herdrcopies
 step 15 generated
+step 22 driver
 wait
 step 16 after16
 step 19 after19
