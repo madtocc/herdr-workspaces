@@ -171,6 +171,8 @@ function cached(file, st, key, read) {
   return row ? { ...row } : null;
 }
 
+// Whether a file is still the one of which that was kept, and only grew: what stood just before the end of the last read is still there.
+const goesOn = (fd, st, was) => Boolean(was?.t) && was.off <= st.size && was.ino === st.ino && (was.off === 0 || piece(fd, Math.max(0, was.off - PROBE), Math.min(PROBE, was.off)) === was.pb);
 // Every compaction in a transcript: { n, list (the newest KEEP), off (read up to) }, for
 // Claude its `hc run` calls (`calls`, the newest CALLS; treefacts.js hcRunCalls()), and
 // the running totals of its tokens, calls, cost and turns (`t`, totalfacts.js).
@@ -186,8 +188,7 @@ function compactions(file, st, provider, old, { ids = null, foldersOnly = false 
   let out;
   try {
     const was = old?.k;
-    const same = was && was.t && was.off <= st.size && was.ino === st.ino && Boolean(was.t.ids) === Boolean(ids) && Boolean(was.t.idsWith) === (ids === "usage")
-      && (was.off === 0 || piece(fd, Math.max(0, was.off - PROBE), Math.min(PROBE, was.off)) === was.pb);
+    const same = goesOn(fd, st, was) && Boolean(was.t.ids) === Boolean(ids) && Boolean(was.t.idsWith) === (ids === "usage");
     const prev = same ? was : { n: 0, list: [], off: 0 };
     out = { n: prev.n, list: [...prev.list], off: prev.off, ino: st.ino, t: same ? was.t : fresh(ids), ...(provider === "claude" ? { calls: [...(prev.calls ?? [])] } : {}), ...(phone ? { cw: [...(prev.cw ?? [])] } : {}) };
     let pos = prev.off, carry = Buffer.alloc(0);
@@ -414,6 +415,22 @@ const saidFields = (f) => ({
 });
 
 // --- Claude Code ---
+// The start of a transcript whose first MORE bytes end inside a prompt (a pasted picture stands in its line), read on to that line's end and
+// no further. Null when they end in another line, a tool's result too, or the line isn't written to its end yet or is longer than LINE. What's
+// answered is kept beside the row, so it's read once: the prompt no longer than it takes to know it again.
+const LINE = 32 << 20;
+function bigHead(fd, st, text) {
+  const start = text.slice(text.lastIndexOf("\n") + 1), role = /(?<!\\)"role":"(\w+)"/.exec(start);
+  if (role?.[1] !== "user" || /^\s*,\s*"content":\[\{[^{}[]*"tool_(?:use_id|result)"/.test(start.slice(role.index + role[0].length, role.index + 1000))) return null;
+  for (let pos = MORE, most = Math.min(st.size, MORE + LINE); pos < most;) {
+    const buf = Buffer.alloc(Math.min(MORE, most - pos)), got = fs.readSync(fd, buf, 0, buf.length, pos), nl = buf.subarray(0, got).indexOf(10);
+    if (phone) phone.bytes += got;
+    if (nl >= 0) { const h = claudeHead(piece(fd, 0, pos + nl)); return { ...h, first: h.first && clean(h.first, 4000), firstEnd: promptEnd(h.first) }; }
+    if (got <= 0) break;
+    pos += got;
+  }
+  return null;
+}
 function claudeRow(file, st, id, old, ids) {
   const fd = fs.openSync(file, "r");
   try {
@@ -421,16 +438,18 @@ function claudeRow(file, st, id, old, ids) {
     let head = claudeHead(text);
     // The desktop app writes big lines before the first prompt: look further once.
     if ((!head.cwd || !head.first) && st.size > HEAD) { text = piece(fd, 0, Math.min(MORE, st.size)); head = claudeHead(text); }
+    const big = (!head.cwd || !head.first) && st.size > MORE ? (old?.k?.big && goesOn(fd, st, old.k) ? old.k.big : bigHead(fd, st, text)) : null;
+    if (big) head = big;
     const tail = claudeTail(st.size <= text.length ? text : piece(fd, Math.max(0, st.size - TAIL), TAIL));
     if (!head.cwd || head.side) return null;
     if (!head.first && !tail.title && !tail.last && !phone) return null; // opened and closed with nothing asked
     return {
-      provider: "claude", id, file, cwd: head.cwd, title: clean(tail.title, 120), first: clean(head.first, 240), firstEnd: promptEnd(head.first),
+      provider: "claude", id, file, cwd: head.cwd, title: clean(tail.title, 120), first: clean(head.first, 240), firstEnd: big ? big.firstEnd : promptEnd(head.first),
       last: samePrompt(head.first, tail.last) ? "" : clean(tail.last, 240),
       model: tail.model ?? "", branch: head.branch ?? "", started: head.started ?? st.birthtimeMs, updated: tail.ended ?? st.mtimeMs,
       via: head.entry === "claude-desktop" ? "app" : "", headless: head.entry === "sdk-cli", ...saidFields(tail),
       ...(head.first || tail.title || tail.last ? {} : { stub: true }),
-      ...compactFields(compactions(file, st, "claude", old, { ids }), tail),
+      ...compactFields({ ...compactions(file, st, "claude", old, { ids }), ...(big ? { big } : {}) }, tail),
     };
   } finally { fs.closeSync(fd); }
 }

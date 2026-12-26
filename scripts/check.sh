@@ -43,8 +43,9 @@ personal() {
   [ -n "$hits" ] && { printf '%s\n' "$hits" | while IFS= read -r h; do bad "a home path at $(echo "$h" | cut -d: -f1-2)" "write ~/… or a demo path (~/work/acme/…)"; done; f=1; }
   hits=$(git grep --untracked -nIE '[A-Za-z]:(\\\\|\\)Users(\\\\|\\)[A-Za-z]' -- . ':!scripts/check.sh')
   [ -n "$hits" ] && { printf '%s\n' "$hits" | while IFS= read -r h; do bad "a Windows home path at $(echo "$h" | cut -d: -f1-2)" "write %USERPROFILE%\\… or a demo path"; done; f=1; }
+  # highlight.js names its authors as it came.
   # Allowed: the demo account, example and no-reply addresses, GitHub's ssh user.
-  hits=$(git grep --untracked -nIoE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' -- . ':!scripts/check.sh' |
+  hits=$(git grep --untracked -nIoE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' -- . ':!scripts/check.sh' ':!mods/ws-switcher/phone/highlight.js' |
     grep -viE ':(sam@hey\.dev|[^@]+@example\.[a-z.]+|noreply@.*|[^@]+@users\.noreply\.github\.com|git@github\.com)$')
   [ -n "$hits" ] && { printf '%s\n' "$hits" | while IFS= read -r h; do bad "an email at $(echo "$h" | cut -d: -f1-2): ${h#*:*:}" "use a demo address (sam@hey.dev, …@example.com)"; done; f=1; }
   if [ -n "${HERDR_WS_PRIVATE_WORDS:-}" ] && [ -r "$HERDR_WS_PRIVATE_WORDS" ]; then

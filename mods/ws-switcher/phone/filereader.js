@@ -29,10 +29,12 @@ import { find } from "./filefind.js";
 import { lead } from "./filelead.js";
 import { drop, eachOf, leave, namesOf } from "./filenames.js";
 import { file, line, words, whole } from "./filetext.js";
+import { about } from "./pictures.js";
 
 const KEEP = Number(process.argv[2]) || 600000;
 const SOON = 1000;     // ms a status of git may be old, when nothing was saved since
 const TOGETHER = 100;  // ms in which changes in one folder are told once
+const PICTURE = 500;   // ms for how large a picture is: whether a GIF moves is only known at its second one
 const MANY = 50;       // names of these that are looked at: whose they are
 
 const say = (m) => { if (process.connected) process.send(m, () => {}); };
@@ -107,6 +109,13 @@ const HELD = {
   close: async (w, m) => { open.delete(m.h); await w.close(); },
 };
 
+// What's said of a picture beside its name (pictures.js), from a file that stays open.
+async function pictureOf(h) {
+  let timer;
+  const over = new Promise((r) => { timer = setTimeout(r, PICTURE, null); });
+  try { return await Promise.race([about(async () => ({ stat: () => h.stat(), read: (...a) => h.read(...a), close: async () => {} })), over]); } finally { clearTimeout(timer); }
+}
+
 // Where it failed, for the log: what kind of error and the line of our own code. Its text could hold a name or a path.
 const where = (e) => [e?.name, e?.code, /\n\s+at [^\n]*?([\w-]+\.js:\d+)/.exec(String(e?.stack))?.[1]].filter(Boolean).join(" ");
 
@@ -138,7 +147,7 @@ async function answer(m) {
         }
         return o;
       },
-      git: gitFor(ws), secret, seen, now: Date.now, tell: (id) => say({ tell: id }),
+      picture: (o) => pictureOf(o.h), git: gitFor(ws), secret, seen, now: Date.now, tell: (id) => say({ tell: id }),
     };
     const ok = await CALLS[m.fn](m.ground, m.args, tools);
     say({ n: m.n, ok, at: [...new Set(at)], ways });

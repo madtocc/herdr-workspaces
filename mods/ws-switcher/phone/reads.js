@@ -17,6 +17,7 @@ import { Ties } from "./ties.js";
 import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
 import { Files } from "./files.js";
+import { Changes } from "./changes.js";
 import { Strays } from "./strays.js";
 import { HistRead } from "./histread.js";
 import { History } from "./history.js";
@@ -59,6 +60,7 @@ export class Reads {
     this.gate.paper = (id) => this.papers.elsewhere(id);
     this.gate.onOff(() => { this.papers.look(); this.moved(); });
     this.files = new Files({ home, appHome, homes: this.homes, gate: this.gate, engine: this.engine, sessions: this.sessions, papers: this.papers, chats: this.chats, mistake: (def) => this.settings.mistake(def), log });
+    this.changes = new Changes({ home, gate: this.gate, files: this.files, log });
     this.files.bytes.from("chat", (args, on, phone) => this.chats.picture(args, on, phone));
     this.homes.strays = new Strays({ homes: this.homes, fence: this.files.fence, onOther: () => setImmediate(() => this.moved()) });
     this.gate.kind("conv", { find: async (a) => (await this.chats.find({ conv: a.conv }))?.c ?? null, may: (a, now, found) => { const c = this.ties.may(a.conv, now); return c === undefined || (!c && !found && this.chats.doubted(a.conv, now)) ? undefined : Boolean(c); } });
@@ -104,7 +106,7 @@ export class Reads {
     this.touched.clear();
     clearTimeout(this.later);
     this.papers.stop();
-    this.files.stop();
+    this.files.stop(); this.changes.stop();
     this.sessions.forget();
     this.needs.forget();
     this.histread.stop();

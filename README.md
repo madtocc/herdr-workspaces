@@ -853,8 +853,8 @@ ours at the end, after Privacy:
 - **Phone** (macOS, experimental, off until you turn it on): Herdr on your phone,
   the Mac's part. The app isn't public yet, so without it the page does nothing for
   you. With it, a phone shows what waits for you and your workspaces' briefs, specs,
-  decisions and files, finds every agent's conversations and what they cost, reads one
-  of Claude Code, Codex, Antigravity or Pi back as a chat with its steps and changes and
+  decisions, files and changes, finds every agent's conversations and what they cost, reads
+  one of Claude Code, Codex, Antigravity or Pi back as a chat with its steps and changes and
   follows it while its agent works, answers that agent or writes to it from the chat,
   opens a session live, types into it, and accepts, declines or asks for changes to a
   spec or decision, also with Herdr's window closed.
@@ -874,8 +874,11 @@ ours at the end, after Privacy:
   - **Files, to read**: the root folder, the projects and their worktrees, a search in
     Open file's order, texts of any size, pictures and PDFs, with Herdr's window closed
     too. Nothing outside those folders opens, whichever link leads there. A file whose
-    name says that it holds secrets (`.env`, a key) comes only after Show, and can't be
-    shared. Reading changes nothing in a repo.
+    name says that it holds secrets (`.env`, a key) comes only after Show, here and in
+    Changes, and can't be shared. Reading changes nothing in a repo.
+  - **Changes, to look at**: which projects and worktrees differ from their main branch, and
+    their files, with everything since the branch left it or only what isn't committed. A
+    file opens with its changed lines in color, a changed picture as it is and as it was.
   - **Keys stay hidden**: in a chat, what looks like a key is dots, and what an agent
     did with a file like `.env` is locked, until you tap Show on the phone. That goes by
     the file's name and the key's form: a password in a plain sentence isn't known as one.

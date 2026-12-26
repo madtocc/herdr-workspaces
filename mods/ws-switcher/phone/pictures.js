@@ -15,6 +15,7 @@ const MB = 1024 * 1024;
 const MOST_PIXELS = 100e6, MOST_MOVING = 64 * MB, MOST_DRAWING = 2 * MB;
 const MOST_STILL = 1024 * MB;  // 100 megapixels are 800 MB at most as bare numbers: what's more is something else
 const AS_IT_IS = MB;           // up to here one that's small enough on the screen isn't made again
+const HEAVY = 2e6;             // bytes: a see-through one stays a PNG, and at 10 Mbit/s more than this takes two seconds
 const LIMIT = 10_000, AT_ONCE = 2;
 const BLOCK = 64 * 1024, PARTS = 4096; // bytes read at once; parts of a file looked at before its size has to be known
 
@@ -206,7 +207,7 @@ export async function screen({ open, most, dir, sips = "/usr/bin/sips", limit = 
     const fits = long <= most || short * most < long; // one so thin that nothing of it would be left can't be made smaller
     if (seen.type === "svg" || seen.moves || (fits && seen.size <= AS_IT_IS)) return { head, file: null };
     return await inTurn(async () => {
-      const name = `${dir}/${crypto.randomBytes(8).toString("hex")}`, from = `${name}-whole.${ENDING[seen.type]}`, to = `${name}.${seen.clear ? "png" : "jpg"}`, end = Date.now() + limit;
+      const name = `${dir}/${crypto.randomBytes(8).toString("hex")}`, from = `${name}-whole.${ENDING[seen.type]}`, to = `${name}.${seen.clear ? "png" : "jpg"}`, less = `${name}-less.png`, end = Date.now() + limit;
       let made = null;
       try {
         if (!await copy(r, from, end)) return nothing({ too_large: true });
@@ -214,15 +215,22 @@ export async function screen({ open, most, dir, sips = "/usr/bin/sips", limit = 
         const copied = await about(() => fs.open(from));
         if (copied?.width !== seen.width || copied.height !== seen.height || copied.size !== seen.size) return nothing({ broken: true });
         // Never more than its own long side: sips would make it larger.
-        const how = await run(sips, ["-Z", String(Math.min(most, long)), "-s", "format", ...(seen.clear ? ["png"] : ["jpeg", "-s", "formatOptions", "75"]), from, "--out", to], Math.max(1, end - Date.now()));
+        const make = (side, a, b) => run(sips, ["-Z", String(side), "-s", "format", ...(seen.clear ? ["png"] : ["jpeg", "-s", "formatOptions", "75"]), a, "--out", b], Math.max(1, end - Date.now()));
+        const how = await make(Math.min(most, long), from, to);
         if (how === "late") return nothing({ too_large: true }); // it's a picture, only not for here
-        const small = how === "done" ? await about(() => fs.open(to)).catch(() => null) : null;
+        let small = how === "done" ? await about(() => fs.open(to)).catch(() => null) : null;
         if (!small?.width) return nothing({ broken: true });
+        // Once more, with as many dots fewer as it's too heavy. When that doesn't come, the first one goes.
+        if (seen.clear && small.size > HEAVY && (await make(Math.round(Math.max(small.width, small.height) * Math.sqrt(HEAVY / small.size)), to, less)) === "done") {
+          const lighter = await about(() => fs.open(less)).catch(() => null);
+          if (lighter?.width && lighter.size < small.size) { await fs.rename(less, to); small = lighter; }
+        }
         await fs.chmod(to, 0o600);
         made = to;
         return { head: { ...head, size: small.size, screen: { width: small.width, height: small.height } }, file: made };
       } finally {
         await fs.rm(from, { force: true });
+        await fs.rm(less, { force: true });
         if (!made) await fs.rm(to, { force: true });
       }
     });

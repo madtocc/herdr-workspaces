@@ -21,4 +21,9 @@ mod (its Settings window; shipped built from herdr-app 0.1.16) with small
 patches made by mods/ws-switcher/settingsbuild.js, under the same license. Its
 header says so and the patches are described in that script.
 
+mods/ws-switcher/phone/highlight.js is highlight.js 11.13.0
+(https://highlightjs.org), its core and 14 of its languages put into one file
+and otherwise unchanged, licensed under the BSD 3-Clause License. Copyright (c)
+2006, Ivan Sagalaev. The license's text is at the top of that file.
+
 The rest of this package is licensed under the Apache License 2.0 (LICENSE).
