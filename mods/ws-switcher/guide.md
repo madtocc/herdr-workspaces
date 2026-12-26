@@ -47,6 +47,10 @@ When asked what is waiting for them ("what needs me?"), run `herdr-ws-inbox --al
 
 Asked for a review of a pull request the person didn't open (its author, `gh pr view <link> --json author`, isn't `gh api user --jq .login`), and not only of its decisions or criteria, also write the comment they could post, and end your answer with its path, unless the task says how to end. It's a file outside the repo (`/tmp/<repo>-pr-<n>-comment.md`, or the system's temp folder, by its full path, on Windows) with nothing in it but the comment: GitHub Markdown, addressed to the pull request's author in the person's name, what must be fixed before merging first, then the rest, each point with its file (from the repo's root) and line, like `src/pay.js:42`. Leave out what the author can't look up: board card ids, helpers, how you reviewed. With nothing to fix, the comment says that in a line. Never post it: that's the person's to do. When a helper did the review, check its file and pass the path on.
 
+## When the plan's limit gets close
+
+The plan's limit is the person's to manage. When you notice it getting close ("90% of the weekly limit"), say so once, in one line (a helper or an automation run: in its report), with when it resets if you know, and carry on as before: same pace, same helpers, same order. Don't cut down, put work off, or suggest pausing other projects because of it. Stop for it only when a call is refused over the limit, then say where you stopped and how to pick it up again. Don't turn on paid extra usage, or switch to another account or an API key, to get past it unless the person said so.
+
 ## Always
 
 - Don't open Herdr tabs, panes or helper agents unasked just because work could run in parallel.

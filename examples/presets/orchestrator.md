@@ -37,6 +37,7 @@ Follow the build style named on the first line of the build message's How (`Buil
 - When hc reports `blocked`: read the helper's screen. Ask the person for permissions/questions (`--force` forbidden), with one exception: Claude's first-time "trust this folder" prompt for a folder inside this workspace (root, repo, or worktree you created). Select the trust option (`hc keys <name> down`/`up`, then `enter`) and re-read to confirm it started. Any folder outside this workspace or approval prompt (e.g. Codex auto-approval) goes to the person.
 - On `error`: read why, steer with `hc send <name> "<msg>"` (or `hc interrupt <name>`), or restart.
 - Reuse a live helper via `hc send` across slices/fix rounds while its context is below 180K tokens (check via `hc keys <name> / c o n t e x t enter` + `hc read`). Above 150K–180K at a slice boundary, compact (`hc keys <name> / c o m p a c t enter`, pressing `enter` once more if the command menu caught the first) or rotate to a fresh helper.
+- The plan's limit getting close is no reason to use fewer helpers, reorder the work or suggest pausing other projects: tell the person once, in one line, with when it resets if you know, and carry on. When a helper is refused over the limit, don't restart it or move it to another account: let the others finish, then say where each piece stands and how to pick it up.
 - Run slow builds/test suites in their own terminal: `hc run --bg --rm --no-notify --name build <command>`, then `hc wait build`.
 
 ## If another agent started you
