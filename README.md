@@ -1801,7 +1801,17 @@ Apache License 2.0. `ws-spaces`, `ws-agents`, `ws-tabs`, `ws-new-menu`,
 
 `AGENTS.md` is the short checklist for a change (for you or your agent), and
 `sh scripts/check.sh` checks copied files (`scripts/copies.txt`), shared keys,
-syntax, pure modules, examples and drawings offline.
+syntax, pure modules, examples and drawings offline, draws every
+mod and presses each control it opens with (`scripts/check-screens.mjs`), and
+runs the tests in `tests/`.
+
+`node scripts/drive.mjs ws-worktrees` draws a screen's own code with no window
+and no Herdr, and lists what can be pressed on it; `press <id>`, `type <id>
+<text>` and `key <name>` run its handlers and list what they ask for (a
+program, a file, a dialog) without doing it. It shows two demo workspaces, or
+what a `--state` file says. The tests are written with the same thing, and the
+`verify` skill (`.claude/skills`, `.agents/skills`) has Claude Code and Codex
+press what they changed here.
 
 Edit the live files in `~/.config/herdr-app`, then copy them here with
 `scripts/sync-from-home.sh`.
@@ -1819,7 +1829,11 @@ drawing, sync, and run `scripts/render-preview.sh`.
 
 To try a change without touching your own window, `scripts/sandbox.sh up`
 opens a second Herdr with its own core, home and two demo workspaces under
-`/tmp/herdr-ws-sandbox`, running copies of the live mods. `sandbox.sh app …`
+`/tmp/herdr-ws-sandbox` (an agent gets one named for itself, and is refused in
+another agent's), running copies of the live mods. `sandbox.sh drive
+<mod> press <id> --shot <file.png>` takes `scripts/drive.mjs`'s steps on its
+real window, with this checkout's mods, and saves a picture; `drive --compare`
+lists what the two show differently. `sandbox.sh app …`
 and `sandbox.sh hc …` talk to it, `sync` copies the live mods in again, and
 `down` ends and deletes it. Agents and `gh` aren't signed in there: Claude
 stops at its first-run question, which is enough to see a run start.

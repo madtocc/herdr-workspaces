@@ -5,7 +5,8 @@
 #   = <path> <repo-path>                  two files by path from the package root
 #
 # scripts/check.sh (check-copies.mjs) compares them in this repo. scripts/sync-from-home.sh compares them
-# in your Herdr home before copying (an `=` line: <path> in the home, <repo-path> in this repo).
+# in your Herdr home before copying (an `=` line: <path> in the home, <repo-path> in this repo; one whose <path>
+# isn't under mods/ is this repo's alone, so it leaves that one out).
 # A mod that starts carrying a copy is added to its line here; a new copied file gets a line.
 # Edit the source and copy it over every copy; never edit one copy alone.
 
@@ -225,3 +226,6 @@ runnode.js ws-history ws-always
 
 # How the person writes, for their assistant's replies: read before each one, and Setup says what's wrong with a file the same way.
 assisthow.js ws-switcher ws-always
+
+# The verify skill, where Claude Code and where Codex look for a repo's skills.
+= .claude/skills/verify/SKILL.md .agents/skills/verify/SKILL.md

@@ -7,6 +7,9 @@
 #   HERDR_WS_PRIVATE_WORDS=~/private-words.txt scripts/check.sh   # also look for these words (one per line;
 #                                                                 # keep the file outside the repo)
 #
+# It also draws every mod and presses each control it shows (check-screens.mjs), and runs the tests in tests/: both with
+# scripts/drive.mjs, so with no window and nothing done for real.
+#
 # One line per failure, `check: <what> — <fix>`, and exit 1 when any failed. Every check runs, so one run
 # shows everything. The JavaScript ones (copies, look constants, examples, pure files, shared keys) are in
 # check-copies.mjs; scripts/copies.txt lists the byte copies.
@@ -24,6 +27,10 @@ step() {
   [ "$rc" -eq 0 ] && passed=$((passed + 1))
   return 0
 }
+# later <number> <function>: starts a slow one now, beside the rest; its step prints what it said, after the wait.
+slow=$(mktemp -d) || { echo "check: mktemp -d failed — free some space in \$TMPDIR" >&2; exit 2; }
+later() { ( "$2" >"$slow/$1" 2>&1; echo $? >"$slow/$1.code" ) & }
+collect() { cat "$slow/$1"; c=$(cat "$slow/$1.code"); rm -f "$slow/$1" "$slow/$1.code"; rmdir "$slow" 2>/dev/null; return "$c"; }
 bad() { printf 'check: %s — %s\n' "$1" "$2"; }
 
 # 5: a dialog's header has a Close ×, never a written "Esc" (only Open file's chip copies Go to…).
@@ -182,10 +189,13 @@ generated() {
 # 16: every script parses.
 syntax() {
   f=0
-  # One file per node, read as a module from stdin: `node --check a.js b.js` checks only a.js, and Node 22 lets a
+  # Each file parsed as a module, all in one node: `node --check a.js b.js` checks only a.js, and Node 22 lets a
   # .js file with imports and a syntax error pass --check when no package.json says "type": "module".
   out=$( { git ls-files -co --exclude-standard '*.js' '*.mjs'; grep -l '^#!/usr/bin/env node' mods/ws-switcher/bin/* 2>/dev/null; } |
-    xargs -P 8 -n 1 sh -c 'node --input-type=module --check < "$1" >/dev/null 2>&1 || echo "$1"' _)
+    node --no-warnings --experimental-vm-modules -e '
+      const fs = require("fs"), { SourceTextModule } = require("vm");
+      for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) if (fs.existsSync(f)) try { new SourceTextModule(fs.readFileSync(f, "utf8")); } catch { console.log(f); }' ) ||
+    { bad "the scripts couldn't be parsed" "run: node --version (it needs 20.6 or newer)"; f=1; }
   for l in $out; do bad "$l doesn't parse" "node --input-type=module --check < $l"; f=1; done
   for s in scripts/*.sh install.sh $(grep -l '^#!/bin/sh' mods/ws-switcher/bin/* 2>/dev/null); do
     sh -n "$s" 2>/dev/null || { bad "$s doesn't parse" "sh -n $s"; f=1; }
@@ -195,6 +205,32 @@ syntax() {
 
 # 19: no screen draws more rows than its ceiling for lists of 200 (check-long-lists.mjs, which names the screen).
 longlists() { node scripts/check-long-lists.mjs; }
+
+# 20: the tests in tests/, side by side, two processes at most, since the screens take four (scripts/drive/reporter.mjs words a failure).
+tests() {
+  ls tests/*.test.mjs >/dev/null 2>&1 || { bad "tests/ has no *.test.mjs" "put the tests back: node scripts/drive.mjs --help says how one is written"; return 1; }
+  ls tests/*.test.mjs | DRIVE_TRACE=1 xargs -P 2 -n 1 node --test --test-reporter=./scripts/drive/reporter.mjs --test-reporter-destination=stdout
+}
+
+# 22: the sandbox's driver (scripts/drive/window.mjs) is only ever in a sandbox's copies of the mods.
+driver() {
+  hits=$(grep -rl 'ws-drive' mods layouts)
+  [ -z "$hits" ] && return 0
+  printf '%s\n' "$hits" | while IFS= read -r h; do bad "$h holds the sandbox's driver" "take it out: git checkout -- $h (or delete it), and sync from a home that isn't a sandbox's"; done
+  return 1
+}
+
+# 21: every mod drawn, with nothing and with the demo workspaces, and each control it shows pressed (check-screens.mjs).
+screens() { node scripts/check-screens.mjs; }
+
+later 21 screens
+later 16 syntax
+later 19 longlists
+later 20 tests
+after16() { collect 16; }
+after19() { collect 19; }
+after20() { collect 20; }
+after21() { collect 21; }
 
 # 1-4, 7, 8a, 12: check-copies.mjs, which counts its own checks (its last line: tally <passed> <total>).
 out=$(node scripts/check-copies.mjs 2>&1)
@@ -212,8 +248,12 @@ step 11 drawings
 step 13 changelog
 step 14 herdrcopies
 step 15 generated
-step 16 syntax
-step 19 longlists
+step 22 driver
+wait
+step 16 after16
+step 19 after19
+step 20 after20
+step 21 after21
 
 if [ "$passed" -eq "$total" ]; then
   echo "check: all $total checks pass"

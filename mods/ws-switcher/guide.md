@@ -31,7 +31,7 @@ To hand work to another agent, use the `hc` skill (or read `hc --skill`) before 
 ## The board, notes and the brief
 
 - Board cards are markdown files in the workspace's `tasks/` folder. If your work is a card's, keep its `status:` current (`doing` when starting, `review` when done; custom columns live under `board` in `workspace.jsonc`) and keep its notes current. Cards with `pr:` or `branch:` are watched for PR checks, reviews and conflicts. A card whose spec was withdrawn, declined or deleted (`deleted_spec:`), or isn't there, isn't built: stop and say so.
-- When a card goes to `review` with something only a person can check (a click, a look, a sign-in, a real device), end it with a `## To try` section (`- [ ]` per step, where to click or what to run). Leave it out when nothing remains for the person.
+- When a card goes to `review` with something only a person can check (a click, a look, a sign-in, a real device), end it with a `## To try` section (`- [ ]` per step, where to click or what to run). When the repo has a `verify` skill, leave out what it can do: do that yourself, and say what you pressed. Leave the section out when nothing remains for the person.
 - A workspace's `BRIEF.md` (next to its `AGENTS.md`) says where its work stands. Read it when helpful.
 - When asked to note something for later, write `<workspace>/notes/<YYYY-MM-DD-HHMM>-<words>.md`: first line is the title, plain markdown, no front matter.
 

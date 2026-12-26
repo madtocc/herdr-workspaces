@@ -2026,7 +2026,7 @@ export default class Workspaces extends View {
     const owner = defs.find((d) => d.id === hit) ?? null;
     const joins = owner && owner.id !== ws?.id ? `Joins ${owner.name}: its folder is there.` : ws ? `Joins ${ws.name}.` : owner ? `Joins ${owner.name}.` : "Shows under All spaces.";
     // No "folders" list: the folders in its root as they are now (read when the dialog opened), as the menu lists them.
-    const kids = this.rootKids?.id === ws?.id ? this.rootKids.list : ws?.children ?? [];
+    const kids = ws && this.rootKids?.id === ws.id ? this.rootKids.list : ws?.children ?? [];
     const picks = ws ? [...new Set([ws.root, ...(ws.folders.length ? ws.folders : kids.map((c) => `${ws.root}/${c}`))])].filter(Boolean).slice(0, 6) : [];
     const chip = (id, label, tip, action) => div().id(id).h(24).px(8).flex().items_center().rounded(6).border_1().border_color(t.input)
       .text_size(11.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(action).child(label);
