@@ -8,6 +8,8 @@
 //   herdr-ws-phone code [--json] [--as WORD]   ask for Touch ID or your password, then make a code for one phone
 //   herdr-ws-phone code --stop ID    end that code (or the one asked for with --as ID)
 //   herdr-ws-phone rename ID NAME    a phone's name
+//   herdr-ws-phone face ID on|off    whether that phone asks for Face ID (or a fingerprint) before it changes what agents are
+//                                    told or may do. On until you switch it off
 //   herdr-ws-phone remove ID         take a phone out: it's cut off at once
 //   herdr-ws-phone seen ID           dismiss its row in Needs you
 //   herdr-ws-phone told ID           the page showed that its line was taken out
@@ -42,6 +44,7 @@ if (process.platform !== "darwin") fail("mac", "this part is for a Mac");
 
 const { place, install, installedHash, packageHash, setSource, Job } = await import("../phone/install.js");
 const { Book, onList, cleanName, freeName, write, workspaceIds, folderIds } = await import("../phone/book.js");
+const { faceOf, setFace } = await import("../phone/face.js");
 const { change, lookBack, heard, lineFor, ours, edit, FROM, opened, entryOf, entriesIn, withRange, textOf } = await import("../phone/keysfile.js");
 
 const mod = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
@@ -170,6 +173,16 @@ try {
     if (!name) fail("name", "a name has to have a letter in it");
     book.change((l) => { const p = l.find((x) => x.id === word[1]); if (p) name = p.name = freeName(name, l.filter((x) => x !== p && x.confirmed)); }); // a name another phone has gets a number
     out({ ok: true, name }, `it's called ${name} now`);
+  } else if (word[0] === "face" && ["on", "off"].includes(word[2])) {
+    const to = word[2] === "on";
+    let p, r;
+    try { p = one(word[1]); } catch { fail("list", "the list of phones can't be read, so nothing was changed"); }
+    // A direction was pressed and not a flip, so whatever another program made of it meanwhile, it's asked for again.
+    for (let i = 0; i < 3 && (!r || r.why === "changed"); i++) r = setFace(book, p.id, faceOf(book, p.id), to);
+    if (r.why === "phone") fail("phone", `no phone ${p.id} on the list`);
+    if (r.is !== "in") fail(r.why, `the list of phones ${r.why === "changed" ? "is being changed by another program" : "can't be written"}, so ${p.name} stays as it was`);
+    await tell({ op: "look" });
+    out({ ok: true, face: to }, `${p.name} ${to ? "asks for Face ID or a fingerprint" : "doesn't ask for Face ID or a fingerprint any more"} before it changes what agents are told or may do`);
   } else if (word[0] === "remove") {
     const p = one(word[1]);
     // The list first: from here on the worker refuses it, whatever becomes of its line.

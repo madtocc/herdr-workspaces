@@ -46,7 +46,7 @@ export class History {
   // reading: histread.js. features(): the Mac's switches. ready(): until whose a folder is and who holds what is known.
   // mistake(def): the mistake in a workspace's settings, { line }, null for one that isn't in a line (settings.js). nudge(): the phones that follow hear it.
   constructor({ gate, homes, ties, sessions, reading, features, ready, mistake, log = () => {} }) {
-    Object.assign(this, { gate, homes, ties, sessions, reading, features, ready, mistake, log, view: null, kept: new Map(), last: new Map(), texts: new Map(), wanted: new Map(), missed: new Map(), shown: new Map(), due: new Set(), open: new Set(), lacked: "[]", views: 0, was: null, busy: Promise.resolve() });
+    Object.assign(this, { gate, homes, ties, sessions, reading, features, ready, mistake, log, view: null, left: new WeakMap(), kept: new Map(), last: new Map(), texts: new Map(), wanted: new Map(), missed: new Map(), shown: new Map(), due: new Set(), open: new Set(), lacked: "[]", views: 0, was: null, busy: Promise.resolve() });
   }
 
   on(what = "history") { return this.features()?.[what] !== false; }
@@ -286,6 +286,16 @@ export class History {
     this.looking = this.upTo([...this.kept.keys()]).catch((e) => this.log("history:", String(e?.message ?? e))).finally(() => { this.looking = null; });
   }
   forget() { this.view = null; this.was = null; this.kept.clear(); this.texts.clear(); this.wanted.clear(); this.missed.clear(); this.shown.clear(); this.due.clear(); this.open.clear(); }
+
+  // --- what the person can read on the Mac later: that a phone looked at conversations ---
+
+  // An answer with rows, or with a conversation's own words, counts once it has left; after() is told by the gate, with the same
+  // args. at: whose it was, { ws } or { all: true }. The app leaves History with a call that only ends its following.
+  looks(phone, args, ok, at) {
+    if (args.follow !== false && (ok.list?.length || ok.row)) this.left.set(args, { phone, what: "chats", ...at });
+    return ok;
+  }
+  after(ok, args) { const at = this.left.get(args); this.left.delete(args); if (ok && at) this.gate.looked?.at(at); }
 
   // --- the calls ---
 

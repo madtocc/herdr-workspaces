@@ -269,12 +269,12 @@ export class Sets {
   // What a typed name stands for: { real, shown, typed }. One of those a phone sees, by the Mac's own rule. Else one that only
   // workspaces have which are off: then it's written as they write it, and typed says what a phone goes on seeing. look: for the
   // page Phone, none, new, or which one it joined, as the files have it. Of a new one the name isn't told, because it was typed,
-  // and of one that only those have which are off nothing is.
+  // and of one that only those have which are off nothing is, also not when a second workspace joins it.
   joined(typed, d) {
     if (!typed) return { real: null, shown: null, look: { how: "none" } };
     const on = this.gate.look().on, seenNames = this.groups(on), own = this.homes.listed(on).find((w) => w.id === d.id)?.group ?? "";
     const shown = P.groupHint(typed, [...seenNames.keys()], own).group;
-    if (seenNames.has(shown)) return { ...this.named(shown, seenNames.get(shown), on), look: { how: "to", item: seenNames.get(shown) } };
+    if (seenNames.has(shown)) { const g = this.named(shown, seenNames.get(shown), on); return { ...g, ...(g.typed === undefined && { look: { how: "to", item: g.real } }) }; }
     let saved = {};
     try { saved = readOrder(seen(this.orderFile).text); } catch {}
     const names = P.groupNames(this.defs(), saved), real = P.groupHint(typed, names).group;

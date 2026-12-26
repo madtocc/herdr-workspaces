@@ -183,15 +183,14 @@ class Stand {
     if (!c || !said || letters(tail.last?.said?.text).endsWith(said)) ask.before = null;
     return { no: is.count, ...ask };
   }
-  // Show: from now on this very question is open on this line. The names of locked files it opened, or null when nothing was.
+  // Show: from now on this very question is open on this line. locks: the names of the locked files in it.
   async show(id) {
     const { now } = this, ask = now?.ask;
     if (!ask || !id || ask.q.id !== id || this.shown?.no === ask.no) return null;
     const locks = ask.why === "secret" && ask.q.kind === "permission" && !ask.q.options.length ? ask.q.text.split("\n") : ask.changes.filter((c) => c.secret).map((c) => c.name);
-    if (!locks.length && !ask.masked.length && !ask.changes.some((c) => c.masked.length)) return null;
-    const shown = this.shown = { id, no: ask.no }, open = await this.question(now.is, shown);
+    if (!locks.length && !ask.masked.length && !ask.changes.some((c) => c.masked.length)) return;
+    const shown = this.shown = { id, no: ask.no, locks }, open = await this.question(now.is, shown);
     if (this.shown === shown && this.now?.is.count === ask.no) this.now = { ...this.now, ask: open, shown };
-    return locks;
   }
 
   // --- the rest of how it stands ---
@@ -276,7 +275,7 @@ class Stand {
 export class ChatLives {
   // gate, ties, holds, sessions, engine, chats, home, log: as in reads.js. lives: live.js's Lives, put there by the worker.
   constructor({ log = () => {}, ...d }) {
-    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), opened: new Set() });
+    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), shown: new Set() });
     this.unread = new Unread({ engine: d.engine, mask });
     this.view = new View({ home: d.home, log });
   }
@@ -370,8 +369,7 @@ export class ChatLives {
     return list.sort((a, b) => (engine.terminals.get(b.id).at ?? 0) - (engine.terminals.get(a.id).at ?? 0))[0];
   }
   // Before the process is asked: the stand for this call, read already, for a second at most. news: the call for the newest
-  // end, which is what's followed. named: { id, made } or null. show: the id of a question. { stand, opened }: opened, what Show
-  // opened just now.
+  // end, which is what's followed. named: { id, made } or null. show: the id of a question. Gives { stand }.
   async stand(line, phone, { conv, named, news, show = null }) {
     const l = this.of(line), at = this.pick(conv, named, l.cur), key = at && `${at.id} ${at.made}`;
     let s = at && l.all.get(key);
@@ -383,14 +381,23 @@ export class ChatLives {
       l.all.set(key, s);
     }
     if (news) Object.assign(l, { cur: s, named, conv, nudged: null });
-    if (!s) return { stand: null, opened: null };
+    if (!s) return { stand: null };
     s.called = Date.now();
     await within(s.ready, FIRST);
-    const locks = typeof show === "string" ? await s.show(show) : null, once = `${phone.id} ${key} ${show}`;
-    if (!locks || this.opened.has(once)) return { stand: s, opened: null };
-    this.opened.add(once);
-    if (this.opened.size > 500) this.opened.delete(this.opened.values().next().value);
-    return { stand: s, opened: { of: "step", on: locks.join(", ") } };
+    if (typeof show === "string") await s.show(show);
+    return { stand: s };
+  }
+  // What stands open after Show in the question that leaves with `live`, or null: with the next answer too, when the one Show
+  // was tapped for never left. Once for each question and phone, so it's asked again when it's written down (opens()).
+  opened(s, live) {
+    const { shown = null } = s?.now ?? {}, id = shown && live?.ask?.no === shown.no ? `${s.phone.id} ${s.id} ${s.made} ${shown.id}` : null;
+    return id && !this.shown.has(id) ? { of: "step", ask: id, on: shown.locks.join(", ") } : null;
+  }
+  opens(id) {
+    if (this.shown.has(id)) return false;
+    this.shown.add(id);
+    if (this.shown.size > 500) this.shown.delete(this.shown.values().next().value);
+    return true;
   }
   // The answer has left: from here on its events go.
   left(s, ok) { if (!s || s.over) return; if (ok) s.out = true; else s.told = null; s.tell(); s.wake(); }

@@ -2,10 +2,10 @@
 // settingsbuild.js asks for the list at the left). What it says is phonefacts.js'; this draws it and runs
 // ws-switcher's herdr-ws-phone.
 //
-// While it's shown it reads ~/.herdr/phone each second: switch, phones.json, options.json and state.json, which that
-// folder's own program writes. The code itself comes only as the command's answer and stays in this window's memory
-// (view.wsx.ph.shape): never in shared state, which Herdr writes to disk. Leaving the page or closing Settings ends a
-// code nobody scanned (phoneLeft()).
+// While it's shown it reads ~/.herdr/phone each second: switch, phones.json, options.json, state.json and what both lists are
+// made of (did.json, looked.json), which that folder's own program writes. The code itself comes only as the command's answer
+// and stays in this window's memory (view.wsx.ph.shape): never in shared state, which Herdr writes to disk. Leaving the page or
+// closing Settings ends a code nobody scanned (phoneLeft()).
 //
 // The menu, the rename field and the question before Remove use the window's `picking` ("wsx-ph-…"), as Accounts does,
 // so Escape and a section change close them.
@@ -14,15 +14,17 @@ import { div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, home, appHome, notify, readTextFile, settings, window as win } from "herdr";
 import { exec } from "./posix.js";
-import { phoneView, workspacesView, offOf, looseOf, WORKSPACES, WORKSPACES_ABOUT, didView, DID, DID_ABOUT, DID_STEP, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
+import { phoneView, workspacesView, offOf, looseOf, WORKSPACES, WORKSPACES_ABOUT, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
+import { kept, didView, lookedView, readingView, onlineNow, pager, DID, DID_ABOUT, DID_STEP, LOOKED, LOOKED_ABOUT } from "./phonelists.js";
 import { group, page, card, row, cell, box, textLink } from "./look.js";
 import { withAlpha } from "./alphafacts.js";
 import { workspaceMark } from "./browserfacts.js";
 
-const RENAME = "wsx-ph-rename", ASK = "wsx-ph-ask", MENU = "wsx-ph-menu", INNER = "wsx-ph-ws", DIDS = "wsx-ph-did"; // INNER, DIDS: the pages behind "Workspaces on the phone" and "What phones did"
-// A window narrower than this has no room for a line of What phones did beside its workspace and phone: the dialog is 880 wide
+const RENAME = "wsx-ph-rename", ASK = "wsx-ph-ask", MENU = "wsx-ph-menu", INNER = "wsx-ph-ws", DIDS = "wsx-ph-did", LOOKS = "wsx-ph-looked"; // INNER, DIDS, LOOKS: the pages behind "Workspaces on the phone", "What phones did" and "What phones looked at"
+// A window narrower than this has no room for a line of both lists beside its workspace and phone: the dialog is 880 wide
 // at most, and its menu, edges and those two take the rest.
 const NARROW = 820;
+const AGAIN = 10000;      // ms until looked.json is tried again when its text took too long, or was too long to be read the usual way
 const PX = 4, EDGE = 4;   // of the code: 4 px a module, 4 modules of white around it
 const dir = () => `${home()}/.herdr/phone`;
 
@@ -50,7 +52,8 @@ export function phoneInit(view, cx) {
     just: null,      // the phone that was just added, until it has its name
     named: null,     // the phone whose name is in the field: one field for the new phone and for Rename
     who: null,       // the phone whose menu, rename field or question is open (with picking)
-    gone: null, taken: [], kept: [], missing: [], lost: [], awakeAsk: null, wsAsk: {}, looseAsk: null, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, closedAt: 0, drawnAt: 0,
+    gone: null, taken: [], kept: [], missing: [], lost: [], awakeAsk: null, wsAsk: {}, looseAsk: null, faceAsk: {}, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, from: 0, blank: null, closedAt: 0, drawnAt: 0,
+    seen: undefined, seenText: undefined, triedAt: 0, // looked.json as kept() has it (null: it can't be read), the text that was, and when a try began
     name: InputState.new({ value: "", placeholder: "A name for it" }), nameFocused: false,
   };
   view.wsx.ph = ph;
@@ -77,7 +80,7 @@ export function phoneLeft(view) {
   const ph = view.wsx?.ph;
   if (!ph) return;
   const c = ph.code;
-  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], missing: [], lost: [], error: null, homeBad: null, shown: false, hid: false, most: DID_STEP });
+  Object.assign(ph, { code: null, shape: null, just: null, who: null, gone: null, taken: [], kept: [], missing: [], lost: [], error: null, homeBad: null, shown: false, hid: false, most: DID_STEP, from: 0, blank: null });
   if (c && (c.phase === "ask" || c.phase === "show")) call(["code", "--stop", c.tag], 10000);
 }
 
@@ -87,7 +90,7 @@ function look(view, cx, now = false) {
   if (ph.reading || (!now && !ph.code && Date.now() - (ph.readAt ?? 0) < 900)) return;
   ph.reading = true;
   cx.spawn(async (cx) => {
-    const [sw, list, state, opts, why, desk, kept, switched, did, house] = await Promise.all(["switch", "phones.json", "state.json", "options.json", "run/why", "../notify/switch", "keys-kept.json", "switched.json", "did.json", "home.json"].map(one));
+    const [sw, list, state, opts, why, desk, kept, switched, did, house, looked] = await Promise.all(["switch", "phones.json", "state.json", "options.json", "run/why", "../notify/switch", "keys-kept.json", "switched.json", "did.json", "home.json", "looked.json"].map(one));
     ph.reading = false;
     ph.readAt = Date.now();
     const json = (t) => { try { return JSON.parse(t); } catch { return undefined; } };
@@ -98,9 +101,38 @@ function look(view, cx, now = false) {
     if (more) { const l = did.t === null ? [] : json(did.t)?.list; Object.assign(ph, { didText: did.t, didBad: Boolean(did.bad), did: Array.isArray(l) && !did.bad ? l : null }); }
     ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, ...(st?.trouble?.switches && Date.now() - st.at < FRESH ? { off: null, loose: false } : switchesIn(opts, switched)), homeOn: Boolean(house.t && json(house.t)?.on === true), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [], missing: (kept.t && json(kept.t)?.missing) || [], lost: (kept.t && json(kept.t)?.lost) || [] };
     if (view.section === "phone") follow(view, cx);
+    takeLooked(view, cx, looked);
     const alive = Boolean(st && Date.now() - st.at < FRESH), code = codeStep(ph.code, st);
     const text = JSON.stringify([ph.read.on, ph.read.used, ph.read.homeOn, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, ph.missing, ph.lost, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
     if (!was || more || text !== ph.text || Date.now() - ph.drawnAt > 30000) { ph.text = text; ph.drawnAt = Date.now(); cx.notify(); }
+  });
+}
+
+// looked.json, for both lists: taken apart only when its text changed. A full one can take longer than the 500 ms a timer has
+// while the Mac is busy, and a call that's cut off never ends: none of its lines runs any more. So that has a timer of its own
+// and nothing waits for it: what was there stays on the page, and the next look tries again once AGAIN is over. Herdr's
+// readTextFile refuses more than 1 MiB; then cat reads it, as seldom, and only while the page shows.
+function takeLooked(view, cx, { t, bad }) {
+  const ph = view.wsx.ph;
+  if ((bad ? !ph.shown : ph.seen !== undefined && t === ph.seenText) || Math.abs(Date.now() - ph.triedAt) < AGAIN) return;
+  ph.triedAt = Date.now();
+  if (!bad) return apart(view, cx, t);
+  cx.spawn(async (cx) => {
+    const r = await exec("/bin/cat", [`${dir()}/looked.json`], { timeout: 8000 }).catch(() => null);
+    if (r?.code === 0) return apart(view, cx, r.stdout, true);
+    Object.assign(ph, { seen: null, seenText: undefined });
+    cx.notify();
+  });
+}
+function apart(view, cx, text, long = false) {
+  cx.timer.after(1, (cx) => {
+    const ph = view.wsx.ph;
+    if (ph.seen === undefined || text !== ph.seenText) {
+      const seen = kept(text);
+      Object.assign(ph, { seen, seenText: text });
+      cx.notify();
+    }
+    if (!long) ph.triedAt = 0;
   });
 }
 
@@ -273,11 +305,40 @@ function flipLoose(view, on, cx) {
     cx.notify();
   });
 }
+// A phone's switch for Face ID: as a workspace's.
+function flipFace(view, id, on, cx) {
+  const ph = view.wsx.ph;
+  if (id in ph.faceAsk) return;
+  ph.faceAsk[id] = on;
+  cx.notify();
+  cx.spawn(async (cx) => {
+    const r = await call(["face", id, on ? "on" : "off"], 20000);
+    if (!r.ok) notify({ title: "Couldn't change it", body: r.said ?? "", level: "error" });
+    else { const p = listed(ph.read.phones).find((x) => x.id === id); if (p) p.face = r.face; } // or the switch would jump back until the next look
+    delete ph.faceAsk[id];
+    look(view, cx, true);
+    cx.notify();
+  });
+}
 function openInner(view, which, cx) {
-  Object.assign(view.wsx.ph, { who: null, hid: false, most: DID_STEP });
+  Object.assign(view.wsx.ph, { who: null, hid: false, most: DID_STEP, from: 0, blank: null });
   view.picking = which;
   view.handle?.focus();
+  if (which !== INNER) fromTop(view, cx);
   cx.notify();
+}
+// The window stays scrolled as far as it was, so a list that takes the place of another one, or of the page, would show its
+// end first. Drawn once without its lines there's nothing to scroll, and it begins at the top.
+function fromTop(view, cx) {
+  const ph = view.wsx.ph, blank = ph.blank = { drawn: false };
+  let left = 25; // while the window isn't drawn at all
+  const fill = (cx) => {
+    if (ph.blank !== blank) return;
+    if (!blank.drawn && left-- > 0) return cx.timer.after(40, fill);
+    ph.blank = null;
+    cx.notify();
+  };
+  cx.timer.after(40, fill);
 }
 
 function saveName(view, cx) {
@@ -383,7 +444,7 @@ function drawRow(t, view, kit, r, saveKind) {
   const field = () => Input.new(ph.name).w_full().max_w(320).h(28).px(9).rounded(6).border_1().border_color(ph.nameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground);
   const save = () => button(t, "wsx-ph-save", { label: "Save", kind: saveKind }, (_e, cx) => saveName(view, cx));
   switch (r.k) {
-    case "phone": return question(t, view, r, row(t, `wsx-ph-${r.id}`, r.name, r.about, "", menu(t, view, r), false, r.quiet));
+    case "phone": return question(t, view, r, v_flex().w_full().child(row(t, `wsx-ph-${r.id}`, r.name, r.about, "", menu(t, view, r), false, r.quiet).pb(9)).child(faceRow(t, view, kit, r)));
     case "name": return question(t, view, r, cell(`wsx-ph-${r.id}`)
       .child(v_flex().flex_1().min_w(0).gap(7).child(title(t, r.title)).child(field())
         .child(h_flex().flex_wrap().gap_x(4).child(small(t, r.about)).child(textLink(t, "wsx-ph-notmine", r.link, (_e, cx) => openPick(view, ASK, r.id, cx)))))
@@ -406,6 +467,11 @@ function drawRow(t, view, kit, r, saveKind) {
   }
 }
 
+// Under a phone, in its row: whether it asks for Face ID.
+const faceRow = (t, view, kit, { id, face }) => h_flex().id(`wsx-ph-face-${id}`).w_full().px(16).pb(12).gap(12).items_center()
+  .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13).line_height("18px").text_color(t.foreground).child(face.title)).child(small(t, face.about)))
+  .child(kit.toggle(t, `wsx-ph-face-switch-${id}`, face.on, (_e, cx) => flipFace(view, id, !face.on, cx), face.off));
+
 // "Also on my home network". Its lines are the row's extra text: how it stands, with a link after it, which phones don't know
 // of it yet, and whose entry was changed by hand.
 function homeRow(t, view, kit, h) {
@@ -423,29 +489,40 @@ const opens = (t, id, name, v, onClick) => row(t, id, name, v.line, v.bad, svg("
 const wayBack = (t, view) => h_flex().id("wsx-ph-back").gap(4).items_center().self_start().text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => closePicking(view, cx))
   .child(svg("mods/workspace-chrome/chevron-left.svg").size(13).flex_none().text_color(t.muted)).child("Phone");
 
-function didPage(t, view, v) {
-  const ph = view.wsx.ph, defs = shared("workspaces.defs") ?? [];
-  const head = (d, i) => div().id(`wsx-ph-did-head-${i}`).w_full().px(16).pt(9).pb(6).text_size(11.5).text_color(t.muted).child(d.title);
+// The page of one list. l: its heading, the lines under it, `id` for its elements, and how wide the time is.
+function listPage(t, view, v, l) {
+  const ph = view.wsx.ph, defs = shared("workspaces.defs") ?? [], blank = ph.blank;
+  const head = (d, i) => div().id(`wsx-ph-${l.id}-head-${i}`).w_full().px(16).pt(9).pb(6).text_size(11.5).text_color(t.muted).child(d.title);
   // In a narrow window the workspace and the phone go under what it did, and a long line goes on in the next one.
   const narrow = globalThis.window.viewport_size().width / settings().zoom < NARROW;
+  const marks = new Map(); // a hundred lines and a few workspaces: each one's mark is made once
+  const markOf = (ws) => { if (!marks.has(ws)) marks.set(ws, defs.some((d) => d?.id === ws) ? workspaceMark(ws, defs) : null); return marks.get(ws); };
+  const what = (r) => {
+    const words = div().min_w(0).when(!narrow, (el) => el.truncate().tooltip(r.what)).text_color(t.foreground).child(r.what);
+    if (!r.without) return words.flex_grow(1).flex_basis(260);
+    return h_flex().flex_grow(1).flex_basis(260).min_w(0).gap_x(5).when(narrow, (el) => el.flex_wrap()).child(words).child(div().flex_none().text_color(t.muted).child(r.without));
+  };
   const line = (r) => {
-    const known = r.ws && defs.some((d) => d?.id === r.ws), m = known ? workspaceMark(r.ws, defs) : null;
-    return h_flex().id(`wsx-ph-did-${r.id}`).w_full().min_h(32).px(16).py(5).gap(12).items_start().text_size(12.5).line_height("20px")
-      .child(div().w(36).flex_none().text_color(t.muted).child(r.time))
+    const m = r.ws ? markOf(r.ws) : null;
+    return h_flex().id(`wsx-ph-${l.id}-${r.id}`).w_full().min_h(32).px(16).py(5).gap(12).items_start().text_size(12.5).line_height("20px")
+      .child(div().w(l.time).flex_none().text_color(t.muted).child(r.time))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap_x(12).items_center()
-        .child(div().flex_grow(1).flex_basis(260).min_w(0).when(!narrow, (el) => el.truncate().tooltip(r.what)).text_color(t.foreground).child(r.what))
+        .child(what(r))
         .child(h_flex().flex_none().gap(12).items_center().text_color(t.muted)
           .child(h_flex().w(104).flex_none().gap(6).items_center()
             .when(Boolean(m), (el) => el.child(h_flex().size(14).flex_none().rounded(4).bg(m.color ?? t.muted).items_center().justify_center().text_size(8.5).font_bold().text_color("#ffffff").child([...r.place][0]?.toUpperCase() ?? "?")))
             .child(div().flex_1().min_w(0).truncate().child(r.place)))
           .child(div().w(100).flex_none().truncate().child(r.phone))));
   };
-  const more = v.more > 0 && h_flex().id("wsx-ph-did-more").w_full().px(16).py(9).gap(4).items_center().text_size(12).text_color(t.muted).child(`${v.more} more ·`)
-    .child(textLink(t, "wsx-ph-did-show", `Show ${Math.min(DID_STEP, v.more)} more`, (_e, cx) => { ph.most += DID_STEP; cx.notify(); }));
-  const none = v.empty && cell("wsx-ph-did-none").child(small(t, v.empty));
+  const p = pager(v, ph.most), turn = (k) => (_e, cx) => { Object.assign(ph, { most: k.most, from: k.from }); if (k.act !== "show") fromTop(view, cx); cx.notify(); };
+  const more = p && h_flex().id(`wsx-ph-${l.id}-more`).w_full().px(16).py(9).gap(4).items_center().text_size(12).text_color(t.muted).when(Boolean(p.text), (el) => el.child(p.text))
+    .children(p.links.flatMap((k, i) => [i > 0 && div().child("·"), textLink(t, `wsx-ph-${l.id}-${k.act}`, k.label, turn(k))]).filter(Boolean));
+  const none = v.empty && cell(`wsx-ph-${l.id}-none`).child(small(t, v.empty));
+  if (blank) blank.drawn = true;
   return v_flex().w_full().gap(16).child(wayBack(t, view))
-    .child(group(t, DID, [none, ...v.days.flatMap((d, i) => [head(d, i), ...d.rows.map(line)]), more], null, { above: div().px(2).pb(10).child(small(t, DID_ABOUT)) }));
+    .child(group(t, l.title, blank ? [] : [none, ...v.days.flatMap((d, i) => [head(d, i), ...d.rows.map(line)]), more], null, { above: v_flex().px(2).pb(10).gap(4).child(small(t, l.about)).when(Boolean(v.half), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.working).child(v.half))) }));
 }
+const DID_PAGE = { id: "did", title: DID, about: DID_ABOUT, time: 36 }, LOOKED_PAGE = { id: "looked", title: LOOKED, about: LOOKED_ABOUT, time: 92 };
 
 function innerPage(t, view, kit, v) {
   const ph = view.wsx.ph, defs = shared("workspaces.defs") ?? [];
@@ -473,16 +550,20 @@ export function phonePage(t, view, kit) {
   const now = Date.now(), runner = shared("workspaces.runner") ?? null, asked = runner && kit.runnerPending(x, runner);
   const kr = runner ? Boolean(runner.on) || now - ph.onAt < 20000 : null;
   const pick = (p) => (view.picking === p ? ph.who : null);
+  const lines = (page) => (view.picking === page ? { most: ph.most, from: ph.from } : { most: 1 }); // the row alone needs the newest only
   const v = phoneView({
     now, home: home(), on: ph.read.on, used: ph.read.used, alive: Boolean(ph.read.state && now - ph.read.state.at < FRESH), noNode: ph.read.noNode, homeOn: ph.read.homeOn, homeAsk: ph.homeAsk, homeBad: ph.homeBad, busy: ph.busy, error: ph.error,
     kr, krAsk: asked?.key === "on" && asked.want ? "turning" : kit.away(x) ? "away" : null, notices: ph.read.notices, state: ph.read.state, phones: ph.read.phones, awake: ph.awakeAsk ?? ph.read.awake,
     workspaces: shared("workspaces.defs") ? workspacesView({ defs: shared("workspaces.defs"), order: shared("workspaces.order"), off: ph.read.off, asked: ph.wsAsk, open: ph.hid,
       loose: { on: ph.read.loose, asked: ph.looseAsk, count: ph.read.state && now - ph.read.state.at < FRESH ? ph.read.state.history?.loose ?? null : null, history: shared("workspaces.settings")?.features?.history } }) : null,
-    did: didView(ph.did, { now, most: ph.most, bad: ph.did === null }),
+    did: didView(ph.did, { things: ph.seen?.things, phones: ph.read.phones, now, bad: ph.did === null, half: ph.seen === null, ...lines(DIDS) }),
+    looked: ph.seen === undefined ? readingView() : lookedView(ph.seen?.visits, { online: onlineNow({ on: ph.read.on, state: ph.read.state, now }), now, ...lines(LOOKS) }),
+    faceAsk: ph.faceAsk,
     ui: { code: ph.code, just: ph.named === ph.just ? ph.just : null, gone: ph.gone, taken: ph.taken, kept: ph.kept, missing: ph.missing, lost: ph.lost, menu: pick(MENU), ren: pick(RENAME), rem: pick(ASK) },
   });
   if (view.picking === INNER && v.workspaces) return innerPage(t, view, kit, v.workspaces);
-  if (view.picking === DIDS && v.did) return didPage(t, view, v.did);
+  if (view.picking === DIDS && v.did) return listPage(t, view, v.did, DID_PAGE);
+  if (view.picking === LOOKS && v.looked) return listPage(t, view, v.looked, LOOKED_PAGE);
   const act = (b, id) => (b ? button(t, id, b, (_e, cx) => press(view, kit, b.act, cx)) : null);
   const captionOf = (c, id) => ({ text: c.text, link: { id, label: c.link.label, onClick: (_e, cx) => press(view, kit, c.link.act, cx) } });
   return page(
@@ -497,5 +578,6 @@ export function phonePage(t, view, kit) {
       { count: v.phones.count, right: act(v.phones.add, "wsx-ph-add-one") }),
     (v.awake || v.did) && group(t, null, [v.awake && row(t, "wsx-ph-awake", v.awake.title, v.awake.about, v.awake.line, kit.toggle(t, "wsx-ph-awake-switch", v.awake.on, (_e, cx) => flipAwake(view, cx), ph.awakeAsk !== null), v.awake.amber ? "amber" : false),
       v.workspaces && opens(t, "wsx-ph-workspaces", WORKSPACES, v.workspaces, (_e, cx) => openInner(view, INNER, cx)),
-      v.did && opens(t, "wsx-ph-did", DID, v.did, (_e, cx) => openInner(view, DIDS, cx))]));
+      v.did && opens(t, "wsx-ph-did", DID, v.did, (_e, cx) => openInner(view, DIDS, cx)),
+      v.looked && opens(t, "wsx-ph-looked", LOOKED, v.looked, (_e, cx) => openInner(view, LOOKS, cx))]));
 }

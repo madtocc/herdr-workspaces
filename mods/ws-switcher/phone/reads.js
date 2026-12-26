@@ -64,6 +64,7 @@ export class Reads {
     this.files.bytes.from("chat", (args, on, phone) => this.chats.picture(args, on, phone));
     this.homes.strays = new Strays({ homes: this.homes, fence: this.files.fence, onOther: () => setImmediate(() => this.moved()) });
     this.gate.kind("conv", { find: async (a) => (await this.chats.find({ conv: a.conv }))?.c ?? null, may: (a, now, found) => { const c = this.ties.may(a.conv, now); return c === undefined || (!c && !found && this.chats.doubted(a.conv, now)) ? undefined : Boolean(c); } });
+    const seen = (_line, ok, _word, args) => this.history.after(ok, args), listed = (a) => (a.ws == null ? { all: true } : { ws: a.ws }), its = (c) => ({ ws: c.ws[0] ?? null });
     // A call's own `id` is its number on the line, so a spec or decision is asked for as `item`.
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
       .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return briefOf(w, { gate: this.gate, homes: this.homes, now }); })
@@ -72,10 +73,10 @@ export class Reads {
       .add("specs", "one", async (_p, _a, _l, [w], now) => { await this.ready(); return this.papers.list(w, now); })
       .add("spec", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.spec(w, a.item, since); })
       .add("decision", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.decision(w, a.item, since); })
-      .add("history", "all", async (_p, a, _l, on) => { await this.ready(); return this.history.list(a, on); }, null, false, { what: "history" })
-      .add("history_find", "all", async (_p, a, _l, on) => { await this.ready(); return this.history.find(a, on); })
-      .add("history_under", "conv", (_p, a, _l, c) => this.history.under(a, c))
-      .add("history_one", "conv", (_p, _a, _l, c) => this.history.details(c))
+      .add("history", "all", async (p, a, _l, on) => { await this.ready(); return this.history.looks(p, a, await this.history.list(a, on), listed(a)); }, seen, false, { what: "history" })
+      .add("history_find", "all", async (p, a, _l, on) => { await this.ready(); return this.history.looks(p, a, await this.history.find(a, on), listed(a)); }, seen)
+      .add("history_under", "conv", async (p, a, _l, c) => this.history.looks(p, a, await this.history.under(a, c), its(c)), seen)
+      .add("history_one", "conv", async (p, a, _l, c) => this.history.looks(p, a, await this.history.details(c), its(c)), seen)
       .add("history_still", "all", async (_p, a) => { await this.ready(); return this.history.still(a); })
       .add("names", "all", async (_p, a) => { await this.sessionsNow(); return this.names.answer(this.gate.look(), a.since); })
       .add("settings", "one", (p, a, _l, [w]) => this.settings.answer(w, a.since, p))

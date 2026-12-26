@@ -315,7 +315,7 @@ export class Chats {
     if (news) Object.assign(at, { busy: true, due: undefined, told: null });
     this.asked.set(args, { news });
     try {
-      const sure = on.c || on.is === "none", { stand = null, opened = null } = (sure && await this.lives?.stand(line, phone, { conv: on.c?.conv ?? null, named: on.session, news, show: args.show })) || {};
+      const sure = on.c || on.is === "none", { stand = null } = (sure && await this.lives?.stand(line, phone, { conv: on.c?.conv ?? null, named: on.session, news, show: args.show })) || {};
       this.asked.set(args, { news, stand });
       const given = (conv, said) => this.lives?.unread.given(phone, this.lives.where(conv, on.session), said) ?? { rows: said.rows, unread: said.unread };
       return await this.told(args, on, async (conv) => {
@@ -333,8 +333,8 @@ export class Chats {
             if (end && said.newer === null && one && !(end.at > one.ended + EARLY)) said.rows.push({ id, k: "note", at: one.at, turn: id, what: "into", conv: one.c.conv, title: this.title(one.c) || null });
             if (news) Object.assign(at, { conv, n: said.n, into: id });
             if (!this.ties.isRead(conv)) keep(this.young, conv, Date.now());
+            const { came, ...ok } = said, live = stand?.live() ?? null, opened = this.lives?.opened(stand, live) ?? null;
             if (said.rows.length || opened) this.leaves(args, { phone, c, opened });
-            const { came, ...ok } = said, live = stand?.live() ?? null;
             if (news && args.follow === true && said.newer === null && said.state !== "reading" && live?.state === "finished" && !live.ask && live.conv === null) this.saw(args, phone, live, this.engine.terminals.get(live.session)?.turn);
             return { ...ok, ...given(conv, { rows: said.rows, unread: said.unread, came }), conv, agent: c.agent, ws: [...c.ws], title: this.title(c), outside: c.row?.outside === true, live };
           };
@@ -346,27 +346,32 @@ export class Chats {
           if (again) return again;
         }
         throw no("busy");
-      }, () => ({ none: "empty", live: stand?.live() ?? null, unread: given(null, { rows: [], unread: [] }).unread }));
+      }, () => {
+        const live = stand?.live() ?? null, opened = this.lives?.opened(stand, live);
+        if (opened) this.leaves(args, { phone, at: { ws: live.ws, item: live.name }, opened });
+        return { none: "empty", live, unread: given(null, { rows: [], unread: [] }).unread };
+      });
     } finally { this.step(); }
   }
 
   // --- what the person can read on the Mac later: which conversations a phone looked at, and what it opened there ---
 
-  // of: { phone, c, opened }, written down once the answer has left.
+  // of: { phone, c, opened }, written down once the answer has left. at: { ws, item } in place of c, for what a session asks before
+  // it holds a conversation.
   leaves(args, of) { this.asked.set(args, { ...this.asked.get(args), of }); }
   // The end of a finished turn is in this answer: it counts as looked at, as in the Mac's own window (chatview.js).
   saw(args, phone, { session, id = session, made }, turn) { if (Number.isFinite(turn)) this.asked.set(args, { ...this.asked.get(args), saw: { phone, session: { id, made }, turn } }); }
   // Never a word that was read: only the names of locked files. What's opened after Show comes in pieces, and is said once for each
-  // step or row on a line. A picture has no line here: it's said each time.
-  looked({ phone, c, opened }, line = null) {
-    const ws = c.ws[0] ?? null;
+  // step or row on a line, a question once for each phone (chatlive.js). A picture has no line here: it's said each time.
+  looked({ phone, c, at, opened }, line = null) {
+    const ws = at ? at.ws : c.ws[0] ?? null;
     this.gate.looked?.at({ phone, ws, what: "chats" });
-    if (opened && line) {
+    if (opened?.ask) { if (!this.lives.opens(opened.ask)) return; } else if (opened && line) {
       const key = JSON.stringify([c.conv, opened.of, opened.id, opened.on]), had = this.shown.get(line) ?? new Set();
       if (had.has(key)) return;
       this.shown.set(line, had.add(key));
     }
-    if (opened) this.gate.looked?.note({ phone, what: "show", ws, item: this.nameOf(c.conv), from: "chat", of: opened.of, ...(opened.on && { on: opened.on }) });
+    if (opened) this.gate.looked?.note({ phone, what: "show", ws, item: at ? at.item : this.nameOf(c.conv), from: "chat", of: opened.of, ...(opened.on && { on: opened.on }) });
   }
 
   // --- for the calls of files (files.js, bytes.js) ---
