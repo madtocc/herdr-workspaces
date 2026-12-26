@@ -8,6 +8,8 @@
 //    one the reader or the ledger names, also when it was removed since. Where only the terminal it was started from is known:
 //    what that held then, the workspace it was in, and the same of whatever started its agent.
 //
+// A folder in a worktree of an off one's repo is that one's too, wherever it lies (strays.js). That goes by what's off now, so it's
+// asked beside whose() and changes nothing of what lists a conversation while all are on.
 // A folder counts by where it really is too, so whose it is, is only known once that was looked up.
 // A workspace that's deleted or can't be read stays off (book.js). While it isn't known what's off, all are held back.
 // What isn't sure is held back too (unsure()). What will be known soon, whether or not any is off, or the difference would tell:
@@ -88,6 +90,7 @@ export class Ties {
       const now = this.gate.look(), is = new Map();
       if (now.all.unsure || this.defsText(now) !== f.defs) return;
       for (const at of [...f.of.keys()]) await this.place(at);
+      await this.homes.strays?.see([...f.of.keys()], { age: 0, real: this.real });
       await this.spread([...f.of.keys()], (at) => is.set(at, this.whose(at, now.all)));
       let other = false;
       for (const [at, l] of is) if (String(l) !== String(f.of.get(at))) { f.of.set(at, l); other = true; }
@@ -112,6 +115,7 @@ export class Ties {
   async ask(list, now) {
     const { of } = this.folders;
     for (const at of list) if (!this.real.has(at)) await this.place(at);
+    await this.homes.strays?.see(list, { real: this.real });
     await this.spread(list, (at) => { if (!of.has(at)) of.set(at, this.whose(at, now.all)); });
   }
   // Where a folder really is. What was known of one stays when it can't be looked up now (a share that doesn't answer).
@@ -119,7 +123,7 @@ export class Ties {
   // null: that can't be told now.
   whose(at, defs) {
     const real = this.real.get(at) ?? null;
-    return real === null ? null : [...new Set([at, real].flatMap((p) => { const own = this.homes.own(p, defs); return [...this.homes.owners(p, defs).map((d) => d.id), ...(own ? [own] : [])]; }))];
+    return real === null || this.homes.strays?.sure(at) === false ? null : [...new Set([at, real].flatMap((p) => { const own = this.homes.own(p, defs); return [...this.homes.owners(p, defs).map((d) => d.id), ...(own ? [own] : [])]; }))];
   }
   // Of a folder: the workspaces it ties to, on or off. It's kept while the workspaces' folders are the same.
   sameFolders(defs) { if (this.folders?.defs !== defs) this.folders = { defs, at: Date.now(), of: new Map() }; }
@@ -179,14 +183,14 @@ export class Ties {
     if (this.spacesOf !== last || this.spacesBy !== began) { this.spacesOf = last; this.spacesBy = began; this.spaces = [...new Set([...last.map((x) => x.place?.space), ...[...began.values()].flatMap((b) => (b.sat?.places ?? []).map((p) => p.space))].filter(Boolean))]; }
     const defs = this.defsText(now), offs = now.all.map((d) => Number(now.isOff(d.id)) + (d.gone ? 2 : 0)).join("");
     const key = JSON.stringify([
-      this.n, this.whole, now.loose, this.holds.n, origins.n, origins.since, runs.text, defs, offs, now.all.lost,
+      this.n, this.homes.strays?.n, this.whole, now.loose, this.holds.n, origins.n, origins.since, runs.text, defs, offs, now.all.lost,
       held.map((h) => [h.conv, h.id, h.made, where(h.id, h.made), h.parent && where(h.parent, h.parentMade)]), this.spaces.map(space),
     ]);
     if (this.kept?.key === key) return this.kept;
     this.sameFolders(defs);
     if (this.asking) return undefined;
     const more = this.unasked(this.allFolders(held, last, began));
-    if (more.size > MANY || [...more].some((at) => !this.real.has(at))) { this.asking = this.ask(more, now).catch(() => {}).finally(() => { this.asking = null; this.onAsked(); }); return undefined; }
+    if (more.size > MANY || [...more].some((at) => !this.real.has(at) || this.homes.strays?.has(at) === false)) { this.asking = this.ask(more, now).catch(() => {}).finally(() => { this.asking = null; this.onAsked(); }); return undefined; }
     this.kept = { key, ...this.work(now, { where, space, held, last, origins, runs, began }) };
     for (const c of this.kept.unread) this.unread(c);
     return this.kept;
@@ -195,7 +199,7 @@ export class Ties {
   about(d) {
     const a = this.homes.about(d);
     this.words ??= new WeakMap();
-    if (!this.words.has(a)) this.words.set(a, JSON.stringify([a.children, a.own, a.real]));
+    if (!this.words.has(a)) this.words.set(a, JSON.stringify([a.children, a.own, a.apart, a.real]));
     return this.words.get(a);
   }
   // The runner's own runs whose conversation is known: [conversation, workspace].
@@ -253,7 +257,7 @@ export class Ties {
     };
 
     // Whether one is held back by itself (1 to 3), and what lists it.
-    const nodes = new Map(), anyOff = this.anyOff(now);
+    const nodes = new Map(), anyOff = this.anyOff(now), { strays } = this.homes, theirs = (at) => (!strays || !anyOff ? null : strays.sure(at) ? strays.of(at, now.all) : undefined); // undefined: not known, so it's in doubt and not off
     const node = (conv) => {
       if (nodes.has(conv)) return nodes.get(conv);
       const known = this.by.get(conv) ?? null, row = fresh.has(conv) && !(known && !known.stub) ? null : known, f = row ?? fresh.get(conv) ?? null, sub = this.subs.get(conv);
@@ -261,13 +265,13 @@ export class Ties {
       const more = [...(known?.real ?? []), ...(this.wentTo.get(conv) ?? []), ...(open.get(conv) ?? []).flatMap((h) => [...(h.at ?? []), ...(h.folders ?? [])]), ...[...(sub ?? [])].flatMap((c) => [...this.foldersOf([this.by.get(c) ?? {}])])];
       const all = [...new Set([...its, ...more])], autos = tied.get(conv) ?? [], sessions = session.get(conv) ?? [];
       const { parent, more: others = [], ws: from = [], folders: stands = [] } = starter(conv, f);
-      const off = [all.flatMap(folder), autos, sessions, from, stands.flatMap(folder)].some((l) => l.some((id) => now.isOff(id)));
+      const off = [all.flatMap(folder), autos, sessions, from, stands.flatMap(folder)].some((l) => l.some((id) => now.isOff(id))) || [...all, ...stands].some(theirs);
       const lists = (l) => [...new Set(l.map((id) => on.get(fold(id))).filter(Boolean))];
       // Where it began says it, else its automation, else its session, else the first folder that is somebody's.
       const ws = off ? [] : [() => (its[0] ? folder(its[0]) : []), () => autos, () => sessions, ...all.slice(1).map((at) => () => folder(at))].reduce((had, next) => (had.length ? had : lists(next())), []);
       const early = this.whole !== true && (row ? !(this.whole !== false && row.began >= this.whole) || Boolean(parent && !isThere(parent)) : !f);
       const untold = agentOf(conv) === "codex" && !known?.known ? known?.why : null, why = UNTOLD.has(untold) && (anyOff || !NEVER.includes(untold)) ? untold : null;
-      const doubt = (this.doubts.has(conv) && !fresh.has(conv)) || [...(sub ?? [])].some((c) => this.doubts.has(c)) || [...all, ...stands].some((at) => folders.get(at) === null);
+      const doubt = (this.doubts.has(conv) && !fresh.has(conv)) || [...(sub ?? [])].some((c) => this.doubts.has(c)) || [...all, ...stands].some((at) => folders.get(at) === null || theirs(at) === undefined);
       const dark = Boolean(f) && origins.since != null && !(f.began < origins.since - EARLY) && !origins.names(conv);
       const n = { conv, row, f, its, off, ws, parent: parent === conv ? null : parent, others, early, why: why ?? (doubt || dark ? "doubt" : null) };
       nodes.set(conv, n);

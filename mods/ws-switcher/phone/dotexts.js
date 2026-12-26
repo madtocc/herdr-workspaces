@@ -34,6 +34,7 @@ export class DoTexts {
   async act(ws, parts, ctx) {
     for (let i = 0; i < TRIES; i++) {
       await this.settle();
+      if (parts.do === "back" && parts.for !== "all") await this.looks(ws.id); // which() asks for all three
       const r = await this.once(ws, parts, ctx);
       if (r.why !== "unread") return r;
     }
@@ -41,6 +42,12 @@ export class DoTexts {
   }
   // Whose a file is can be said only once every workspace's folders are read, also after one of them got other folders.
   settle() { return this.homes.settle(() => this.gate.look().all); }
+  async looks(id) {
+    for (const w of TEXTS) {
+      const def = this.gate.look().on.find((d) => d.id === id), f = def && textFile(def, w, this), at = f && await this.homes.real(f.file);
+      if (at) await f.look(at);
+    }
+  }
   async once(ws, parts, ctx) {
     const which = this.which(ws.id, parts);
     if (!which) return no(ctx.still() ?? "gone");
@@ -113,7 +120,8 @@ export class DoTexts {
       if (e.code !== "ENOENT" || isThere(f.file)) return "elsewhere"; // a link to nowhere
       try { at = path.join(fs.realpathSync.native(path.dirname(f.file)), path.basename(f.file)); } catch { return "write"; } // no folder is made for it
     }
-    if (!f.may(at)) return this.homes.known(this.gate.look().all) ? "elsewhere" : "unread";
+    const may = f.may(at);
+    if (!may) return may === false && this.homes.known(this.gate.look().all) ? "elsewhere" : "unread";
     const st = fs.statSync(at, { throwIfNoEntry: false });
     if (st && !st.isFile()) return "not_text";
     return st?.size > READ_MOST ? "long" : { def, file: f.file, at };
@@ -125,6 +133,7 @@ export class DoTexts {
     if (!f) return null; // find() says why
     const at = await this.homes.real(f.file);
     if (at === null) return "busy";
+    await f.look(at);
     if (!f.may(at)) return null;
     let t;
     const said = this.homes.bytes(f.file, f.may, 1, true).then(() => null, (e) => ({ failed: "busy", unreadable: "not_text" })[e.word] ?? null);

@@ -28,6 +28,7 @@ import { Fits } from "./fit.js";
 import { Trial, isTrial } from "./trial.js";
 import { Decides } from "./decide.js";
 import { Did } from "./did.js";
+import { Looked } from "./looked.js";
 import { SetCalls } from "./setcalls.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
@@ -82,6 +83,7 @@ export class Worker {
     const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
     this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), did: (x) => { this.did.session(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
     this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
+    this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
     this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
@@ -101,6 +103,7 @@ export class Worker {
     // A phone that was being added when the last worker ended never came in with its own key: it isn't one.
     try { if (this.book.phones().some((p) => !p.confirmed && !p.removed)) this.book.change((l) => l.filter((p) => p.confirmed || p.removed)); } catch {}
     this.did.start();
+    this.looked.start();
     this.decides.look();
     this.nameMac();
     await this.settings.start();
@@ -137,6 +140,7 @@ export class Worker {
     this.noteLast(); // what a phone was told a moment ago would go with this process
     this.closeSocket("control");
     this.did.stop();
+    this.looked.stop();
     this.settings.stop();
     this.reads.stop();
     this.left.stop();

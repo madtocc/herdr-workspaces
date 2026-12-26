@@ -10,7 +10,7 @@ import path from "node:path";
 import * as F from "../specfacts.js";
 import * as V from "../viewfacts.js";
 import { PALETTE, MARK } from "../notif.js";
-import { rowOf, groupsOf, projectsOf, textFile } from "./setfacts.js";
+import { rowOf, groupsOf, projectsOf, projectsRead, mayRead, textFile } from "./setfacts.js";
 import { opened } from "./texts.js";
 import { under, covers, no } from "./homes.js";
 
@@ -125,6 +125,7 @@ export class Settings {
   }
 
   async projects(def, ctx) {
+    await projectsRead(def.id, ctx);
     const p = projectsOf(def, ctx);
     if (!p) throw no("failed", "the folders aren't read");
     const list = [];
@@ -150,6 +151,7 @@ export class Settings {
     const f = textFile(def, which, ctx);
     if (!f) return elsewhere;
     const at = await this.where(f.file);
+    if (at) await f.look(at.real);
     if (!at || !f.may(at.real)) return elsewhere;
     if (!at.there) return none;
     const key = `${def.id} ${which}`, had = this.texts.get(key), stamp = `${at.real} ${stampOf(at.real)}`;
@@ -237,7 +239,7 @@ export class Settings {
   }
   async docs(def, now, o) {
     const at = typeof o.docsDir === "string" ? await this.homes.real(o.docsDir) : null;
-    if (at === null || !this.homes.mayRead(at, def, now.all, now.isOff)) return null;
+    if (at === null || !(await mayRead(def, at, { gate: this.gate, homes: this.homes }))) return null;
     const theirs = now.all.some((d) => now.isOff(d.id) && [d.root, ...d.listed].some((f) => f && this.homes.ways(d, f).some((w) => covers(at, w))));
     return theirs ? null : Number(o.docsFound) || 0;
   }

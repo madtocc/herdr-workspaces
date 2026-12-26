@@ -16,11 +16,13 @@ import { Holds } from "./holds.js";
 import { Ties } from "./ties.js";
 import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
+import { Files } from "./files.js";
+import { Strays } from "./strays.js";
 import { HistRead } from "./histread.js";
 import { History } from "./history.js";
 import { Names } from "./names.js";
 import { Settings } from "./settings.js";
-import { textFile } from "./setfacts.js";
+import { briefOf } from "./setfacts.js";
 import { parseJsonc } from "../specfacts.js";
 
 const LINGER = 60000;  // after the last line
@@ -52,10 +54,12 @@ export class Reads {
     this.gate.running = () => this.engine.state === "running";
     this.gate.paper = (id) => this.papers.elsewhere(id);
     this.gate.onOff(() => { this.papers.look(); this.moved(); });
+    this.files = new Files({ home, appHome, homes: this.homes, gate: this.gate, engine: this.engine, sessions: this.sessions, papers: this.papers, mistake: (def) => this.settings.mistake(def), log });
+    this.homes.strays = new Strays({ homes: this.homes, fence: this.files.fence, onOther: () => setImmediate(() => this.moved()) });
     this.gate.kind("conv", { find: async (a) => { await this.ready(); return this.ties.may(a.conv); }, may: (a, now) => { const c = this.ties.may(a.conv, now); return c === undefined ? undefined : Boolean(c); } });
     // A call's own `id` is its number on the line, so a spec or decision is asked for as `item`.
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
-      .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return this.homes.brief(w, textFile(w, "brief", { gate: this.gate, homes: this.homes, now }).may); })
+      .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return briefOf(w, { gate: this.gate, homes: this.homes, now }); })
       .add("sessions", "one", async (_p, a, _l, [w]) => { await this.sessionsNow(); return this.sessions.answer(w.id, a.since); })
       .add("needs", "all", async (_p, _a, _l, on) => { await this.ready(); return this.needs.answer(on); })
       .add("specs", "one", async (_p, _a, _l, [w], now) => { await this.ready(); return this.papers.list(w, now); })
@@ -95,6 +99,7 @@ export class Reads {
     this.touched.clear();
     clearTimeout(this.later);
     this.papers.stop();
+    this.files.stop();
     this.sessions.forget();
     this.needs.forget();
     this.histread.stop();
@@ -103,22 +108,23 @@ export class Reads {
     this.settings.forget();
     this.was = {};
   }
-  async ready() { await Promise.all([this.homes.settle(() => this.gate.look().all), this.engine.known(), this.histread.looked()]); await this.holds.ready(); await this.ties.asked(); }
+  async ready() { await Promise.all([this.homes.settle(() => this.gate.look().all), this.engine.known(), this.histread.looked()]); await this.sessions.see(); await this.holds.ready(); await this.ties.asked(); }
   // With no phone there: the engine is asked once, what's known of its sessions is written down, and it's let go. A phone
   // that comes meanwhile keeps the connection.
   async glance() {
     this.minuteAt = Date.now();
     this.engine.start();
-    try { if (await this.engine.known() === "running") { if (!this.homes.known(this.gate.look().all)) await this.homes.settle(() => this.gate.look().all); await this.holds.ready(); } }
+    try { if (await this.engine.known() === "running") { if (!this.homes.known(this.gate.look().all)) await this.homes.settle(() => this.gate.look().all); await this.sessions.see(); await this.holds.ready(); } }
     finally { if (!this.on) this.engine.stop(); }
   }
-  // Whether every workspace's folders are read as they're written now. While they aren't, nothing is compared, so a phone
+  // Whether every workspace's folders are read as they're written now, and it's known whose the sessions' folders are. While they aren't, nothing is compared, so a phone
   // hears nothing of a change that's only being read; once they are, it's looked at again.
   settled() {
-    if (this.homes.known(this.gate.look().all)) return true;
-    this.waiting ??= this.homes.look().then(() => {
+    const known = () => this.homes.known(this.gate.look().all) && this.sessions.seen();
+    if (known()) return true;
+    this.waiting ??= Promise.all([this.homes.look(), this.sessions.see()]).then(() => {
       this.waiting = null;
-      if (this.homes.known(this.gate.look().all)) this.moved();
+      if (known()) this.moved();
     });
     return false;
   }
@@ -151,7 +157,7 @@ export class Reads {
   knows() { return this.ties.all() !== undefined; }
   tellSessions(all = this.knows()) { if (all) for (const ws of this.sessions.make()) this.gate.nudge("sessions", ws); }
   // For a call: the sessions as they are now.
-  async sessionsNow() { let i = 0; do await this.ready(); while (!this.knows() && ++i < 20); this.tellSessions(true); }
+  async sessionsNow() { let i = 0; do await this.ready(); while (!(this.knows() && this.sessions.seen()) && ++i < 20); this.tellSessions(true); }
 
   // Each second, from the worker's own look: whoever changed a file or a switch, the phones hear within a second or two.
   look() {
@@ -163,6 +169,7 @@ export class Reads {
     }
     this.gate.check();
     this.ties.freshen();
+    this.sessions.see();
     this.holds.look();
     if (!this.settled()) return;
     if (this.sessions.held || this.sessions.news()) this.tellSessions();

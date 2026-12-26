@@ -54,10 +54,11 @@ export class Decides {
       if (e?.word === "not_there" && this.papers.isRead(ws.id) && !this.papers.kept.get(ws.id)?.on) return { ...NOT, why: "off" };
       throw e;
     }
-    const PATH = await this.papers.path();
+    const PATH = await this.papers.path(), open = await this.papers.still(ws, x); // its worktree may be a switched-off one's by now
     // The last look before it's handed over: from here on nothing here can take it back.
     if (this.refuses(phone.id)) throw no("removed");
     this.reads.gate.ws(ws.id);
+    if (!open) throw no("not_there");
     const o = await this.run(ws.id, ["signed", "--at", x.file], input, PATH);
     return this.said(phone, ws.id, o, x);
   }

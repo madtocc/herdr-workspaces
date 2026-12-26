@@ -12,15 +12,22 @@ const NAMES = [
   // keys
   /\.(pem|key|p8|p12|pfx|jks|keystore|ppk|kdbx|agekey|gpg|ovpn)$/i, /^id_(rsa|dsa|ecdsa|ed25519)([._-].*)?$(?<!\.pub)/i,
   // logins of a tool
-  /^(\.npmrc|\.yarnrc\.yml|\.pypirc|\.netrc|_netrc|\.git-credentials|\.htpasswd|\.pgpass|\.my\.cnf|\.dockercfg|\.vault-pass(word)?|\.boto|\.s3cfg|\.terraformrc|kubeconfig|key\.properties|keystore\.properties|secrets\.properties)$/i,
+  /^(\.npmrc|\.yarnrc\.yml|\.pypirc|\.netrc|_netrc|\.git-credentials|\.htpasswd|\.pgpass|\.my\.cnf|\.dockercfg|\.boto|\.s3cfg|\.terraformrc|kubeconfig|key\.properties|keystore\.properties|secrets\.properties)$/i,
   // credentials
   /^(credentials?|secrets?|tokens?|passwords?|auth|service[-_]?account([-_]?keys?)?|client[-_]?secrets?|firebase[-_]?adminsdk)([._-].*)?\.(json|ya?ml|toml|ini|txt|csv|xml|plist|cfg|conf|enc)$/i,
   /[-_.](credentials?|secrets?|service[-_]?account([-_]?keys?)?|adminsdk)([-_.].*)?\.(json|ya?ml|toml|ini|txt|csv|xml|plist)$/i, /^(credentials|secrets)$/i,
   // cookies, and what Terraform keeps
   /^(cookies?|storage[-_]?state|session[-_]?state)([._-].*)?\.(json|txt|sqlite|db)$/i, /\.(tfstate(\.backup)?|tfvars(\.json)?)$/i,
 ];
-// The last name of a path, as the fence takes it: a "." or a "/" behind it is nothing. A chat may write folders with "\".
-const nameOf = (path) => (String(path ?? "").normalize("NFC").split(/[/\\]/).filter((n) => n && n !== ".").pop() ?? "").replace(/\s+/g, " ").trim();
+// These whatever their ending is, also one of source code: only a word that says it's an example opens them.
+const ALWAYS = [/^\.env\../i, /^\.vault[-_](token|pass(word)?)$/i];
+// A key of an API. ApiKeyForm.tsx is code, and a page about them is a page.
+const KEYS = /^api[-_ ]?key(?!.*\.(ts|tsx|js|jsx|mjs|kt|swift|py|rs|go|java|rb|php|cs|vue|svelte|css|html|md|sql)$)/i;
+const SAMPLE = /[._-](example|sample|template|dist|defaults)([._-]|$)/i;
+// Names that say nothing by themselves, with the folder they lie in.
+const IN = /^(\.kube\/config|\.docker\/config\.json)$/i;
+// The last two names of a path, as the fence takes them: a "." or a "/" behind one is nothing. A chat may write folders with "\".
+const namesOf = (path) => String(path ?? "").normalize("NFC").split(/[/\\]/).filter((n) => n && n !== ".").slice(-2).map((n) => n.replace(/\s+/g, " ").trim());
 // What editors, Finder, a browser and people put behind a name for a copy, and what stands before its ending.
 const BEHIND = /(?:[~ ._-]|[ ._-](?:bak|backup|old|orig|save|copy)\d*|[ ._~-]\d+|[ ._-]?\(\d+\))$/i;
 const BEFORE = /(?: (?:bak|backup|old|orig|save|copy)\d*| \d+| ?\(\d+\))(?=\.[^. ]+$)/i;
@@ -32,7 +39,9 @@ function original(name) {
 }
 
 export function isSecretName(path) {
-  const name = original(nameOf(path));
+  const names = namesOf(path), name = original(names.pop() ?? "");
+  if (IN.test(`${names[0]}/${name}`)) return true;
+  if (KEYS.test(name) || ALWAYS.some((r) => r.test(name))) return !SAMPLE.test(name);
   // Google's own name for a person's credentials has the word of an example in it.
   return name !== "" && !CODE.test(name) && !EXAMPLE.test(name.replace(/application_default_credentials/i, "credentials")) && NAMES.some((r) => r.test(name));
 }

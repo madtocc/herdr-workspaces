@@ -28,7 +28,7 @@ const printOf = (act, v) => sumOf([act, v]);
 const keyOf = ({ phone, act }) => `${phone} ${act}`;
 
 export class Presses {
-  // phones(): the list. gate.looked: what phones did, for the page Phone. ready(): until the files can be asked for a value.
+  // phones(): the list. gate.looked: what phones did, for the page Phone. ready(x): until the files can be asked for the value of one.
   constructor({ file, gate, phones = () => [], now = Date.now, log = () => {}, ready = async () => {} }) { Object.assign(this, { file, gate, phones, now, log, ready, acts: null, judges: new Map() }); }
 
   // fn(entry), at once: how the files say that one of this kind ended: { is: "in" | "never" | "unsure", now, later }, now: the
@@ -152,7 +152,7 @@ export class Presses {
   async became(x) {
     this.settle(x);
     if (x.state === "in") {
-      if (!("now" in x)) { await this.ready(); try { x.now = this.judges.get(x.what)?.(x)?.now; } catch (e) { this.log("a press that counted:", e?.code ?? e?.name); } }
+      if (!("now" in x)) { await this.ready(x); try { x.now = this.judges.get(x.what)?.(x)?.now; } catch (e) { this.log("a press that counted:", e?.code ?? e?.name); } }
       return { is: "in", at: x.at, now: x.now };
     }
     if (x.state === "no") return no(x.why);

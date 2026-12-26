@@ -18,7 +18,7 @@ export const LABEL = "dev.herdr.ws-phone";
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
-  "arrange.js", "hiddenwsfacts.js", "windowfacts.js", "notif.js", "inboxfacts.js", // what a phone reads
+  "arrange.js", "hiddenwsfacts.js", "windowfacts.js", "notif.js", "inboxfacts.js", "filesfacts.js", // what a phone reads
   "bin/herdr-ws-spec", "signfacts.js", "specfacts.js", "runonfacts.js", "autofacts.js", "knobs.js", "tellfacts.js", "withdrawfacts.js", "slicetable.js", "mapfacts.js", "maps/engine.js",
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
@@ -142,11 +142,24 @@ export async function install(mod, dir, node = process.execPath) {
 }
 
 // Looks at the package each minute. Different in the same way twice: a save is over, so it's copied and tried.
+// The Node it runs on is looked at as well: once an update of Node took that one away, no program can be started with it any
+// more, the reader of files neither. When `serve` finds another one, the worker changes over to that.
 export class Updates {
-  constructor({ dir, node, now = Date.now, log = () => {} }) { Object.assign(this, { dir, node, now, log, seen: null, bad: null, ready: false, since: 0, why: null }); }
-  // True once a new copy is in place: the worker then ends and the new one starts.
+  constructor({ dir, node, now = Date.now, log = () => {} }) { Object.assign(this, { dir, node, now, log, seen: null, bad: null, alone: false, ready: false, since: 0, why: null }); }
+  // True once a new copy is in place, or its Node is gone: the worker then ends and the new one starts.
   async look() {
     if (this.ready) return true;
+    if (!fs.existsSync(this.node)) {
+      const other = (await program("/bin/sh", [`${this.dir}/serve`, "--which"])).out.trim();
+      if (!other) { // what still runs goes on
+        if (!this.alone) this.log("the Node this runs on is gone, and there's no other one: until there is, no files can be read");
+        this.alone = true;
+        return false;
+      }
+      Object.assign(this, { ready: true, since: this.now(), why: null });
+      this.log("the Node this runs on is gone: it changes over to another one");
+      return true;
+    }
     const mod = read(`${this.dir}/source`)?.toString().trim(), hash = mod ? packageHash(mod) : null;
     if (!hash) { this.seen = null; this.why = (mod && packageBad(mod)) || null; return false; }
     if (hash === installedHash(this.dir)) { this.seen = null; this.why = null; return false; }

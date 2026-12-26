@@ -4,7 +4,7 @@
 
 import { projectPaths, hiddenNow, settingsText } from "../projfacts.js";
 import { put, hold, lockOf } from "./put.js";
-import { projectsOf } from "./setfacts.js";
+import { projectsOf, projectsRead, foldersSeen } from "./setfacts.js";
 import { under } from "./homes.js";
 
 export const DOES = ["project"];
@@ -49,7 +49,7 @@ export class DoProjects {
     if (!def) return { why: ctx.still() ?? "not_there" };
     if (def.scratch) return { why: "scratch" };
     if (def.error) return { why: "broken" };
-    if (!homes.known(now.all)) return { why: "unread" };
+    if (!homes.known(now.all) || !foldersSeen(def, homes)) return { why: "unread" };
     const p = projectsOf(def, { gate: this.gate, homes, now });
     if (!p) return { why: "broken" };
     if (p.sum !== was) return { why: "changed", now: p.sum };
@@ -59,12 +59,12 @@ export class DoProjects {
     if (!add && p.list.length === 1) return { why: "last" }; // also when a switched-off workspace's folder would be left
     const why = ctx.still();
     if (why) return { why };
-    const { children, own, real } = homes.about(def), at = (f) => real[f] ?? (def.root && real[def.root] && under(f, def.root) ? real[def.root] + f.slice(def.root.length) : f);
+    const { children, real } = homes.about(def), at = (f) => real[f] ?? (def.root && real[def.root] && under(f, def.root) ? real[def.root] + f.slice(def.root.length) : f);
     // All its folders, also another workspace's that p.list leaves out: while Herdr finds them itself, whatever isn't handed in
     // goes from the workspace. But none that's a switched-off one's: once it stood in the file it would be this one's too, and
     // a phone would see it and read in it. One that's listed already isn't touched by this.
     const theirs = (f) => { const o = homes.owner(at(f), now.all); return Boolean(o && now.isOff(o.id)); };
-    const members = projectPaths({ folders: def.listed.length ? def.listed : own ? [def.root] : [], children: def.root ? children : [], root: def.root, real }).filter((f) => !theirs(f));
+    const members = projectPaths({ folders: homes.foldersOf(def), children: def.root ? children : [], root: def.root, real }).filter((f) => !theirs(f));
     const hides = hiddenNow(text, members, home);
     if (!hides) return { why: "broken" };
     // The same folder by another way: out of the workspace it's out by each, and one that's added starts shown.
@@ -77,7 +77,7 @@ export class DoProjects {
 
   // The workspace as its file is now, once every one's folders are read. Undefined when it's off or gone.
   async settled(id) {
-    await this.homes.settle(() => this.gate.look().all);
+    await projectsRead(id, this, 0);
     return this.gate.look().on.find((d) => d.id === id);
   }
 

@@ -55,7 +55,7 @@ export function macSection(text) {
   let list = [];
   try { list = JSON.parse(text ?? "null")?.phones; } catch {}
   return arr(list).filter((p) => p && typeof p.id === "string" && p.confirmed && !p.removed && !p.seen).map((p) => {
-    const title = `A phone was added: ${p.name}`, reason = "It can open your sessions, read your conversations and answer specs. If it isn't yours, remove it.";
+    const title = `A phone was added: ${p.name}`, reason = "It can open your sessions, read your conversations and files, and answer specs. If it isn't yours, remove it.";
     return { key: `phone:${p.id}`, workspace: null, global: true, kind: "phone", id: p.id, name: String(p.name ?? ""), at: p.added ?? null, title, reason, place: "Settings · Phone", text: `${title} — ${reason}` };
   });
 }

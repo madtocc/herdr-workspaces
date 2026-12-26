@@ -27,7 +27,7 @@ import { opened, dress, part, sumOf, EDIT_MOST } from "./texts.js";
 import { gets, getsRule } from "./told.js";
 import { putRule } from "./ruleput.js";
 import { faceOf, setFace } from "./face.js";
-import { textFile, projectsOf } from "./setfacts.js";
+import { textFile, projectsOf, projectsRead } from "./setfacts.js";
 import { sweep } from "./put.js";
 
 const FOR = 300000, AHEAD = 60000;        // how old a message may be, and how far ahead of this Mac's clock
@@ -190,7 +190,7 @@ export class Changes {
     const p = this.partsIn(x);
     if (!p) return "unsure";
     if (p.do === "face") { const now = faceOf(this.book, x.phone); return now === false ? "in" : now === true ? "never" : "later"; }
-    if (p.do === "project") await this.homes.settle(() => this.gate.look().all);
+    if (p.do === "project") await projectsRead(x.ws, this.from);
     const { act, phone, ws, at, by } = x;
     return this.areas.get(p.do).judge({ act, phone, ws, at, parts: p, by });
   }
@@ -206,7 +206,7 @@ export class Changes {
     if (p.do === "face") return word(faceOf(this.book, x.phone) === false);
     const which = this.whichOf(p, x), d = this.sets.on(x.ws);
     if (which) { const f = await this.raw(d, which); return f.bytes ? opened(f.bytes).sum : null; }
-    if (p.do === "project") { await this.homes.settle(() => this.gate.look().all); return projectsOf(d, this.from)?.sum; }
+    if (p.do === "project") { await projectsRead(x.ws, this.from); return projectsOf(d, this.from)?.sum; }
     const s = await this.settings.specs(d, this.gate.look());
     if (typeof s?.on !== "boolean") return undefined;
     if (p.do === "specs") return s.on ? "on" : "off";
@@ -283,6 +283,7 @@ export class Changes {
     await this.homes.settle(() => this.gate.look().all); // whose a file is can't be said before
     const f = textFile(def, which, this.from);
     const at = f && await this.settings.where(f.file);
+    if (at) await f.look(at.real);
     if (!at || !f.may(at.real)) return { is: "elsewhere", bytes: null };
     const real = at.real;
     if (!at.there) return { is: "none", real, bytes: null };
@@ -335,6 +336,7 @@ export class Changes {
   async back(def, which, sum) {
     try {
       const f = textFile(def, which, this.from), at = f && await this.settings.where(f.file);
+      if (at) await f.look(at.real);
       if (!at || !f.may(at.real) || !this.before.look().some((e) => e.file === at.real)) return null; // most have none: then nothing is read
       const r = await this.raw(def, which);
       return ["there", "none"].includes(r.is) && r.real === at.real && opened(r.bytes).sum === sum ? this.before.of(r.real, r.bytes) : null;

@@ -50,7 +50,7 @@ function keep(t) {
     pid: num(t.pid), size: [num(t.cols), num(t.rows)], front: num(t.foreground?.pid), coder: coderOf(t.foreground),
     id: str(t.address), parent: str(t.parent) || null, live: t.state === "live", made: num(t.created_ms), name: str(t.name), title: str(t.title),
     labels: t.labels && typeof t.labels === "object" ? t.labels : {}, status: statusOf(t.status), at: num(t.status_ms), turn: num(t.turn) ?? 0,
-    folder: str(t.foreground?.cwd) || str(t.cwd), program: str(t.foreground?.name),
+    folder: str(t.foreground?.cwd) || str(t.cwd), began: str(t.cwd), program: str(t.foreground?.name),
   };
 }
 

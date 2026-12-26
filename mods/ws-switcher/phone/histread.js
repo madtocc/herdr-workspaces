@@ -352,14 +352,15 @@ export class HistRead {
     this.began = this.asRead.at || st.mtimeMs;
     const list = [];
     await lines(fs.createReadStream(file), (o) => { if (o.conv) list.push(o); });
-    this.whole = fs.existsSync(`${this.dir}/whole`);
+    const whole = fs.existsSync(`${this.dir}/whole`);
     await this.ties.know(list);
     const doubts = await this.doubted(list);
     this.checkedAt = Date.now();
     this.uncounted(list);
     this.later = this.late.size;
     if (this.packed.size) this.missing = [{ agent: "codex", why: "node" }];
-    this.ties.rows(list, [], this.whole ? true : undefined);
+    this.whole = whole; // only now: a phone that asks before gets "reading", and not a list with nothing in it
+    this.ties.rows(list, [], whole ? true : undefined);
     this.doubt(doubts);
     await breath();
     this.ties.warm();

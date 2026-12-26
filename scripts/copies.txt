@@ -149,7 +149,7 @@ floatfile.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs ws-spa
 gitscan.js ws-changes ws-files ws-open
 
 # Open file lists, matches and opens files by Files' rules (the matcher lives in filesfacts.js).
-filesfacts.js ws-files ws-open
+filesfacts.js ws-files ws-open ws-switcher
 
 # The bell's rules: the switcher keeps its log and count, ws-notifications draws its list, ws-inbox (Needs you)
 # sorts its Needs you rows into sections.

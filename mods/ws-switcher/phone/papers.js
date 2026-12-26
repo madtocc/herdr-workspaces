@@ -10,11 +10,13 @@
 // 20 seconds, and a workspace whose command hung twice in a row is left alone for a while.
 
 import fs from "node:fs";
+import path from "node:path";
 import { execFile } from "node:child_process";
 import * as F from "../specfacts.js";
 import { liveLines } from "../withdrawfacts.js";
 import { terminalFits } from "../slicetable.js";
 import { no, short, textOf } from "./homes.js";
+import { fenceOf } from "./fence.js";
 
 const PATHS = "/usr/bin:/bin:/usr/sbin:/sbin";
 const LONGEST = 700 * 1024;
@@ -26,6 +28,7 @@ const ONE = 20000;    // the longest one command may take
 const WITHIN = 19500; // and a phone's ask for a whole one, from its turn
 const FIRST = 60000;  // how long a workspace whose command hung twice in a row isn't read by itself
 const PAUSE = 300000; // and after each one more
+const ONCE = 10000;   // after which a worktree that Files didn't open is asked for once more: its list may have been older
 // The groups as Specs heads them (ws-specs/viewfacts.js GROUPS and SPEC_GROUPS: change them together).
 export const TITLES = {
   spec: { unreadable: "Can't be read", waiting: "Waiting for you", shaping: "Being shaped", branch: "Not merged yet", "not-started": "Not started", building: "Building", "in-review": "In review", done: "Done", declined: "Declined" },
@@ -43,6 +46,7 @@ const stampOf = (f) => { try { const s = fs.statSync(f, { bigint: true }); retur
 export class Papers {
   // bin: herdr-ws-spec. onChange(ws id): its lists aren't what they were.
   constructor({ home, homes, gate, sessions, engine, bin, node = process.execPath, log = () => {}, onChange = () => {}, longest = ONE, within = WITHIN, first = FIRST, pause = PAUSE }) {
+    this.fence = fenceOf(homes, gate);
     Object.assign(this, { home, homes, gate, sessions, engine, bin, node, log, onChange, longest, within, first, pause, on: false, kept: new Map(), said: new Map(), seen: null, busy: new Map(), own: 0, asked: 0, slow: 0, line: [], wanted: new Map(), hung: new Map(), tools: null, filesAt: 0, children: new Set() });
   }
   start() { this.on = true; this.tools = null; this.look(); }
@@ -139,9 +143,10 @@ export class Papers {
       const seen = JSON.stringify(now.all.map((d) => [d.id, now.isOff(d.id), d.root, d.listed]));
       if (seen !== this.seen) {
         this.seen = seen;
-        for (const d of on) if (this.kept.has(d.id)) this.tell(d, this.kept.get(d.id), now);
+        for (const d of on) if (this.kept.has(d.id)) { this.tell(d, this.kept.get(d.id), now); this.relearn(d.id); }
       }
     }
+    for (const [id, k] of this.kept) if (k.once && at >= k.once) { k.once = null; this.relearn(id); }
     for (const d of on) {
       const k = this.kept.get(d.id);
       if (this.hungLately(d.id, at)) continue;
@@ -174,6 +179,7 @@ export class Papers {
           k = was ? { ...was, tried: Date.now() } : { failed: true, on: false, why: null, specs: [], decisions: [], files: new Map(), tried: Date.now() };
         }
         await this.homes.settle(() => this.gate.look().all); // what may be seen isn't known before
+        k.once = (await this.learn(ws, k)) ? Date.now() + ONCE : null;
         const now = this.gate.look(), def = now.on.find((d) => d.id === ws);
         if (!this.on || !def) return;
         this.kept.set(ws, k);
@@ -210,11 +216,50 @@ export class Papers {
     return F.foldTold(liveLines(lines("told.jsonl")), lines("told-done.jsonl"));
   }
 
+  // One out of a worktree is given when Files would open it (fence.js): a worktree may lie anywhere, and whose it is, its
+  // repo says. That has to be looked up before may() can say it. Answers whether some weren't opened, or not yet.
+  // One in the workspace's folders goes by those, but a link, or a folder in one of them, may lead it into an off one's: each is looked
+  // at where it really lies (strays.js).
+  async learn(ws, { specs, decisions }) {
+    const files = [...specs, ...decisions].filter((x) => typeof x.file === "string"), list = files.filter((x) => x.tree);
+    await this.lies(files.filter((x) => !x.tree));
+    let left = false;
+    for (let i = 0; i < list.length; i += 8) await Promise.all(list.slice(i, i + 8).map(async (x) => { if (!(await this.looked(ws, x))) left = true; }));
+    return left;
+  }
+  async lies(list) {
+    const at = await Promise.all(list.map((x) => (typeof x.file === "string" ? this.homes.real(x.file) : null)));
+    await this.homes.strays?.see(at.filter(Boolean).map((p) => path.dirname(p)));
+  }
+  async looked(ws, x) {
+    const at = await this.homes.real(x.file);
+    if (at === null) return false;
+    await this.fence.learn(ws, at);
+    return this.fence.opens(ws, at) === true;
+  }
+  // The same again for lists that are there, and whoever follows them hears when that made a difference.
+  relearn(ws) {
+    const k = this.kept.get(ws);
+    this.learn(ws, k).then(() => { const now = this.gate.look(), def = now.on.find((d) => d.id === ws); if (this.on && def && this.kept.get(ws) === k) this.tell(def, k, now); }).catch((e) => this.log(`the worktrees of ${ws}:`, e?.word ?? e?.code ?? e?.name));
+  }
   // Whether a listed file may be read for this workspace, as it lies now: a link may have been put in its place. gone:
   // one that isn't there any more is judged by where it was, so that deleting one is a change too.
   may(x, ws, now, gone = false) {
-    const real = (f) => { try { return fs.realpathSync.native(f); } catch (e) { if (gone && e.code === "ENOENT") return f; throw e; } };
-    try { return typeof x.file === "string" && this.homes.mayRead(real(x.file), ws, now.all, now.isOff, x.tree ? real(x.tree) : null); } catch { return false; }
+    const real = (f) => { try { return fs.realpathSync(f); } catch (e) { if (gone && e.code === "ENOENT") return f; throw e; } };
+    try { return typeof x.file === "string" && this.mayAt(real(x.file), x, ws, now); } catch { return false; }
+  }
+  // One that a link leads to where nobody has looked yet is closed until then.
+  mayAt(at, x, ws, now) {
+    if (x.tree) return this.fence.opens(ws.id, at) === true;
+    if (at !== x.file && this.homes.strays && !this.homes.strays.has(path.dirname(at)) && now.all.some((d) => now.isOff(d.id))) return false;
+    return this.homes.mayRead(at, ws, now.all, now.isOff);
+  }
+  // The same for whoever is about to do something with it (decide.js): looked up anew, and by what's on right now.
+  async still(ws, x) {
+    if (x.tree) await this.looked(ws.id, x);
+    else await this.lies([x]);
+    const now = this.gate.look(), def = now.on.find((d) => d.id === ws.id);
+    return Boolean(def) && this.may(x, def, now);
   }
   // A workspace's specs and decisions that may be told: [{ …, r: the record with its agent as it is now }].
   of(ws, now = this.gate.look()) {
@@ -276,7 +321,7 @@ export class Papers {
   // Its file and what the command says of it, both of the same moment: read before and after, and once more if it changed.
   async both(ws, x, by, ...args) {
     for (let i = 0; i < 2; i++) {
-      const file = () => { const now = this.gate.look(); return this.homes.bytes(x.file, (at) => this.homes.mayRead(at, ws, now.all, now.isOff, x.tree ? fs.realpathSync.native(x.tree) : null), LONGEST); };
+      const file = async () => { await (x.tree ? this.looked(ws.id, x) : this.lies([x])); return this.homes.bytes(x.file, (at) => this.mayAt(at, x, ws, this.gate.look()), LONGEST); };
       const before = await file(), t = textOf(before.bytes);
       let said;
       try { said = await this.ask(ws.id, [...args, "--at", x.file], by); } catch (e) { if ((await file()).stamp !== before.stamp) continue; throw e; }

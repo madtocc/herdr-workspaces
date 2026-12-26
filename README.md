@@ -852,8 +852,8 @@ ours at the end, after Privacy:
   a session uses it). Nothing here is in `~/.herdr/settings.jsonc`.
 - **Phone** (macOS, experimental, off until you turn it on): Herdr on your phone,
   the Mac's part. The app isn't public yet, so without it the page does nothing for
-  you. With it, a phone shows what waits for you and your workspaces' briefs, specs
-  and decisions, finds every agent's conversations and what they cost, opens a
+  you. With it, a phone shows what waits for you and your workspaces' briefs, specs,
+  decisions and files, finds every agent's conversations and what they cost, opens a
   session live, types into it, answers its agent, and accepts, declines or asks for
   changes to a spec or decision, also with Herdr's window closed.
   It also shows a workspace's settings, and changes its name, color, group, place in the
@@ -869,6 +869,11 @@ ours at the end, after Privacy:
     that's off a phone gets nothing, not even its name, and no conversation that ever
     worked in its folders or was started from one that did. Conversations in folders of
     no workspace stay on the Mac until you switch them on there.
+  - **Files, to read**: the root folder, the projects and their worktrees, a search in
+    Open file's order, texts of any size, pictures and PDFs, with Herdr's window closed
+    too. Nothing outside those folders opens, whichever link leads there. A file whose
+    name says that it holds secrets (`.env`, a key) comes only after Show, and can't be
+    shared. Reading changes nothing in a repo.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things, never what was typed.
@@ -1415,7 +1420,8 @@ of the program that answers phones (`app/`, `line`, `serve`), its sockets (`run/
 is updated from (`source`), the Node it last ran with (`node`), the sizes it has to give back to sessions (`fitted.json`),
 Herdr's colors (`colors.json`), the version of Herdr's core it last tried out (`engine.json`), the last 100
 things phones did (`did.json`: which phone, when, where and what kind, with a session's name or a spec's title,
-never what was typed or written), this Mac's public SSH key (`hostkey`), your `PATH` for the commit hooks of an
+never what was typed or written), which files with a lock phones opened, what they shared, which settings they
+changed and to what (a choice, a new name, a project's name), and from when to when they looked at a workspace's files (`looked.json`: names and times, never what's in a file; 30 days), this Mac's public SSH key (`hostkey`), your `PATH` for the commit hooks of an
 accepted spec and for Check again (`path`), what it read of your conversations (`history/`:
 of every agent's on this Mac the title,
 the first and the last question, the start of the last answer, the folders, tokens and costs, readable by
@@ -1451,6 +1457,10 @@ while a phone is connected it reads the workspaces that are on for phones (their
 cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`; `workspace.jsonc`, `PR.md`, the
 instructions and the names in the root folder; the connected accounts' names and states in `~/.herdr/connectors`),
 Herdr's own files about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
+While a phone looks at files, a second program (Node) lists the folders and reads the files it opens, with `git` and
+`find` in macOS's `sandbox-exec`, only in the folders of workspaces that are on, their projects and those repos'
+worktrees; it writes nothing there, keeps the names in memory alone and ends 10 minutes after the last look. For the
+files opened last it reads your windows' own lists (`~/.config/herdr-app`, `~/.herdr/windows`).
 It also reads every agent's conversations on this Mac, as History does: once right after you turn it on, also
 with no phone, and then while one is connected, in a program of its own that ends
 (older Codex conversations are unpacked for it, at the lowest priority, over some minutes the first time).

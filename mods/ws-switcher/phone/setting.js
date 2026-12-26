@@ -11,7 +11,7 @@ import * as P from "../projfacts.js";
 import { no as stop, groupText } from "./homes.js";
 import { put, swap, seen, settled, sweep, hold, lockOf } from "./put.js";
 import { Presses, same, sumOf } from "./presses.js";
-import { nowOf, projectsOf } from "./setfacts.js";
+import { nowOf, projectsOf, projectsRead } from "./setfacts.js";
 import { Spelled } from "./spelled.js";
 import { sweepDir } from "./book.js";
 
@@ -29,7 +29,7 @@ export class Sets {
   // list. waits: how often to look for a lock, for a test.
   constructor({ dir, gate, homes, refuses = () => null, phones, now, log = () => {}, waits }) {
     Object.assign(this, { dir, gate, homes, refuses, log, waits, last: Promise.resolve(), orderFile: `${homes.root}/.order.json`, orderLock: `${dir}/order.lock` });
-    this.presses = new Presses({ file: `${dir}/sets.jsonl`, gate, phones, now, log, ready: () => homes.settle(() => gate.look().all) });
+    this.presses = new Presses({ file: `${dir}/sets.jsonl`, gate, phones, now, log, ready: (x) => projectsRead(x.ws, { gate, homes }) });
     this.spelled = homes.spelled = new Spelled({ file: `${dir}/spelled.json`, log });
     this.kinds = new Map();
     for (const what of ["name", "color", "group", "project", "hidden", "place"]) this.add(what, (x, was, to) => this[what](x, was, to), (x) => (what === "place" ? this.placeSays(x) : this.says(x)));
@@ -68,8 +68,7 @@ export class Sets {
       if (x.what !== "project") this.presses.settle(x);
     }
     if (!open.some((x) => x.what === "project")) return;
-    await this.homes.settle(() => this.gate.look().all);
-    for (const x of open) this.presses.settle(x);
+    for (const x of open) { await projectsRead(x.ws, this); this.presses.settle(x); }
   }
 
   // What became of one that was begun when the program ended: the file has what was to come, or what stood there, or
@@ -169,7 +168,7 @@ export class Sets {
   }
   async project(x, was, to) {
     if (typeof to?.shown !== "boolean" || typeof to.place !== "string" || was?.place !== to.place) return no("gone");
-    await this.homes.settle(() => this.gate.look().all);
+    await projectsRead(x.ws, this);
     return this.inFile(x, was, (text, d) => {
       const list = projectsOf(d, { gate: this.gate, homes: this.homes })?.list ?? [], one = list.find((p) => p.place === to.place), home = this.homes.home;
       if (!one) return no("gone");

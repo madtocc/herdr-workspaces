@@ -7,6 +7,8 @@ import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
 import * as I from "../inboxfacts.js";
 import { parseJsonc } from "../specfacts.js";
 import { short } from "./homes.js";
+import { fenceOf } from "./fence.js";
+import { inOwn } from "./setfacts.js";
 
 const ALIVE = 30000;  // the background runner's sign of life is older: what it last wrote may be old
 const MOST = 100;     // of each kind the phone only names
@@ -42,6 +44,15 @@ export class Needs {
     if (Array.isArray(w?.["workspaces.automation.runs"])) return { runs: w["workspaces.automation.runs"], automations: obj(w["workspaces.automations"]), prs: obj(w["workspaces.prs"]) };
     return { runs: arr(json(`${dir}/automations.json`)?.runs), automations: {}, prs: obj(json(`${dir}/prs.json`)?.items) };
   }
+  // Whether a card's file may be read. One that's a link out of the workspace's own folder goes by the rule of Files, which has to
+  // look first: until then it doesn't count.
+  may(at, ws, now) {
+    const { homes, gate } = this.reads;
+    if (inOwn(ws, at, homes)) return homes.mayRead(at, ws, now.all, now.isOff);
+    const fence = fenceOf(homes, gate), is = fence.opens(ws.id, at) === true;
+    if (!is) fence.learn(ws.id, at).then(() => { if (fence.opens(ws.id, at) === true) this.cards.delete(ws.id); }).catch(() => {});
+    return is;
+  }
   // How many cards wait in the board's finish column.
   toTry(ws, now) {
     const had = this.cards.get(ws.id);
@@ -50,7 +61,7 @@ export class Needs {
     let names = [], n = 0;
     try { names = fs.readdirSync(dir).filter((x) => x.endsWith(".md")); } catch {}
     for (const x of names) {
-      try { const at = fs.realpathSync.native(`${dir}/${x}`); if (this.reads.homes.mayRead(at, ws, now.all, now.isOff) && this.file(at, (t) => (I.reviewItem(ws.id, x, "", t, finish) ? "yes" : "no")) === "yes") n++; } catch {}
+      try { const at = fs.realpathSync(`${dir}/${x}`); if (this.may(at, ws, now) && this.file(at, (t) => (I.reviewItem(ws.id, x, "", t, finish) ? "yes" : "no")) === "yes") n++; } catch {}
     }
     this.cards.set(ws.id, { at: Date.now(), n });
     return n;

@@ -97,10 +97,18 @@ export class Sessions {
     return { open, byFolder, maps: [mine, off] };
   }
 
-  // Who is where, by the rules in places.js, asked for one session or for all of them.
+  // The folders that say where a session is. One may be a worktree of a switched-off workspace's repo, and that has to be looked up
+  // (strays.js): see() does, and seen() says whether it's known of all of them. Nothing is said of a session before.
+  folders() { const { terminals, spaces } = this.engine; return new Set([...[...terminals.values()].filter((t) => !t.id.includes("/")), ...(spaces ?? [])].map((x) => x.folder).filter(Boolean)); }
+  seen() { const { strays } = this.homes; return !strays || [...this.folders()].every((f) => strays.has(f)); }
+  async see() { await this.homes.strays?.see(this.folders(), { files: true }); }
+
+  // Who is where, by the rules in places.js, asked for one session or for all of them. unseen(): whether that went by a folder
+  // that wasn't looked at yet, so it isn't known.
   placing(now) {
-    const at = Date.now(), { terminals, spaces } = this.engine, on = new Set(now.on.map((d) => d.id));
-    const owners = new Map(), ownerOf = (f) => { if (!owners.has(f)) owners.set(f, this.homes.owner(f, now.all)); return owners.get(f); };
+    const at = Date.now(), { terminals, spaces } = this.engine, on = new Set(now.on.map((d) => d.id)), { strays } = this.homes;
+    let unseen = false;
+    const owners = new Map(), ownerOf = (f) => { if (f && strays?.has(f) === false) unseen = true; if (!owners.has(f)) owners.set(f, this.homes.owner(f, now.all)); return owners.get(f); };
     // A window that didn't find an off workspace's file gives its spaces to another one by folder, and writes that.
     const gone = (d) => Boolean(d && (d.gone || d.error) && now.isOff(d.id)), sure = Object.assign([...now.all], { isOff: now.isOff });
     const barred = now.all.some(gone) ? (f) => { const d = f ? this.homes.owner(f, sure) : null; return gone(d) ? d.id : null; } : () => null;
@@ -109,7 +117,7 @@ export class Sessions {
     const lost = new Set((now.all.lost ?? []).map(fold)), ifLost = (ws) => (ws && lost.has(fold(ws)) ? ws : null), told = (ws) => (ws === undefined ? undefined : ifLost(ws));
     const last = (id, made) => (lost.size && this.holds ? told(this.holds.stoodIn(id, made)) : null), lastIn = (id) => (lost.size ? told(this.whose.get(id)) : null);
     const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred, broken: new Set(now.all.filter(gone).map((d) => d.id)), stood: this.stood, last, lastIn });
-    return { mine, on, p };
+    return { mine, on, p, unseen: () => unseen };
   }
   // The same as ties.js and holds.js ask it: where a session is, or for a moment longer was when it ended, and whose a space
   // is, or null. Worked out once for each look. While it can't be read which workspaces are off, nobody can say: a space that
@@ -117,8 +125,8 @@ export class Sessions {
   stand(now) {
     if (!now.sure) return { where: () => null, space: () => null };
     if (!this.placed.has(now)) { this.placed.set(now, this.placing(now)); this.noteSpaces(this.placed.get(now)); }
-    const { mine, p } = this.placed.get(now);
-    return { where: (id, made) => (mine.get(id)?.made === made ? p.of(id) : null), space: (id) => p.space(id) };
+    const { mine, p, unseen } = this.placed.get(now), sure = (ws) => (unseen() ? null : ws);
+    return { where: (id, made) => (mine.get(id)?.made === made ? sure(p.of(id)) : null), space: (id) => sure(p.space(id)) };
   }
   // What a phone may know of the conversation a session holds. One that's held back can't be told from one nobody knows.
   holding(t, now) {
@@ -129,11 +137,11 @@ export class Sessions {
   // Whose each space is, noted with no phone there too (a look each minute): once a workspace's file is gone, a window gives its
   // spaces away by their folder. On or off, because it may be switched off and gone within that minute. It's asked only for one
   // that's off and has no file (lastIn()), so it only ever holds something back, and it outlives the last phone, and a restart (spaces.js).
-  noteSpaces({ p }) {
+  noteSpaces({ p, unseen }) {
     if (!this.engine.spaces) return;
     const there = this.engine.spaces.map((s) => s.id);
     if (!there.length) return; // for one look the engine may name none: that's no reason to forget whose they were
-    this.whose.note(there, (id) => p.space(id) ?? (p.none(id) ? null : undefined));
+    this.whose.note(there, (id) => { const ws = p.space(id); return unseen() ? undefined : ws ?? (p.none(id) ? null : undefined); });
   }
   // Notes where each stands, for when a file breaks: a place stays noted as it was before, until that file is whole again.
   // Only while somebody looks, so nothing is known of what was before.
@@ -161,6 +169,7 @@ export class Sessions {
   // Every session again: this.by: workspace id -> its records, only of those that are on. Answers the ids of the
   // workspaces where something changed.
   make(now = this.gate.look()) {
+    if (!this.seen()) return [];
     this.asOf = this.said(); // before they're read: what's written meanwhile is news
     const def = new Map(now.on.map((d) => [d.id, d])), placed = this.placing(now), { mine, on, p } = placed, { spaces } = this.engine;
     this.placed.set(now, placed);
@@ -220,9 +229,11 @@ export class Sessions {
   at(id, made, was = null) {
     const now = this.gate.look();
     if (!this.homes.known(now.all)) return undefined;
-    const { mine, on, p } = this.placing(now), t = mine.get(id), ws = t?.live ? p.of(id) : null;
+    const { mine, on, p, unseen } = this.placing(now), t = mine.get(id), ws = t?.live ? p.of(id) : null;
+    if (unseen()) return undefined;
     if (was !== null && !(t?.live && t.made === made) && this.engine.state === "running" && this.engine.spaces) {
       const last = t ? p.of(id) ?? (p.lost(id) && p.by(id) === was.by ? was.ws : null) : null;
+      if (unseen()) return undefined;
       return on.has(last) ? { ws: last, by: p.by(id) } : null;
     }
     if (!ws || !on.has(ws) || t.made !== made) return null;
