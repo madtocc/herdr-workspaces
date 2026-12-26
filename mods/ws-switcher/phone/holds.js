@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { originsOf, whoBegan, heldBy, placeAt, agentIn } from "./originfacts.js";
+import { Owed } from "./owed.js";
 
 const APART = 1000;           // ms between two looks at all sessions
 const CODEX = 10000;          // how old what's known of a Codex may get while its program is the same
@@ -29,10 +30,11 @@ const NAMES = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "
 const ID = /^[0-9A-Za-z][0-9A-Za-z-]*$/;
 const UNKNOWN = { conv: null, is: "unknown" }, NONE = { conv: null, is: "none" };
 
+const sitOf = (id, made) => `${id}\n${made}`;
 const idOf = (conv) => conv.slice(conv.indexOf(":") + 1), agentOf = (conv) => conv.slice(0, conv.indexOf(":"));
 const json = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
-const run = (file, args, timeout = 5000) => new Promise((done) => execFile(file, args, { timeout, maxBuffer: 32e6, env: { LC_ALL: "C" } }, (_e, out) => done(String(out ?? "")))); // lsof fails when one of several is gone, and says the others all the same
+const run = (file, args, timeout = 5000) => new Promise((done) => execFile(file, args, { timeout, maxBuffer: 32e6, env: { LC_ALL: "C" } }, (e, out) => done(e?.killed ? "" : String(out ?? "")))); // lsof fails when one of several is gone, and says the others all the same. One that took too long said only a part
 
 // Whether an Antigravity's note is its running process's, from that process's `ps -o lstart=,args=` line: the note was
 // written since the process started (one that ended in that terminal leaves its note behind), or it was started with that
@@ -68,14 +70,16 @@ function tail(file, from, to) {
 }
 
 export class Holds {
-  // where(): (terminal, made) -> the id of the workspace it's in now, or was when it ended a moment ago, or null. isRead(conv): whether the reader has a row for it that's still true.
+  // stand(): sessions.js stand() of this moment. at(terminal, made): the id of the workspace it's in now, or was when it ended a moment ago, null: none, undefined: that isn't known.
+  // seat(terminal, made): what will say it later, late(seat): what it says. isRead(conv): whether the reader has a row for it that's still true.
   // readTo(conv, file): how much of its file the reader has read. seen(conv): all files of it and its sub-agents as they were
   // read, a Map file -> [size, time].
   // root(conv): the conversation a sub-agent's belongs to. began(conv): when one that's read began. onChange(): who holds what is different.
-  constructor({ engine, home, where = () => () => null, isRead = () => true, readTo = () => 0, seen = () => new Map(), root = (c) => c, began = () => null, onChange = () => {}, log = () => {}, ask = run, env = process.env }) {
-    Object.assign(this, { engine, home, where, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), files: new Map(), read: new Map(), lookedAt: 0 });
+  constructor({ engine, home, where = () => () => null, stand = () => ({ at: where(), seat: () => null, late: () => null }), isRead = () => true, readTo = () => 0, seen = () => new Map(), root = (c) => c, began = () => null, onChange = () => {}, log = () => {}, ask = run, env = process.env }) {
+    Object.assign(this, { engine, home, stand, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], waits: new Map(), begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), files: new Map(), read: new Map(), lookedAt: 0 });
     this.claudeDir = env.CLAUDE_CONFIG_DIR || `${home}/.claude`;
     this.file = `${home}/.herdr/resume/origins`;
+    this.owed = new Owed(`${home}/.herdr/phone/owed.json`, log);
   }
   // herdr-core's name for this engine, as its notes have it.
   get core() { return path.basename(this.engine.socket() ?? "").replace(/\.sock$/, "") || "default"; }
@@ -105,24 +109,28 @@ export class Holds {
     const at = [...new Set([...(r.at ?? []), t.folder].filter((f) => f?.startsWith("/")))];
     return r.conv ? { ...r, conv: this.root(r.conv), at } : r.all ? { ...r, all: r.all.map((x) => ({ ...x, conv: this.root(x.conv), at })) } : r;
   }
-  claude_(t) {
+  claude_(t, fresh) {
     const r = json(`${this.claudeDir}/sessions/${t.front}.json`);
     // One left behind by an older process with the same number is older than this terminal.
     if (r?.pid !== t.front || !ID.test(r.sessionId ?? "") || !(r.startedAt >= t.made - EARLY)) return UNKNOWN;
-    const file = this.transcript(r.sessionId, r.cwd);
-    return file ? { conv: `claude:${r.sessionId}`, is: "sure", file, at: [r.cwd] } : NONE;
+    const conv = `claude:${r.sessionId}`, file = this.transcript(r.sessionId, r.cwd, fresh);
+    return file || this.wrote(conv) ? { conv, is: "sure", file, at: [r.cwd] } : NONE;
   }
-  // Claude keeps a conversation in a folder named after the one it began in, and there's no file before something is asked.
-  transcript(id, cwd) {
+  // Whether a conversation ever had a file. Then something was asked in it, also while that file is on its way to another folder or gone:
+  // "none" would say of one that's held back that it's a new one.
+  wrote(conv) { return Boolean(this.files.get(idOf(conv))?.wrote) || this.seen(conv).size > 0; }
+  // Claude keeps a conversation in a folder named after the one it began in, and there's no file before something is asked. One that isn't
+  // where it was, or that's asked for fresh, is looked for in every folder at once.
+  transcript(id, cwd, fresh = false) {
     const had = this.files.get(id), root = `${this.claudeDir}/projects`, name = `${id}.jsonl`;
     if (had?.file && isFile(had.file)) return had.file;
     const near = `${root}/${String(cwd ?? "").replace(/[^A-Za-z0-9]/g, "-")}/${name}`;
     let file = isFile(near) ? near : null, at = had?.at ?? 0;
-    if (!file && Math.abs(Date.now() - at) >= SEARCH) {
+    if (!file && (fresh || had?.file || Math.abs(Date.now() - at) >= SEARCH)) {
       at = Date.now();
       try { for (const d of fs.readdirSync(root)) if (isFile(`${root}/${d}/${name}`)) { file = `${root}/${d}/${name}`; break; } } catch {}
     }
-    this.files.set(id, { file, at });
+    this.files.set(id, { file, at, wrote: Boolean(file || had?.wrote) });
     return file;
   }
   async codex_(t, fresh) {
@@ -133,12 +141,15 @@ export class Holds {
     return r;
   }
   async codexNow(t) {
-    const up = (await this.ask("/bin/ps", ["-axo", "pid=,ppid="])).split("\n").map((l) => l.trim().split(/\s+/)), pids = [String(t.front)];
+    const programs = await this.ask("/bin/ps", ["-axo", "pid=,ppid="]);
+    if (!programs) return UNKNOWN; // on a busy Mac: then nobody knows whether a child of it holds one
+    const up = programs.split("\n").map((l) => l.trim().split(/\s+/)), pids = [String(t.front)];
     for (let i = 0; i < pids.length; i++) for (const [pid, of] of up) if (of === pids[i] && !pids.includes(pid)) pids.push(pid);
     const out = await this.ask("/usr/sbin/lsof", ["-nP", "-Fn", "-p", pids.join(",")]), found = new Map();
     if (!out) return UNKNOWN;
     for (const l of out.split("\n")) {
-      const m = /^n(\/.*\/rollout-[^/]*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl)$/.exec(l);
+      // Once somebody went back to an earlier message it goes on in <its id>_<another id>.jsonl, and holds that one alone.
+      const m = /^n(\/.*\/rollout-[^/]*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl)$/.exec(l);
       if (m) found.set(m[2], m[1]);
     }
     const all = [...found].map(([id, file]) => ({ conv: `codex:${id}`, file }));
@@ -151,7 +162,9 @@ export class Holds {
   pi_(t) {
     const r = json(`${this.home}/.herdr/agents/${this.core}/${t.id}.json`), id = r?.status?.session_id, file = r?.status?.session_file;
     if (r?.agent !== "pi" || r.pid !== t.front || !ID.test(id ?? "")) return UNKNOWN;
-    return typeof file === "string" && isFile(file) ? { conv: `pi:${id}`, is: "sure", file } : NONE;
+    const conv = `pi:${id}`, there = typeof file === "string" && isFile(file);
+    if (there) this.files.set(id, { file, at: Date.now(), wrote: true });
+    return there || this.wrote(conv) ? { conv, is: "sure", file: there ? file : null } : NONE;
   }
   async agy_(t) {
     const dir = `${this.home}/.herdr/resume/${this.core}`, at = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
@@ -242,7 +255,8 @@ export class Holds {
     const seen = this.seen(conv), list = (dir) => { try { return fs.readdirSync(dir); } catch { return []; } };
     for (const [f, [size, time]] of seen) { if (f === r.file) continue; const st = fs.statSync(f, { throwIfNoEntry: false }); if (st?.size !== size || st.mtimeMs !== time) return true; }
     if (!conv.startsWith("claude:")) return false;
-    const id = conv.slice(7), root = `${this.claudeDir}/projects`, subs = (dir) => list(`${dir}/${id}/subagents`).some((n) => n.endsWith(".jsonl") && !seen.has(`${dir}/${id}/subagents/${n}`));
+    const id = conv.slice(7), root = `${this.claudeDir}/projects`, anew = (dir, begins = "") => list(dir).some((n) => n.startsWith(begins) && n.endsWith(".jsonl") && !seen.has(`${dir}/${n}`));
+    const subs = (dir) => { const own = `${dir}/${id}/subagents`; return anew(own) || list(`${own}/workflows`).some((w) => anew(`${own}/workflows/${w}`, "agent-")); };
     if (subs(path.dirname(r.file))) return true;
     // All of Claude's folders are only looked through now and then.
     if (Math.abs(Date.now() - r.twinAt) >= SEARCH) {
@@ -297,11 +311,28 @@ export class Holds {
     return l.stood.get(`${id}\n${made}`) ?? null;
   }
 
-  // The ledger, and with it the lines that aren't in it yet (`unsaid`): the file couldn't be read or written when they were due.
-  // They count all the same, and go in, with their own times, as soon as it can. So do those of `begun`. Null while it never
-  // could be read.
+  // What was owed to the ledger when this program ended last, taken over once. False while that can't be read: nobody knows then.
+  load() {
+    if (this.loaded) return true;
+    const o = this.owed.read();
+    if (!o) return false;
+    for (const [line, byMade, at] of o.begun) {
+      const [made, , id, agent, conv, from, by] = line.split("\t"), b = { conv: `${agent}:${conv}`, id, made: Number(made), from: from === "-" ? null : from, line, by, byMade, at, written: false };
+      if (Number.isFinite(b.made) && !this.begun.has(b.conv)) { this.begun.set(b.conv, b); this.begunN++; }
+    }
+    for (const w of o.waits) this.waits.set(sitOf(w.id, w.made), w);
+    this.unsaid = [...o.lines.filter((l) => tenuresOf(l).size), ...this.unsaid];
+    return (this.loaded = true);
+  }
+  keep() { if (this.loaded) this.owed.keep({ begun: [...this.begun.values()].filter((b) => !b.written).map((b) => [b.line, b.byMade, b.at]), lines: this.unsaid, waits: [...this.waits.values()] }); }
+
+  // The ledger, and with it the lines that aren't in it yet (`unsaid`): the file couldn't be read or written when they were due, or
+  // it isn't known in which workspace the session was (`waits`). They count all the same, and go in, with their own times, as soon
+  // as it can and is. So do those of `begun`. Null while it never could be read.
   known() {
-    const l = this.ledger(), lines = this.unsaid, begunN = this.begunN;
+    const l = this.ledger();
+    if (!this.load()) return null;
+    const lines = this.unsaid, begunN = this.begunN;
     if (!l || (!lines.length && !this.begun.size)) return l;
     if (this.both?.of !== l || this.both.lines !== lines || this.both.begunN !== begunN) {
       const tenures = tenuresOf(lines.join("\n"), new Map(l.tenures)), starts = [...this.begun.values()].filter((b) => !this.saysWho(b)), facts = starts.length ? originsOf(starts.map((b) => b.line).join("\n"), l.facts) : l.facts;
@@ -312,15 +343,15 @@ export class Holds {
   // Who started a session, where the ledger doesn't say it: the launcher writes that, but what's started without it has no line,
   // and neither has one of a time when nobody could write. The engine knows as long as the session is there. So of one that began in
   // a session that another one started a line is made as the launcher's is (`begun`): it counts at once, and is written down when
-  // the launcher didn't write its own within a minute, or as soon as it or its starter has ended: a wipe goes by the file alone,
-  // and this program may end too. A launcher's line that comes after that says the same.
+  // the launcher didn't write its own within a minute, or as soon as it or its starter has ended. Until then it's in owed.json, from
+  // the first look on: this program may end too. A launcher's line that comes after that says the same.
   startedBy(by, list) {
-    const now = Date.now();
+    const now = Date.now(), tenures = [...(this.known()?.tenures.values() ?? [])];
     for (const h of list) {
       if (!h.parent || this.begun.has(h.conv) || !((this.began(h.conv) ?? h.began) >= h.made - EARLY) || this.saysWho(h)) continue;
       // Its session may hold another conversation by now than when it started this one, since a second ago. So the one it holds is
       // named only when no other was ever seen in it. Else its terminal and the time say it, as for the launcher's lines.
-      const p = by.get(h.parent), sat = [...(this.led?.tenures.values() ?? [])].filter((x) => x.terminal === h.parent && x.made === h.parentMade);
+      const p = by.get(h.parent), sat = tenures.filter((x) => x.terminal === h.parent && x.made === h.parentMade);
       const from = p?.is === "sure" && (!sat.length || sat.every((x) => x.conv === p.conv)) ? idOf(p.conv) : null, line = joined([h.made, "session", h.id, agentOf(h.conv), idOf(h.conv), from ?? "-", h.parent, "-", "-"]);
       if (line) { this.begun.set(h.conv, { conv: h.conv, id: h.id, made: h.made, from, line, by: h.parent, byMade: h.parentMade, at: now, written: false }); this.begunN++; }
     }
@@ -336,7 +367,7 @@ export class Holds {
     }
   }
   // The engine told of a change: a session may have ended. It isn't left to the next look, a wipe may come before that.
-  moved() { if (this.begun.size) { this.ledger(); this.due(); } }
+  moved() { if (this.begun.size) { this.ledger(); this.due(); this.keep(); } }
   // Whether the ledger says how the agent in that terminal, or that conversation, was started.
   saysWho({ id, made, conv }) {
     const l = this.led;
@@ -346,11 +377,15 @@ export class Holds {
   }
   writeDown(by, list) {
     this.ledger();
+    if (!this.load()) return;
+    const stand = this.stand(), { at: where } = stand;
+    this.settle(stand);
     this.startedBy(by, list);
-    const led = this.known(), tenures = led?.tenures ?? tenuresOf(this.unsaid.join("\n")), where = this.where(), now = Date.now();
+    const led = this.known(), tenures = led?.tenures ?? tenuresOf(this.unsaid.join("\n")), now = Date.now();
     const key = (h) => `${h.conv}\n${h.id}\n${h.made}`, held = new Map(list.map((h) => [key(h), h])), lines = [];
     for (const [k, h] of held) {
       const was = tenures.get(k), ws = where(h.id, h.made);
+      if (ws === undefined && (!was?.open || this.waits.has(sitOf(h.id, h.made)))) this.wait(h.id, h.made, stand);
       if (!was?.open || (ws && ws !== was.ws)) lines.push(lineOf([now, "in", h.id, h.conv, ws ?? was?.ws, h.made]));
     }
     for (const [k, x] of tenures) {
@@ -359,21 +394,37 @@ export class Holds {
       // While that session can't say what it holds, it may well be this one still.
       if (s?.made === x.made && s.is === "unknown") continue;
       // It may have been moved right before it ended.
-      lines.push(lineOf([now, "out", x.terminal, x.conv, where(x.terminal, x.made) ?? x.ws, x.made]));
+      const ws = where(x.terminal, x.made);
+      if (ws === undefined) this.wait(x.terminal, x.made, stand);
+      lines.push(lineOf([now, "out", x.terminal, x.conv, ws ?? x.ws, x.made]));
     }
     if (lines.some(Boolean)) this.unsaid = [...this.unsaid, ...lines.filter(Boolean)];
     if (this.unsaid.length && !this.dark) this.say();
+    this.keep();
+  }
+  // Where a session is isn't known, because what's off can't be read, say. Its lines wait: one without its workspace would let what
+  // it held be given for good. What will say it is noted at each look, for it may be moved, and be over by then.
+  wait(id, made, { seat }) { const k = sitOf(id, made); this.waits.set(k, { id, made, ...(seat(id, made) ?? this.waits.get(k) ?? { chain: [] }) }); }
+  // Those of which it's known now.
+  settle({ late }) {
+    for (const [k, w] of this.waits) {
+      const ws = late(w);
+      if (ws === undefined) continue;
+      this.waits.delete(k);
+      if (ws) this.unsaid = this.unsaid.map((l) => { const f = l.split("\t"); if (f[2] !== w.id || Number(f[6]) !== w.made) return l; f[5] = ws; return f.join("\t"); });
+    }
   }
   // Writes them, in their order. What the file says already isn't said twice: before it could be read, nobody knew.
   say() {
-    const lines = this.unsaid, has = new Map(this.led.tenures);
-    let i = 0;
-    for (; i < lines.length; i++) {
-      const [[k, x]] = tenuresOf(lines[i]), was = has.get(k);
-      if ((x.open ? !was?.open || (x.ws && x.ws !== was.ws) : was?.open) && !this.add(lines[i])) break;
-      tenuresOf(lines[i], has);
+    const lines = this.unsaid, has = new Map(this.led.tenures), left = [];
+    let shut = false;
+    for (const l of lines) {
+      const [[k, x]] = tenuresOf(l), was = has.get(k);
+      if (shut || this.waits.has(sitOf(x.terminal, x.made))) { left.push(l); continue; }
+      if ((x.open ? !was?.open || (x.ws && x.ws !== was.ws) : was?.open) && !this.add(l)) { shut = true; left.push(l); continue; }
+      tenuresOf(l, has);
     }
-    this.unsaid = lines.slice(i);
+    this.unsaid = left;
     this.ledger();
     if (this.dark) this.unsaid = lines; // until the file itself has said so
   }

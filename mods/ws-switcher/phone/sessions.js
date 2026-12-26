@@ -13,6 +13,8 @@ const MOST = 900 * 1024; // of one workspace's records in one answer
 const GONE = 500;        // how many that went are remembered; a phone that missed more gets the whole list
 const NAMES = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", agy: "Antigravity", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", gemini: "Gemini" };
 const ASKS = ["permission", "question", "auth"];
+const PLACES = ["ws.drawer", "herdr.space", "ws.run"]; // the labels that place a session (places.js)
+const STEPS = 20;        // up from a helper to those that started it
 
 // A file's JSON, kept until the file changes: the window's own is long, and it's asked for before each answer. Null when
 // it can't be read.
@@ -104,8 +106,8 @@ export class Sessions {
   async see() { await this.homes.strays?.see(this.folders(), { files: true }); }
 
   // Who is where, by the rules in places.js, asked for one session or for all of them. unseen(): whether that went by a folder
-  // that wasn't looked at yet, so it isn't known.
-  placing(now) {
+  // that wasn't looked at yet, so it isn't known. more: sessions that are over, as seat() noted them.
+  placing(now, more = []) {
     const at = Date.now(), { terminals, spaces } = this.engine, on = new Set(now.on.map((d) => d.id)), { strays } = this.homes;
     let unseen = false;
     const owners = new Map(), ownerOf = (f) => { if (f && strays?.has(f) === false) unseen = true; if (!owners.has(f)) owners.set(f, this.homes.owner(f, now.all)); return owners.get(f); };
@@ -114,6 +116,7 @@ export class Sessions {
     const barred = now.all.some(gone) ? (f) => { const d = f ? this.homes.owner(f, sure) : null; return gone(d) ? d.id : null; } : () => null;
     // Another machine's terminals ("name/t7") aren't this Mac's sessions. Until the spaces are known, nobody's is.
     const mine = new Map(spaces ? [...terminals].filter(([id]) => !id.includes("/")) : []);
+    for (const t of more) if (mine.get(t.id)?.made !== t.made) mine.set(t.id, { live: false, folder: "", ...t });
     const lost = new Set((now.all.lost ?? []).map(fold)), ifLost = (ws) => (ws && lost.has(fold(ws)) ? ws : null), told = (ws) => (ws === undefined ? undefined : ifLost(ws));
     const last = (id, made) => (lost.size && this.holds ? told(this.holds.stoodIn(id, made)) : null), lastIn = (id) => (lost.size ? told(this.whose.get(id)) : null);
     const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred, broken: new Set(now.all.filter(gone).map((d) => d.id)), stood: this.stood, last, lastIn });
@@ -121,12 +124,30 @@ export class Sessions {
   }
   // The same as ties.js and holds.js ask it: where a session is, or for a moment longer was when it ended, and whose a space
   // is, or null. Worked out once for each look. While it can't be read which workspaces are off, nobody can say: a space that
-  // a window gave away meanwhile would be noted as the other one's for good.
+  // a window gave away meanwhile would be noted as the other one's for good. at() is where(), but says undefined for what isn't known, and seat() and late() are for then.
   stand(now) {
-    if (!now.sure) return { where: () => null, space: () => null };
+    if (!now.sure) { let g; return { where: () => null, space: () => null, at: () => undefined, seat: (id, made) => this.seat(id, made, (g ??= this.placing(now))), late: () => undefined }; }
     if (!this.placed.has(now)) { this.placed.set(now, this.placing(now)); this.noteSpaces(this.placed.get(now)); }
-    const { mine, p, unseen } = this.placed.get(now), sure = (ws) => (unseen() ? null : ws);
-    return { where: (id, made) => (mine.get(id)?.made === made ? sure(p.of(id)) : null), space: (id) => sure(p.space(id)) };
+    const placed = this.placed.get(now), { mine, p, unseen } = placed, told = (ws, none) => (none() || (!ws && !this.homes.known(now.all)) ? undefined : ws);
+    const at = (id, made) => (mine.get(id)?.made === made ? told(p.of(id), unseen) : null);
+    return { where: (id, made) => at(id, made) ?? null, space: (id) => (unseen() ? null : p.space(id)), at, seat: (id, made) => this.seat(id, made, placed), late: (w) => (mine.get(w.id)?.made === w.made ? at(w.id, w.made) : this.late(w, now, told)) };
+  }
+  // Of a session whose workspace can't be told now, what will say it later, also once it's over and after a restart: its labels that
+  // place it, and of those that started it; guess: where it is by all that can be read; was: whose its space was when that was
+  // known. Null: it isn't there any more.
+  seat(id, made, { mine, p }) {
+    if (mine.get(id)?.made !== made) return null;
+    const chain = [];
+    for (let t = mine.get(id); t && chain.length < STEPS; t = mine.get(t.parent)) chain.push({ id: t.id, made: t.made, parent: t.parent, labels: Object.fromEntries(PLACES.filter((l) => t.labels[l]).map((l) => [l, t.labels[l]])) });
+    const space = chain.map((t) => t.labels["herdr.space"]).find(Boolean);
+    return { chain, guess: p.of(id), was: (space && this.whose.get(space)) || null };
+  }
+  // Where that session was, now that it can be told. One that's off and has no file now keeps its own, as in placing(). Its space may
+  // have been given to another one since it ended, so where the two don't agree and one is off, it's that one.
+  late({ id, chain, guess = null, was = null }, now, told) {
+    if (was && (now.all.lost ?? []).some((ws) => fold(ws) === fold(was))) return was;
+    const { p, unseen } = this.placing(now, chain), ws = told(chain.length ? p.of(id) : null, unseen);
+    return ws === undefined ? undefined : [guess, ws].find((x) => x && now.isOff(x)) ?? guess ?? ws;
   }
   // What a phone may know of the conversation a session holds. One that's held back can't be told from one nobody knows.
   holding(t, now) {

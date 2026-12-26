@@ -21,6 +21,7 @@ import { Strays } from "./strays.js";
 import { HistRead } from "./histread.js";
 import { History } from "./history.js";
 import { Names } from "./names.js";
+import { Chats } from "./chats.js";
 import { Settings } from "./settings.js";
 import { briefOf } from "./setfacts.js";
 import { parseJsonc } from "../specfacts.js";
@@ -31,14 +32,14 @@ const MINUTE = 60000;  // how often it's looked who holds what, with no phone th
 
 export class Reads {
   // home, appHome (Herdr's folder), options(): what's switched off, socket(): the engine's, bin: herdr-ws-spec, log.
-  // times: { longest (of one command), within (of an answer), pause } in ms, and reading: what histread.js takes, for a test.
-  constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {} }) {
+  // times: { longest (of one command), within (of an answer), pause } in ms, and reading: what histread.js takes, chats: what chats.js hands to chatread.js, for a test.
+  constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {}, chats = {} }) {
     this.homes = new Homes(home);
     this.gate = new Gate({ options, homes: this.homes, log });
     this.engine = new Engine({ socket, log, onChange: () => { this.holds.moved(); this.moved(); } });
     this.needs = new Needs({ home, appHome, reads: this });
     const runs = () => this.needs.runner().runs;
-    this.holds = new Holds({ engine: this.engine, home, where: () => this.sessions.stand(this.gate.look()).where, isRead: (c) => this.ties.isRead(c), readTo: (c, f) => this.ties.readTo(c, f), seen: (c) => this.ties.seen(c), root: (c) => this.ties.root(c), began: (c) => this.ties.by.get(c)?.began, onChange: () => this.moved(), log });
+    this.holds = new Holds({ engine: this.engine, home, stand: () => this.sessions.stand(this.gate.look()), isRead: (c) => this.ties.isRead(c), readTo: (c, f) => this.ties.readTo(c, f), seen: (c) => this.ties.seen(c), root: (c) => this.ties.root(c), began: (c) => this.ties.by.get(c)?.began, onChange: () => this.moved(), log });
     this.ties = new Ties({ gate: this.gate, homes: this.homes, holds: this.holds, stand: (now) => this.sessions.stand(now), runs });
     this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs, holds: this.holds, ties: this.ties, log });
     this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { this.gate.nudge("specs", ws); this.settings.touched(ws); this.look(); } });
@@ -46,6 +47,7 @@ export class Reads {
     this.histread = new HistRead({ home, node, ties: this.ties, on: () => this.history.on(), followed: () => this.history.followed(), onChange: () => this.history.look(), onDoubt: () => { this.holds.again(); setImmediate(() => this.moved()); }, log, ...reading });
     this.history = new History({ gate: this.gate, homes: this.homes, ties: this.ties, sessions: this.sessions, reading: this.histread, features: () => this.features(), ready: () => this.ready(), mistake: (def) => this.settings.mistake(def), log });
     this.names = new Names({ sessions: this.sessions, papers: this.papers });
+    this.chats = new Chats({ gate: this.gate, homes: this.homes, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, history: this.history, ready: () => this.ready(), home, node, log, reading: chats });
     this.ties.unread = (conv) => this.histread.want(conv);
     this.ties.onAsked = () => this.moved();
     Object.assign(this, { home, log, linger, minute, minuteAt: 0, lines: 0, on: false, was: {}, touched: new Map() });
@@ -56,7 +58,7 @@ export class Reads {
     this.gate.onOff(() => { this.papers.look(); this.moved(); });
     this.files = new Files({ home, appHome, homes: this.homes, gate: this.gate, engine: this.engine, sessions: this.sessions, papers: this.papers, mistake: (def) => this.settings.mistake(def), log });
     this.homes.strays = new Strays({ homes: this.homes, fence: this.files.fence, onOther: () => setImmediate(() => this.moved()) });
-    this.gate.kind("conv", { find: async (a) => { await this.ready(); return this.ties.may(a.conv); }, may: (a, now) => { const c = this.ties.may(a.conv, now); return c === undefined ? undefined : Boolean(c); } });
+    this.gate.kind("conv", { find: async (a) => { await this.ready(); return this.ties.may(a.conv); }, may: (a, now, found) => { const c = this.ties.may(a.conv, now); return c === undefined || (!c && !found && this.chats.doubted(a.conv, now)) ? undefined : Boolean(c); } });
     // A call's own `id` is its number on the line, so a spec or decision is asked for as `item`.
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
       .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return briefOf(w, { gate: this.gate, homes: this.homes, now }); })
@@ -104,6 +106,7 @@ export class Reads {
     this.needs.forget();
     this.histread.stop();
     this.history.forget();
+    this.chats.stop();
     this.names.forget();
     this.settings.forget();
     this.was = {};
@@ -174,6 +177,7 @@ export class Reads {
     if (!this.settled()) return;
     if (this.sessions.held || this.sessions.news()) this.tellSessions();
     this.history.look();
+    this.chats.look();
     const { on } = this.gate.look();
     for (const [what, make] of [["workspaces", () => this.workspaces(on)], ["needs", () => this.needs.answer(on)]]) {
       let text;
@@ -196,7 +200,7 @@ export class Reads {
       list: this.homes.listed(on).map((w) => ({
         ...w, read: this.papers.isRead(w.id), needs: count(n.waits, w.id), finished: count(n.finished, w.id),
         working: (this.sessions.by.get(w.id) ?? []).filter((s) => s.state === "works" && !s.parent).length,
-        asks: (this.sessions.by.get(w.id) ?? []).filter((s) => s.state === "asks").length, ...(this.papers.isRead(w.id) && { specs: this.papers.kept.get(w.id).on }),
+        asks: count(n.waits, w.id, (x) => x.kind === "agent"), ...(this.papers.isRead(w.id) && { specs: this.papers.kept.get(w.id).on }),
       })),
     };
   }

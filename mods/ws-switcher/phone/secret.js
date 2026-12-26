@@ -15,7 +15,7 @@ const NAMES = [
   /^(\.npmrc|\.yarnrc\.yml|\.pypirc|\.netrc|_netrc|\.git-credentials|\.htpasswd|\.pgpass|\.my\.cnf|\.dockercfg|\.boto|\.s3cfg|\.terraformrc|kubeconfig|key\.properties|keystore\.properties|secrets\.properties)$/i,
   // credentials
   /^(credentials?|secrets?|tokens?|passwords?|auth|service[-_]?account([-_]?keys?)?|client[-_]?secrets?|firebase[-_]?adminsdk)([._-].*)?\.(json|ya?ml|toml|ini|txt|csv|xml|plist|cfg|conf|enc)$/i,
-  /[-_.](credentials?|secrets?|service[-_]?account([-_]?keys?)?|adminsdk)([-_.].*)?\.(json|ya?ml|toml|ini|txt|csv|xml|plist)$/i, /^(credentials|secrets)$/i,
+  /\.(json|ya?ml|toml|ini|txt|csv|xml|plist)$(?<=[-_.](credentials?|secrets?|service[-_]?account([-_]?keys?)?|adminsdk)[-_.].*)/i, /^(credentials|secrets)$/i,
   // cookies, and what Terraform keeps
   /^(cookies?|storage[-_]?state|session[-_]?state)([._-].*)?\.(json|txt|sqlite|db)$/i, /\.(tfstate(\.backup)?|tfvars(\.json)?)$/i,
 ];
@@ -26,8 +26,12 @@ const KEYS = /^api[-_ ]?key(?!.*\.(ts|tsx|js|jsx|mjs|kt|swift|py|rs|go|java|rb|p
 const SAMPLE = /[._-](example|sample|template|dist|defaults)([._-]|$)/i;
 // Names that say nothing by themselves, with the folder they lie in.
 const IN = /^(\.kube\/config|\.docker\/config\.json)$/i;
+// A text with each letter and its accents as one sign. A hundred accents and more in a row are no letter, and stay as they are:
+// putting them in order takes the square of their number.
+const HEAP = /(?<!\p{M})(\p{M}{100,})/u;
+const nfc = (text) => text.split(HEAP).map((t, i) => (i % 2 ? t : t.normalize("NFC"))).join("");
 // The last two names of a path, as the fence takes them: a "." or a "/" behind one is nothing. A chat may write folders with "\".
-const namesOf = (path) => String(path ?? "").normalize("NFC").split(/[/\\]/).filter((n) => n && n !== ".").slice(-2).map((n) => n.replace(/\s+/g, " ").trim());
+const namesOf = (path) => nfc(String(path ?? "")).split(/[/\\]/).filter((n) => n && n !== ".").slice(-2).map((n) => n.replace(/\s+/g, " ").trim());
 // What editors, Finder, a browser and people put behind a name for a copy, and what stands before its ending.
 const BEHIND = /(?:[~ ._-]|[ ._-](?:bak|backup|old|orig|save|copy)\d*|[ ._~-]\d+|[ ._-]?\(\d+\))$/i;
 const BEFORE = /(?: (?:bak|backup|old|orig|save|copy)\d*| \d+| ?\(\d+\))(?=\.[^. ]+$)/i;

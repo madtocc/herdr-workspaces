@@ -60,7 +60,7 @@ export class HistRead {
     Object.assign(this, { at: null, state: null, missing: [], whole: false, lines: false, asked: false, moved: false, ended: 0, wait: 0, child: null, late: new Set(), packed: new Set(), watchers: new Map(), databases: null, loading: null, known: false, over: false, changed: 0, asRead: { at: 0 }, checking: null, turn: 0, checkedAt: 0, readAt: 0 });
     // wanted: conversation -> how its file was when a read was asked for it. noted: the agents that couldn't be read at all. missed: a
     // file is gone, and lost: those a read was asked for already. wipes: wiped.ndjson as it was read last. began: when the last read did.
-    Object.assign(this, { wanted: new Map(), noted: new Set(), missed: false, lost: new Set(), going: null, missedAt: Date.now(), wipes: "", began: 0 });
+    Object.assign(this, { wanted: new Map(), noted: new Set(), missed: false, lost: new Set(), going: null, missedAt: Date.now(), wipes: "", began: 0, shut: "" });
     // later: how many packed ones aren't counted yet. stuck: how many of them nothing more can be done about. counted: a run over
     // them is through, and a read has to bring what it found. given: those that run had to count, conversation -> its time.
     // tried: the same of the last one that got through: what's still left of those is stuck.
@@ -136,7 +136,7 @@ export class HistRead {
   kept(rows, out, since = null) {
     const there = new Map(), gone = new Map();
     for (const [c, r] of rows) (out.has(c) ? gone : there).set(c, r);
-    return gone.size ? places(there, gone, ledgerText(`${this.home}/.herdr/resume/origins`), since) : [];
+    return gone.size ? places(there, gone, ledgerText(`${this.home}/.herdr/resume/origins`, `${this.home}/.herdr/phone/owed.json`), since) : [];
   }
   // What was wiped since then.
   wiped(ms) {
@@ -171,9 +171,11 @@ export class HistRead {
     }).finally(() => { if (this.checking === mine) this.checking = null; }));
   }
   doubt(set) { this.turn++; this.ties.doubt(set); this.onDoubt(); }
-  // Those of the rows whose files aren't as they were then, or that have a new one. When that can't be told, all of them.
+  // Those of the rows whose files aren't as they were then, or that have a new one. When that can't be told, all of them. While a
+  // folder is closed to this program, what's in there stays as it was read last: a session that takes one up still says where. Once
+  // that's another agent's, or no longer, one read says so.
   async doubted(rows, agents = null) {
-    const out = new Set(), claude = new Set(), files = new Set(), now = {};
+    const out = new Set(), claude = new Set(), files = new Set(), shut = new Set(), now = {};
     let from = performance.now();
     const rest = async () => { if (performance.now() - from > SPELL) { await breath(); from = performance.now(); } };
     try {
@@ -182,22 +184,29 @@ export class HistRead {
         if (agents && !agents.has(agent)) continue;
         if (r.removed) { if (agent === "claude") claude.add(r.conv); continue; } // it has no file, unless it comes back
         if (agent in IN_DATABASE) { if ((now[agent] ??= this.stamp(IN_DATABASE[agent])) !== this.asRead[agent]) out.add(r.conv); continue; }
-        if (!r.seen?.length || r.seen.some(([size, time, file]) => { const st = fs.statSync(file, { throwIfNoEntry: false }); return st?.size !== size || st.mtimeMs !== time; })) out.add(r.conv);
+        const is = (r.seen ?? []).map(isAsRead);
+        if (!is.length || is.includes(false)) out.add(r.conv); else if (is.includes(null)) shut.add(agent);
         if (agent === "claude") { claude.add(r.conv); for (const s of r.seen ?? []) files.add(s[2]); }
         await rest();
       }
       // One that Claude went on with from another folder has a second file there, and a new sub-agent one of its own.
       const root = path.join(this.home, ".claude/projects"), list = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
-      const added = (dir, name, conv) => { const f = path.join(dir, name); if (name.endsWith(".jsonl") && claude.has(conv) && !files.has(f) && !(fs.statSync(f, { throwIfNoEntry: false })?.ctimeMs <= this.asRead.at)) out.add(conv); };
+      const added = (dir, name, conv) => { const f = path.join(dir, name); if (name.endsWith(".jsonl") && claude.has(conv) && !files.has(f) && !(stat(f)?.ctimeMs <= this.asRead.at)) out.add(conv); };
       if (claude.size) for (const d of list(root)) {
         if (!d.isDirectory()) continue;
         const dir = path.join(root, d.name);
         for (const e of list(dir)) {
           if (e.isFile()) added(dir, e.name, `claude:${e.name.slice(0, -6)}`);
-          else if (e.isDirectory() && claude.has(`claude:${e.name}`)) { const subs = path.join(dir, e.name, "subagents"); for (const f of list(subs)) added(subs, f.name, `claude:${e.name}`); }
+          else if (e.isDirectory() && claude.has(`claude:${e.name}`)) {
+            const conv = `claude:${e.name}`, subs = path.join(dir, e.name, "subagents"), flows = path.join(subs, "workflows");
+            for (const f of list(subs)) added(subs, f.name, conv);
+            // Those of its workflows, each run in a folder of its own. What else is in there isn't an agent's.
+            for (const w of list(flows)) if (w.isDirectory()) { for (const f of list(path.join(flows, w.name))) if (f.name.startsWith("agent-")) added(path.join(flows, w.name), f.name, conv); await rest(); }
+          }
           await rest();
         }
       }
+      if (!agents && String([...shut].sort()) !== this.shut) { this.shut = String([...shut].sort()); this.soon(); }
       return out;
     } catch (e) { this.log("whether the conversations went on:", String(e?.code ?? e)); return new Set(rows.map((r) => r.conv)); }
   }
@@ -398,6 +407,7 @@ export class HistRead {
 }
 
 const stat = (file) => { try { return fs.statSync(file, { throwIfNoEntry: false }) ?? null; } catch { return null; } };
+const isAsRead = ([size, time, file]) => { try { const st = fs.statSync(file, { throwIfNoEntry: false }); return st?.size === size && st.mtimeMs === time; } catch (e) { return e.code === "EACCES" || e.code === "EPERM" ? null : false; } }; // null: closed to this program
 // An error as the log may have it: its code, or its kind and the line of the program it came from. Its own sentence can quote what
 // was being read, a title or a question.
 function place(e) {

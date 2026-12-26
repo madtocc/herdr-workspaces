@@ -125,6 +125,7 @@ const NOT_THERE = new Set(["ENOENT", "ENOTDIR"]);
 const failed = (agent, e) => { if (!NOT_THERE.has(e?.code)) phone.bad.set(agent, phone.bad.get(agent) ?? "unreadable"); };
 const listed = (dir, agent) => { if (!phone) return readdir(dir); try { return fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { failed(agent, e); return []; } };
 const looked = (file, agent) => { if (!phone) return stat(file); try { return fs.statSync(file); } catch (e) { failed(agent, e); return null; } };
+const isShut = (file) => { try { fs.statSync(file); return false; } catch (e) { return !NOT_THERE.has(e?.code); } };
 // Whether a file is left out: it's older than --days. --phone goes on with every one it knows.
 const old = (st, file, conv) => st.mtimeMs < since && !(phone && (cache[file] || phone.before.has(conv)));
 
@@ -179,7 +180,8 @@ function cached(file, st, key, read) {
 // each one's numbers) so a tree counts a message once.
 const CHUNK = 8 << 20, KEEP = 20, CALLS = 100, PROBE = 16;
 const HC_RUN = Buffer.from("hc run"), ASSISTANT = '"type":"assistant"';
-function compactions(file, st, provider, old, { ids = null } = {}) {
+// foldersOnly: nothing but the folders its lines were written in (`cw`), which is many times faster.
+function compactions(file, st, provider, old, { ids = null, foldersOnly = false } = {}) {
   const fd = fs.openSync(file, "r");
   let out;
   try {
@@ -199,7 +201,7 @@ function compactions(file, st, provider, old, { ids = null } = {}) {
       const nl = data.lastIndexOf(10);
       if (nl < 0) { carry = data; continue; }
       // Only whole lines: the rest waits for the next piece (or the next read).
-      wholeLines(provider, data, nl, out);
+      if (foldersOnly) claudeFolders(data, nl, out.cw); else wholeLines(provider, data, nl, out);
       carry = data.subarray(nl + 1);
       out.off = pos - carry.length;
     }
@@ -480,9 +482,25 @@ function claudeForPhone(root, out) {
     const read = files.map((c) => ({ row: cached(c.file, c.st, `claude/${id}`, (was) => claudeRow(c.file, c.st, id, was, subs.length ? "ids" : null)), k: kept[c.file]?.k }));
     const { row, k } = read.find((r) => r.row) ?? {};
     if (!row) continue;
-    out.push({ ...row, calls: k?.calls ?? [], _t: k?.t, folders: read.flatMap((r) => r.k?.cw ?? []), files: files.map((c) => c.file) });
+    const flows = claudeFlows(subs, id);
+    out.push({ ...row, calls: k?.calls ?? [], _t: k?.t, folders: read.flatMap((r) => r.k?.cw ?? []).concat(flows.flatMap((f) => kept[f].k.cw)), files: [...files.map((c) => c.file), ...flows] });
     claudeSubsForPhone(subs, row, out);
   }
+}
+// The files of its workflows' agents (subagents/workflows/<run>/agent-<id>.jsonl). They have no row of their own and aren't counted, but the
+// conversation went on where they ran, so their folders and files are its own. Only what's new in them is read.
+const FLOW_AGENT = /^agent-.+\.jsonl$/;
+function claudeFlows(dirs, id) {
+  const out = [];
+  for (const dir of dirs.map((d) => path.join(d, "workflows"))) for (const w of listed(dir, "claude")) {
+    if (!w.isDirectory()) continue;
+    for (const f of listed(path.join(dir, w.name), "claude")) {
+      if (!f.isFile() || !FLOW_AGENT.test(f.name)) continue;
+      const file = path.join(dir, w.name, f.name), st = looked(file, "claude");
+      if (st && cached(file, st, `claude/${id}`, (was) => ({ _k: compactions(file, st, "claude", was, { foldersOnly: true }) }))) out.push(file);
+    }
+  }
+  return out;
 }
 // Its sub-agents, all of them however old, with their times out of their files: a file's own time changes when it's copied.
 function claudeSubsForPhone(dirs, parent, out) {
@@ -660,6 +678,7 @@ function codexForPhone(r, out) {
   let { folders, ...got } = codexFile(typeof r.rollout_path === "string" ? r.rollout_path : "", `codex/${r.id}`);
   // Its file is gone or damaged, and it hasn't gone on since that was read: the folders it had then are all it has.
   const was = got.why === "file" ? toldOf(`codex:${r.id}`) : null;
+  if (was?.at === updated && isShut(r.rollout_path)) return; // its folder is closed to this program: what was told of it stays (withKnown())
   if (was?.at === updated && (was.known || !["later", "node", "file"].includes(was.why))) { folders = was.folders; got.known = true; }
   out.push({ ...(row ?? { provider: "codex", id: String(r.id), cwd, started, updated, stub: true, ...(parent ? { parent: `codex/${parent}`, readonly: true } : {}) }), ...got, folders: [...(folders ?? []), cwd] });
 }

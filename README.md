@@ -853,9 +853,11 @@ ours at the end, after Privacy:
 - **Phone** (macOS, experimental, off until you turn it on): Herdr on your phone,
   the Mac's part. The app isn't public yet, so without it the page does nothing for
   you. With it, a phone shows what waits for you and your workspaces' briefs, specs,
-  decisions and files, finds every agent's conversations and what they cost, opens a
-  session live, types into it, answers its agent, and accepts, declines or asks for
-  changes to a spec or decision, also with Herdr's window closed.
+  decisions and files, finds every agent's conversations and what they cost, reads one of
+  Claude Code, Codex, Antigravity or Pi back as a chat with its steps and changes and
+  follows it while its agent works, opens a session live, types into it, answers its
+  agent, and accepts, declines or asks for changes to a spec or decision, also with
+  Herdr's window closed.
   It also shows a workspace's settings, and changes its name, color, group, place in the
   list, whether it's hidden and which projects show in the sidebar. With Face ID it also
   changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
@@ -874,6 +876,9 @@ ours at the end, after Privacy:
     too. Nothing outside those folders opens, whichever link leads there. A file whose
     name says that it holds secrets (`.env`, a key) comes only after Show, and can't be
     shared. Reading changes nothing in a repo.
+  - **Keys stay hidden**: in a chat, what looks like a key is dots, and what an agent
+    did with a file like `.env` is locked, until you tap Show on the phone. That goes by
+    the file's name and the key's form: a password in a plain sentence isn't known as one.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things, never what was typed.
@@ -1464,6 +1469,10 @@ files opened last it reads your windows' own lists (`~/.config/herdr-app`, `~/.h
 It also reads every agent's conversations on this Mac, as History does: once right after you turn it on, also
 with no phone, and then while one is connected, in a program of its own that ends
 (older Codex conversations are unpacked for it, at the lowest priority, over some minutes the first time).
+A conversation you open on a phone is read from its agent's own files each time (`~/.claude/projects`, `~/.codex`,
+`~/.gemini/antigravity-cli/brain`, `~/.pi/agent/sessions`), in another program of its own that changes nothing, may hold up to
+700 MB of memory (270 to 360 with ten conversations of over 200 MB) and ends a minute after the last question. Nothing of it, and no word you look for in it, is written down on
+this Mac; `worker.log` has only its size and how long the reading took.
 Once a minute, also with no phone, it asks Herdr's core which session holds which conversation (with `ps`, and
 `lsof` for Codex) and notes in `~/.herdr/resume/origins` when that begins and ends, and in which workspace.
 A session you open on a phone is shown there live, what you type or paste into it goes in as if typed

@@ -43,7 +43,7 @@ const agentOf = (conv) => conv.slice(0, conv.indexOf(":"));
 const KIND = { reported: 1, estimated: 2, mixed: 3 }, KINDS = [null, "reported", "estimated", "mixed"];
 
 export class History {
-  // reading: histread.js. features(): the Mac's switches. ready(): until whose a folder is is known.
+  // reading: histread.js. features(): the Mac's switches. ready(): until whose a folder is and who holds what is known.
   // mistake(def): the mistake in a workspace's settings, { line }, null for one that isn't in a line (settings.js). nudge(): the phones that follow hear it.
   constructor({ gate, homes, ties, sessions, reading, features, ready, mistake, log = () => {} }) {
     Object.assign(this, { gate, homes, ties, sessions, reading, features, ready, mistake, log, view: null, kept: new Map(), last: new Map(), texts: new Map(), wanted: new Map(), missed: new Map(), shown: new Map(), due: new Set(), open: new Set(), lacked: "[]", views: 0, was: null, busy: Promise.resolve() });
@@ -203,10 +203,13 @@ export class History {
     await before;
     try {
       for (let i = 0; i < 20; i++) {
+        // It's looked at who holds what since the last read, as for a call: one that only its session or its starter holds back would
+        // be counted before that, and be told of as gone right after.
+        await this.ready();
         let now = this.gate.look(), v = this.view; // of its own: look() may let go of this.view meanwhile
         if (!this.holds(v, now)) {
           // Two pieces of work, the rule and what's made of it: others run in between.
-          if (!this.ties.all(now)) { await this.ready(); continue; }
+          if (!this.ties.all(now)) continue;
           if (i < 10) { await breath(); now = this.gate.look(); }
           v = this.view = this.make(now);
           if (!v) continue;
@@ -425,6 +428,7 @@ export class History {
   async still(args) {
     if (!this.on()) return { off: "history" };
     const convs = [...new Set((Array.isArray(args.convs) ? args.convs : []).filter((c) => typeof c === "string" && CONV.test(c)))].slice(0, MOST), reading = { state: "reading" };
+    await this.reading.recent(); // as for a list: a phone that follows nothing brings about no read, and an agent tidies up by itself
     for (let i = 0; i < 10; i++) {
       const now = this.gate.look();
       if (!now.sure || this.ties.whole !== true || now.on.some((d) => d.error)) return reading; // look() says when that's another

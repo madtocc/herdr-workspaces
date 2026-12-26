@@ -67,8 +67,13 @@ export function keepStarters(rows, gone, ledger, since = null) {
   const read = (lines) => new Map([...lines].map(([c, l]) => [c, JSON.parse(l)]));
   for (const p of places(read(rows), read(gone), ledger, since)) rows.set(p.conv, JSON.stringify(p));
 }
-// The ledger of who started whom (~/.herdr/resume/origins): "" when there's none, null when it can't be read now.
-export function ledgerText(file) { try { return fs.readFileSync(file, "utf8"); } catch (e) { return e.code === "ENOENT" ? "" : null; } }
+// The ledger of who started whom (~/.herdr/resume/origins), and with it the lines it hasn't got yet (owed: ~/.herdr/phone/owed.json, by
+// ws-switcher's phone/owed.js): "" when there's none, null when they can't be read now.
+export function ledgerText(file, owed = null) {
+  const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch (e) { return e.code === "ENOENT" ? "" : null; } }, said = read(file), more = owed ? read(owed) : "";
+  if (said === null || !more) return more === null ? null : said;
+  try { const { begun = [], lines = [] } = JSON.parse(more); return [said, ...lines, ...begun.map(([l]) => l)].join("\n"); } catch { return said; } // cut off
+}
 // The same over rows (the worker has them in its memory, histread.js): what's left of those of `gone` that started one of `there`,
 // or that may have, by the ledger, or that started one of those. While the ledger can't be read that may be any of them.
 export function places(there, gone, ledger, since = null) {
@@ -158,7 +163,7 @@ function strip(dir, convs) {
     const at = fs.statSync(rows).mtime; // that's when the agents were last read
     const all = new Map(), there = new Map(), gone = new Map();
     for (const l of told.split("\n")) if (l) { try { const { conv, removed } = JSON.parse(l); all.set(conv, l); (removed || isOf(conv, convs) ? gone : there).set(conv, l); } catch { /* cut off: the next read tells it again */ } }
-    keepStarters(there, gone, ledgerText(path.join(dir, "../../resume/origins")), Number(at));
+    keepStarters(there, gone, ledgerText(path.join(dir, "../../resume/origins"), path.join(dir, "../owed.json")), Number(at));
     const left = [...[...all.keys()].filter((c) => there.has(c)).map((c) => there.get(c)), ""].join("\n");
     if (left !== told) put(rows, left, at);
   }

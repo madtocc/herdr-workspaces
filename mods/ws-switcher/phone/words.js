@@ -3,9 +3,14 @@
 
 const MOST = 20; // words of one search
 
+// Each letter and its accents as one sign. A hundred accents and more in a row are no letter, and stay as they are, as in secret.js:
+// putting them in order takes the square of their number.
+const HEAP = /(?<!\p{M})(\p{M}{100,})/u;
+const nfc = (text) => text.split(HEAP).map((t, i) => (i % 2 ? t : t.normalize("NFC"))).join("");
+
 // A text as it's compared. It can be longer or shorter than what went in, so a place in it isn't a place in the text.
 export function fold(text) {
-  return String(text ?? "").toLowerCase().normalize("NFC")
+  return nfc(String(text ?? "").toLowerCase())
     .replace(/[\u2018\u2019\u02bc\u2032]/g, "'")
     .replace(/[\u201c\u201d\u201e]/g, '"')
     .replace(/[\u2013\u2014]/g, "-")

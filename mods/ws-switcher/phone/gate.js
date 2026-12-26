@@ -197,6 +197,7 @@ export class Gate {
     line.follows.set(call, { what, key: one });
   }
   unfollow(line, call) { line.follows?.delete(call); }
+  drop(line, what, key) { for (const [call, f] of line.follows) if (f.what === what && f.key === key) line.follows.delete(call); }
   hears(line, what, key) { return line.words.has(what) || [...line.follows.values()].some((f) => f.what === what && f.key === key); }
   hear(line) {
     if (this.watching.has(line)) return;
@@ -204,10 +205,11 @@ export class Gate {
     this.watching.add(line);
     line.onEnd(() => { this.watching.delete(line); clearTimeout(line.nudgeLater); });
   }
-  // key: the workspace or the conversation, for a word that names one.
-  nudge(what, key = null) {
+  // key: the workspace or the conversation, for a word that names one, or "<id> <made>" of a session that holds none yet. one:
+  // only that line hears it.
+  nudge(what, key = null, one = null) {
     if (!Object.hasOwn(NUDGES, what) || (NUDGES[what] === null) !== (key === null)) throw new Error(`no such nudge: ${what}`);
-    for (const line of this.watching) if (this.hears(line, what, key)) { line.due.set(`${what} ${key ?? ""}`, { what, key }); this.send(line); }
+    for (const line of one ? [one] : this.watching) if (this.watching.has(line) && this.hears(line, what, key)) { line.due.set(`${what} ${key ?? ""}`, { what, key }); this.send(line); }
   }
   send(line) {
     if (line.over || !line.due.size) return;
@@ -218,14 +220,16 @@ export class Gate {
       if (!this.hears(line, what, key) || (of === "ws" && !on.some((d) => d.id === key))) { line.due.delete(one); continue; }
       if (left > 0 && left <= APART) { wait = Math.min(wait, left); continue; }
       if (line.waiting > FULL) { wait = Math.min(wait, APART); continue; }
+      const at = of === "conv" ? key.indexOf(" ") : -1, held = at < 0 ? null : { session: key.slice(0, at), made: Number(key.slice(at + 1)) };
       if (of === "conv") {
-        const k = this.kinds.get("conv"), may = k ? this.allowed(k, { conv: key }, null) : false;
+        const k = this.kinds.get(held ? "chat" : "conv"), may = k ? this.allowed(k, held ?? { conv: key }, null) : false;
         if (may === undefined) { wait = Math.min(wait, AGAIN); continue; }
-        if (!may) { line.due.delete(one); continue; }
+        // One it may not have any more isn't followed any longer. A session that holds none it may have still is.
+        if (!may) { line.due.delete(one); if (!held || !this.may(held.session, held.made)) this.drop(line, what, key); continue; }
       }
       line.due.delete(one);
       line.nudged.set(one, now);
-      line.say({ event: "changed", what, ...(of && { [of]: key }) });
+      line.say({ event: "changed", what, ...(held ? { conv: null, session: held.session } : of && { [of]: key }) });
     }
     clearTimeout(line.nudgeLater);
     if (line.due.size) line.nudgeLater = setTimeout(() => this.send(line), wait + 5);

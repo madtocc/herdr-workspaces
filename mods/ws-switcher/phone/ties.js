@@ -135,10 +135,11 @@ export class Ties {
     if (convs) this.doubts = convs;
     this.n++;
   }
-  // It goes on in that folder now. The reader finds out later.
+  // It went on in that folder, by its own file (chatread.js) or one of its family. The reader finds out later. One that's known
+  // already changes nothing.
   went(conv, folder) {
     const f = familyOf(conv);
-    if (this.by.get(f)?.folders?.includes(folder) || this.wentTo.get(f)?.has(folder)) return;
+    if (this.wentTo.get(f)?.has(folder) || [f, ...(this.subs.get(f) ?? [])].some((c) => this.by.get(c)?.folders?.includes(folder))) return;
     if (!this.wentTo.has(f)) this.wentTo.set(f, new Set());
     this.wentTo.get(f).add(folder);
     this.n++;
