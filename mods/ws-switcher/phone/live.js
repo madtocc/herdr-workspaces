@@ -20,7 +20,7 @@
 import fs from "node:fs";
 import { Wire } from "./wire.js";
 import { no } from "./homes.js";
-import { Queues, Numbers, LONGEST_PASTE, AGE, WHY, press, paste, notIn, whyNot, barred } from "./acts.js";
+import { Queues, Numbers, Talk, LONGEST_PASTE, AGE, WHY, press, paste, notIn, whyNot, barred } from "./acts.js";
 import { Asked, Pressed, Shares } from "./asked.js";
 import { answer, message, interrupt } from "./tell.js";
 import { cuts } from "./asks.js";
@@ -42,6 +42,7 @@ const LAST = 2000;            // for a finished session's last screen
 const MARKS = 4096;
 const WATCH = 100;            // between two looks at a session that isn't open but has a mark
 const WATCHED = 8;            // sessions of one line that are looked at like that
+const KEPT = 60000;           // ms: how long a chat's mark is known. It takes keys for AGE only
 
 // A full picture begins with one sign and has the other one right behind its last cell. A piece may end in the middle of either.
 const BEGINS = Buffer.from("\x18\x1b[!p", "latin1"), ENDS = [Buffer.from("\x1b[?9001h"), Buffer.from("\x1b[?9001l")];
@@ -94,10 +95,10 @@ const keyOf = (a) => (typeof a.session === "string" && a.session.length <= 64 ? 
 const cells = (n, most) => (Number.isInteger(n) && n > 0 && n <= most ? n : null);
 
 // alone: for one call, on a line where this session isn't open. It has no picture, tells the phone nothing by itself, and
-// its end isn't the line's.
+// its end isn't the line's. One of these that stays (Lives.stand()) says what happens to `hears`.
 class Live {
   constructor(all, phone, line, session, made, alone = false) {
-    Object.assign(this, { all, phone, line, session, made, alone, over: false, start: 0, marks: (line.marks ??= new Marks()), refused: null, deaf: 0, held: [], looked: null, early: [], waits: [], owed: 0, W: null, T: null, opening: null, asked: null, got: 0, given: 0, gotAt: 0, fullAt: 0, most: FULL, enter: null, proof: null });
+    Object.assign(this, { all, phone, line, session, made, alone, over: false, start: 0, marks: (line.marks ??= new Marks()), refused: null, deaf: 0, held: [], looked: null, early: [], waits: [], owed: 0, W: null, T: null, opening: null, asked: null, talk: null, hears: null, got: 0, given: 0, gotAt: 0, fullAt: 0, most: FULL, enter: null, proof: null });
     if (!all.paces.has(phone.id)) all.paces.set(phone.id, new Pace());
     this.pace = all.paces.get(phone.id);
     all.every.add(this);
@@ -112,7 +113,7 @@ class Live {
     this.wire = w;
     this.wire.onEnd(() => this.leave("not-running"));
     await this.all.trial?.ready(this.wire.version);
-    await this.wire.events((type) => { if (["finished", "removed", "lost", "restarted", "missed"].includes(type)) this.ended(type); else if (type === "status") this.asked?.stir(); }, this.session);
+    await this.wire.events((type) => { if (["finished", "removed", "lost", "restarted", "missed"].includes(type)) this.ended(type); else if (type === "status") { this.asked?.stir(); this.hears?.({ event: "status" }); } }, this.session);
   }
   // What a call needs to know of it. is: the engine's word. named: the agent as the engine has it. One behind a wrapper, or
   // that began just now, only `ps` tells.
@@ -178,7 +179,7 @@ class Live {
     return may;
   }
   out(kind, payload) { this.pass(() => this.line.send(kind, payload)); }
-  say(o) { if (!this.alone) this.pass(() => this.line.say({ ...o, session: this.session, made: this.made })); }
+  say(o) { if (this.hears) this.hears(o); else if (!this.alone) this.pass(() => this.line.say({ ...o, session: this.session, made: this.made })); }
   pass(fn) {
     if (this.over || this.line.over) return;
     const may = this.held.length ? undefined : this.allowed();
@@ -261,6 +262,15 @@ class Live {
     if (!this.alone) this.out(MARK, Buffer.concat([u32(n), Buffer.from([whole ? 1 : 0])]));
     return n;
   }
+  // For one that stands without a picture: a mark that counts for this reading (asked.js), or 0 once it's over.
+  markOf({ text: _text, pic: _pic, rows, ...now }) {
+    if (this.over || !this.asked) return 0;
+    this.asked.is = { ...now, rows: now.name === "unknown" ? rows : null };
+    const n = this.mark(), at = this.all.now();
+    (this.sent ??= []).push([n, at]);
+    while (at - this.sent[0][1] > KEPT) this.marks.by.delete(this.sent.shift()[0]);
+    return n;
+  }
   // The next moment at which a mark may be due.
   arm() {
     clearTimeout(this.timer);
@@ -326,6 +336,7 @@ class Live {
   // prompt: also whether a plain terminal's shell stands at its prompt, when the engine still names another program: it
   // stands there alone twice, and edits a line at the second look, which is the one that counts.
   async stand(prompt = false) {
+    if (this.talk) return this.talk.stand(this);
     if (!this.asked) {
       const ask = () => Promise.all([this.wire.get(this.session), this.front.look()]);
       let [is, front] = await ask();
@@ -399,7 +410,7 @@ class Live {
     if (this.line.over) return this.leave(null);
     if (this.early || this.allowed() !== true || this.last) return;
     this.program();
-    if (!second || this.alone) return;
+    if (!second || (this.alone && !this.hears)) return;
     // Also the same agent started anew takes no key (acts.js), and the engine may still name it by the old one's report.
     // Once two looks in a row saw another process (in one it may be there for a moment only), confirm() says it.
     const there = this.all.gate.sessionAt(this.session, this.made);
@@ -409,8 +420,8 @@ class Live {
     if (this.T && !this.T.over) this.all.fits.hold(this).catch(() => {}); // the Mac may have given it another size since
     const t = this.mayType();
     if (t.ok !== this.typing.ok || t.why !== this.typing.why) { this.typing = t; this.say({ event: "typing", ...t }); }
-    const c = this.all.colors(), text = JSON.stringify(c);
-    if (this.colored !== text) this.say({ event: "colors", ...c });
+    const c = this.alone ? null : this.all.colors(), text = JSON.stringify(c);
+    if (c && this.colored !== text) this.say({ event: "colors", ...c });
     this.colored = text;
     // One the engine doesn't know of: only `ps` sees it end.
     if (this.agent !== null && this.named === null && !this.changed) this.front.look().then((f) => { if (f && !f.agent && !this.over && !this.changed) { this.changed = true; this.say({ event: "program", app: null }); } }, () => {});
@@ -431,6 +442,8 @@ class Live {
     this.early = null;
     this.all.every.delete(this);
     if (this.all.by.get(this.line) === this) this.all.by.delete(this.line);
+    this.unhook?.();
+    this.hears?.({ event: "over", word });
     if (!word || this.alone) {} else if (cut) this.line.cut(word); else this.line.end(word);
     // A message that's behind its text is finished first, and it's seen how it, an answer or Interrupt ended (tell.js).
     this.left = (async () => { try { await this.enter; await this.all.fits.release(this); await this.proof; } finally { this.wire?.close(); } })().catch(() => {});
@@ -454,9 +467,10 @@ export function colorsOf(text) {
 export class Lives {
   // gate; socket(): the engine's; refuses(phone id): the word for a phone that may not come in any more, or null; typing():
   // { ok, why }; colorsFile; fits: fit.js; trial: trial.js.
+  // chat: chatlive.js, which conversation a session holds and what it asks as a chat shows it; null without chats.
   // reports(session), questions(session): engine.js. did({ phone, name, kind, session, made, is }): something a phone did, never with a text.
-  constructor({ gate, socket, refuses, typing, colorsFile, fits, trial = null, reports = () => "", questions = () => 0, did = () => {}, now = Date.now, log = () => {} }) {
-    Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now) });
+  constructor({ gate, socket, refuses, typing, colorsFile, fits, trial = null, reports = () => "", questions = () => 0, chat = null, did = () => {}, now = Date.now, log = () => {} }) {
+    Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, chat, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now), firsts: new Map() });
     gate.add("open", "session", (phone, a, line) => this.open(phone, a, line), (line, ok, word) => { const v = this.by.get(line); if (ok) { v?.begin(); if (v && !v.listed) { v.listed = true; this.tell(v.phone, "open", v); } } else if (v?.early && word !== "busy") v.leave(null); })
       .add("outcome", "none", (phone, a) => { if (!Numbers.good(a.n)) throw no("failed", "not a number of ours"); return this.numbers.ask(phone.id, a.n); });
     gate.add("fit", "session", (phone, a, line) => this.fit(phone, a, line));
@@ -466,14 +480,14 @@ export class Lives {
     } });
     gate.add("asks", "session", (phone, a, line) => this.asks(phone, a, line), null, true).add("pin", "session", (phone, a, line) => this.pin(phone, a, line));
     const marked = (a) => { if (!Number.isInteger(a.mark)) throw no("failed", "no mark"); }, words = (t) => { if (typeof t !== "string") throw no("failed", "no words"); if (Buffer.byteLength(t) > LONGEST_PASTE) throw no("too_long"); };
-    this.act("answer", answer, { check: (a) => {
+    this.act("answer", answer, { talks: true, check: (a) => {
       marked(a);
       if (typeof a.q !== "string" || !a.q) throw no("failed", "no question");
       if (a.own !== undefined) words(a.own);
       if (a.submit !== true && a.own === undefined && !Number.isInteger(a.option)) throw no("failed", "no answer");
     } });
-    this.act("message", message, { check: (a) => { marked(a); words(a.text); if (![undefined, null, "both", "aside"].includes(a.onto)) throw no("failed", "onto what"); } });
-    this.act("interrupt", interrupt, { check: marked });
+    this.act("message", message, { talks: true, check: (a) => { marked(a); words(a.text); if (![undefined, null, "both", "aside"].includes(a.onto)) throw no("failed", "onto what"); } });
+    this.act("interrupt", interrupt, { talks: true, check: marked });
     gate.turn = (call, a, line, fn) => this.turn(call, a, line, fn);
     gate.onOff(() => { for (const v of [...this.every]) v.look(false); });
   }
@@ -504,19 +518,52 @@ export class Lives {
   //   why(mark, is, front): acts.js whyNot(). agent(live, mark, is): this call's own check for an agent's session.
   //   done(): nothing more will be typed, so the next in the queue may go, though what became of it isn't known yet. That's
   //   so at once for a number that was here before and whose end is still awaited.
-  act(name, fn, { check = () => {}, open = false, agent = null } = {}) {
+  // talks: it may come out of a chat, and then says which conversation (conv, null for none yet). It goes into the one that
+  // stands for that chat on its line, whose marks these are, and nowhere else (acts.js Talk).
+  act(name, fn, { check = () => {}, open = false, agent = null, talks = false } = {}) {
     this.gate.add(name, "session", async (phone, a, line) => {
       if (!Numbers.good(a.n)) throw no("failed", "not a number of ours");
       check(a);
+      const talk = talks && a.conv !== undefined ? new Talk(this, line, name, a) : null, at = this.now();
+      if (talk && a.conv !== null && (typeof a.conv !== "string" || !a.conv || a.conv.length > 200)) throw no("failed", "not a conversation");
       const done = () => { this.loose.add(a); this.places.get(a)?.(); };
       if (this.numbers.awaited(phone.id, a.n)) done();
       let first = false;
-      const said = await this.numbers.take(phone.id, a.n, () => { first = true; return this.with(phone, a, line, open, (v) => fn(v, a, { why: (mark, is, front) => whyNot(v, mark, is, front, agent), done })); });
+      const said = await this.numbers.take(phone.id, a.n, () => { first = true; const how = (v, over = done) => fn(v, a, { why: (mark, is, front) => whyNot(v, mark, is, front, agent), done: over }); return talk ? this.talked(phone, a, line, talk, done, how) : this.with(phone, a, line, open, (v) => how(v)); });
       if (first) this.tell(phone, name, a, said.is);
+      if (first && talk && name === "message" && said.is === "in") try { this.chat.went({ id: phone.id, name: phone.name }, talk.session, { n: a.n, text: a.text, at }); } catch (e) { this.log("a message that went in:", e?.name ?? "?"); }
+      if (talk) return said;
       if (said.is !== "in" && !this.loose.has(a)) this.shown(line, a)?.deafen();
       return said;
-    }, (line, ok, _word, a) => { const v = this.shown(line, a); if (!v || v.over || v.early) return; if (!ok && !this.loose.has(a)) v.deafen(); v.mark(); }, true);
+    }, (line, ok, _word, a) => { if (talks && a.conv !== undefined) return line.stood?.get(keyOf(a))?.hears({ event: "acted" }); const v = this.shown(line, a); if (!v || v.over || v.early) return; if (!ok && !this.loose.has(a)) v.deafen(); v.mark(); }, true);
   }
+  // Such an act has that session to itself until it types nothing more: only so long does what it asks count there.
+  async talked(phone, a, line, talk, done, how) {
+    const v = line.stood?.get(keyOf(a));
+    if (!this.chat || !v || v.over || line.over || this.refuses(phone.id)) return notIn("late");
+    const free = () => { if (v.talk === talk) v.talk = null; };
+    talk.live = v;
+    v.talk = talk;
+    try { return await how(v, () => { free(); done(); }); } finally { free(); }
+  }
+  // One that stands for a session a line follows as a chat: nobody draws it, and it's looked at by whoever had it made. It
+  // ends with the line, a switch, its session and unstand(). reads: its own reader (asked.js). hears(event): the engine's
+  // word (status), an act that ended (acted), another program, typing, and its end (over); nothing of it goes to the phone.
+  // A second one for the same session takes the first one's place.
+  async stand(line, phone, { session, made }, { reads = null, hears = () => {} } = {}) {
+    if (line.over || this.refuses(phone.id)) throw no("not_there");
+    const v = new Live(this, phone, line, session, made, true), end = () => v.leave(null);
+    Object.assign(v, { reads, hears: (e) => { try { hears(e); } catch (x) { this.log("a chat's session:", x?.name ?? "?"); } } });
+    v.unhook = () => { line.ends = line.ends.filter((x) => x !== end); if (line.stood?.get(v.key) === v) line.stood.delete(v.key); };
+    line.onEnd(end);
+    try { await v.begins(); if (v.over || !v.asked) throw no("not_there"); } catch (e) { end(); throw e; }
+    const all = (line.stood ??= new Map()), was = all.get(v.key);
+    all.set(v.key, v);
+    if (was) this.unstand(was);
+    return { live: v }; // not bare: a Live has a then() of its own, which an await would call
+  }
+  // What was sent before that still goes in.
+  unstand(v) { return this.queues.run(v.key, () => { v.leave(null); }); }
   tell(phone, kind, { session, made }, is = "in") { try { this.did({ phone: phone.id, name: phone.name, kind, session, made, is }); } catch (e) { this.log("what a phone did:", e?.name ?? "?"); } }
   // A key went in while something was asked: what was seen before it is old for everyone who has the session open.
   // turns: of the wheel, which are counted apart, because an answer that names its row needn't wait for them.

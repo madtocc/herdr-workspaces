@@ -18,6 +18,7 @@ import * as codex from "./chatcodex.js";
 import * as codexOpen from "./chatcodexopen.js";
 import * as agy from "./chatagy.js";
 import * as pi from "./chatpi.js";
+import { came, tailOf } from "./chatend.js";
 import { AgyBeside, ClaudeBeside, claudeFolders, codexFolders, piFolders } from "./chatwhere.js";
 import { find } from "./chatfind.js";
 import { offered, open, picture, placed, restOf, sealed } from "./chatopen.js";
@@ -25,6 +26,7 @@ import { Flows } from "./chatflow.js";
 import { endsOf } from "./chatheld.js";
 import { Rows } from "./chatrows.js";
 import { isSecretName, mask } from "./secret.js";
+import { fit, tidy } from "./smaller.js";
 
 const FLAG = "read-chats";
 const HELD = 4;               // conversations at a time
@@ -234,7 +236,7 @@ export class Reader {
 const number = (x, most) => (Number.isFinite(x) ? Math.max(1, Math.min(most, Math.floor(x))) : most);
 
 const SHOWS = new Set(["chat_step", "chat_text"]); // where the person can tap Show
-const INSIDE_ONLY = new Set(["folders", "picture"]); // they answer the worker with whole paths, which no phone gets
+const INSIDE_ONLY = new Set(["folders", "picture", "tail"]); // they answer the worker with whole paths and open words, which no phone gets
 
 // What the worker may ask. Each gets the conversation, its question, and whether it's read to its end. Whatever they answer
 // leaves through sealed(), in ask() above. spots: the folders of the workspace, as in chatopen.js.
@@ -243,10 +245,12 @@ const INSIDE_ONLY = new Set(["folders", "picture"]); // they answer the worker w
 // a word: the conversations that any row of this one ever named, so it can say with `known.hold` which of them none may, and
 // ask again. A `changed` may be only because of that.
 const CALLS = {
-  // The newest end, what changed since the number the phone has, or the part at a row.
+  // The newest end, what changed since the number the phone has, or the part at a row. went: messages of phones, and `came` says
+  // which of them it has (chatend.js), once it's read to its end.
   chat(c, a, whole, _reader, sure) {
     const { rows } = c, most = number(a.most, ROWS);
-    const said = (x) => ({ conv: a.conv, n: rows.n, all: false, from: null, older: null, newer: null, rows: [], unread: rows.unread ?? [], odd: c.odd, state: null, ...x, rows: placed(c, x.rows ?? [], a.spots), beside: rows.beside(x.rows ?? []) });
+    const its = whole && Array.isArray(a.went) ? { came: came(rows, a.went) } : null; // first: a row may be another one by it
+    const said = (x) => ({ conv: a.conv, n: rows.n, all: false, from: null, older: null, newer: null, rows: [], unread: rows.unread ?? [], odd: c.odd, state: null, ...x, rows: placed(c, x.rows ?? [], a.spots), beside: rows.beside(x.rows ?? []), ...its });
     // The file was replaced since the phone's number: a row of the same name is another one now.
     const dated = Number.isFinite(a.since), anew = c.anewAt !== undefined && dated && a.since >= c.began && a.since < c.anewAt;
     // `before`, `after` or `around` a row.
@@ -291,6 +295,8 @@ const CALLS = {
     const at = row == null ? c.rows : c.rows.placeOf(row);
     return { now: at?.folder ?? null, began: c.rows.began, branch: at?.branch ?? null };
   },
+  // For the worker alone: its end, with the words open (chatend.js).
+  tail: (c, { conv }) => tailOf(c, conv.slice(0, conv.indexOf(":"))),
   // A picture (chatopen.js). It's open from then on, whatever becomes of the conversation, until PIECES.close.
   async picture(c, { pic, show }, _whole, reader) {
     const { pictures } = reader;
@@ -316,6 +322,17 @@ const PIECES = {
     if (!p?.check) throw no("failed");
     return p.check();
   },
+  // The same picture as it goes to the phone (smaller.js): what's said of it. From then on the bytes are those.
+  async fit(reader, { n, most }) {
+    const p = reader.pictures.get(n);
+    if (!p?.read) throw no("failed");
+    const { head, read, close } = await fit({ size: p.head.size, read: p.read }, most, reader.home);
+    if (!read) return head;
+    if (reader.pictures.get(n) !== p) { close(); throw no("failed"); } // the phone stopped it meanwhile
+    p.close();
+    reader.pictures.set(n, { read, close, check: () => null });
+    return head;
+  },
   close(reader, { n }) { const p = reader.pictures.get(n); reader.pictures.delete(n); p?.close(); return true; },
 };
 
@@ -330,6 +347,7 @@ function run({ home, limits, times }) {
   const bad = (e) => { try { say({ log: `reading conversations ended: ${place(e)}` }); } catch {} end(1); };
   process.on("uncaughtException", bad).on("unhandledRejection", bad);
   process.stdout.on("error", () => process.exit(0));
+  tidy(home);
   const reader = new Reader({ home, say, end, limits, times });
   // Each question begins by itself, so what one does in one go is never mixed with another's.
   lines(process.stdin, (m) => setImmediate(answer, m));
@@ -402,7 +420,8 @@ export class Reading {
   // Where the agent was at this row (null: where it is now): { now, began, branch }, whole paths. Never for a phone.
   async folders(conv, row = null) { const { now, began, branch } = await this.ask("folders", { conv, row }); return { now, began, branch }; }
 
-  // A picture of a conversation, as bytes.js takes it: { head, at, own, read(at, most), check(), close() }. at: where it lies on
+  // A picture of a conversation, as bytes.js takes it: { head, at, own, fit(most), read(at, most), check(), close() }. fit(): made
+  // for a screen with `most` pixels on its long side, or null for as it is; answers what's said of it then. at: where it lies on
   // the disk, or null, own: in the agent's own folder for it; that stays inside the Mac, too. Four at most are open, a fifth is `busy`; each until close().
   async picture({ conv, pic, show = false, known, read }) {
     const { n, head, at, own, opened } = await this.ask("picture", { conv, pic, show, ...(known && { known }), ...(read && { read }) }), child = this.child;
@@ -410,6 +429,7 @@ export class Reading {
     const of = (what, args) => (open && child && this.child === child ? this.ask(what, { n, ...args }) : Promise.reject(no("failed"))); // it went with its process
     return {
       head, at, own, opened,
+      fit: (most) => of("fit", { most }),
       read: async (from, most) => Buffer.from(await of("read", { at: from, most }), "base64"),
       check: () => of("check"),
       close: () => { const p = of("close").then(() => {}, () => {}); open = false; return p; },

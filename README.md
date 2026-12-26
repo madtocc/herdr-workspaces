@@ -853,11 +853,11 @@ ours at the end, after Privacy:
 - **Phone** (macOS, experimental, off until you turn it on): Herdr on your phone,
   the Mac's part. The app isn't public yet, so without it the page does nothing for
   you. With it, a phone shows what waits for you and your workspaces' briefs, specs,
-  decisions and files, finds every agent's conversations and what they cost, reads one of
-  Claude Code, Codex, Antigravity or Pi back as a chat with its steps and changes and
-  follows it while its agent works, opens a session live, types into it, answers its
-  agent, and accepts, declines or asks for changes to a spec or decision, also with
-  Herdr's window closed.
+  decisions and files, finds every agent's conversations and what they cost, reads one
+  of Claude Code, Codex, Antigravity or Pi back as a chat with its steps and changes and
+  follows it while its agent works, answers that agent or writes to it from the chat,
+  opens a session live, types into it, and accepts, declines or asks for changes to a
+  spec or decision, also with Herdr's window closed.
   It also shows a workspace's settings, and changes its name, color, group, place in the
   list, whether it's hidden and which projects show in the sidebar. With Face ID it also
   changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
@@ -879,6 +879,9 @@ ours at the end, after Privacy:
   - **Keys stay hidden**: in a chat, what looks like a key is dots, and what an agent
     did with a file like `.env` is locked, until you tap Show on the phone. That goes by
     the file's name and the key's form: a password in a plain sentence isn't known as one.
+  - **An answer from a chat counts only for what the phone showed**: if the agent asks
+    something else by then, or its session went on in another conversation, nothing goes
+    in. A question that can't be shown whole is answered in the terminal.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things, never what was typed.

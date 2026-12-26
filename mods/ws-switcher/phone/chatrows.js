@@ -376,6 +376,9 @@ export class Rows {
     const free = this.queue.filter((q) => !q.came && !q.quiet), x = free.find((q) => q.words === words) ?? free.find((q) => !q.words); if (x) { x.came = true; x.words = words; this.dirtyQueue = true; }
   }
 
+  // It came from a phone (chatend.js came()), so it's the person's, whoever the file says put it in.
+  owned(x) { if (x.is !== "put") return; const { text, more, masked, pics } = x.row; x.is = "me"; x.row = { text, more, masked, pics }; this.touch(x.turn); }
+
   // ---- texts ----
 
   text(whole, most) {

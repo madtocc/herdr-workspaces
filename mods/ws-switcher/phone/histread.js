@@ -53,7 +53,7 @@ const OF_ONE = /(\.sqlite|\.db)(-wal|-shm|-journal)?$/;
 
 export class HistRead {
   // ties: ties.js, which gets the rows. on(): whether History is on in the Mac's Settings. followed(): whether a line
-  // follows it now. onChange(): the rows, or what's said of the reading, changed. onDoubt(): which are in doubt was looked at.
+  // follows it now. onChange(): the rows, or what's said of the reading, changed. onDoubt(codex): which are in doubt was looked at. codex: one of Codex's is new here.
   // times, scan: for a test.
   constructor({ home, node = process.execPath, ties, on = () => true, followed = () => false, onChange = () => {}, onDoubt = () => {}, log = () => {}, scan = null, times = {} }) {
     Object.assign(this, { home, node, ties, on, followed, onChange, onDoubt, log, scan, dir: `${home}/.herdr/phone/history`, t: { apart: APART, again: AGAIN, longest: LONGEST, packing: PACKING, ...times } });
@@ -170,7 +170,7 @@ export class HistRead {
       this.onChange();
     }).finally(() => { if (this.checking === mine) this.checking = null; }));
   }
-  doubt(set) { this.turn++; this.ties.doubt(set); this.onDoubt(); }
+  doubt(set, codex = false) { this.turn++; this.ties.doubt(set); this.onDoubt(codex); }
   // Those of the rows whose files aren't as they were then, or that have a new one. When that can't be told, all of them. While a
   // folder is closed to this program, what's in there stays as it was read last: a session that takes one up still says where. Once
   // that's another agent's, or no longer, one read says so.
@@ -329,6 +329,7 @@ export class HistRead {
     this.later = Number.isSafeInteger(done.later) ? done.later : this.late.size;
     // Packed ones that this Node can't unpack are said once for the agent, whichever they are.
     if (this.packed.size && !this.missing.some((m) => m.agent === "codex")) this.missing.push({ agent: "codex", why: "node" });
+    const codex = list.some((r) => r.conv.startsWith("codex:") && !this.ties.by.has(r.conv));
     this.ties.rows(list, gone, whole);
     this.counted = false;
     // One that was packed, or went on, since the run began its work wasn't tried yet.
@@ -339,7 +340,7 @@ export class HistRead {
     for (const agent of bad) if (agent in IN_DATABASE) asRead[agent] = this.asRead[agent]; else if (agent === "claude") asRead.at = this.asRead.at;
     this.asRead = asRead;
     try { write(`${this.dir}/asread.json`, JSON.stringify(asRead)); } catch (e) { this.log("history/asread.json:", place(e)); }
-    this.doubt(new Set());
+    this.doubt(new Set(), codex);
     if (bad.size) this.check(bad);
     if (list.length || gone.length) this.changed++;
   }

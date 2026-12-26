@@ -120,6 +120,7 @@ async function submits(hand, agent, now, first) {
   if (agent !== "claude") return notIn("keys");
   if (!first(TAB)) return notIn("late");
   const then = await hand.after(now);
+  if (q.submit.label === "Next") return taken(hand.live, now, then); // one of several: Tab goes on, with these ticks
   return on(then, now) && then.q.submit?.picked && sameTicks(q, then.q) ? enters(hand, then) : UNSURE;
 }
 
@@ -188,8 +189,9 @@ export async function message(live, { mark, text, onto = null }, { done }) {
   let said = clean(text), free;
   if (/(^|\s)@\S*$/.test(said)) said += " ";
   if (!said.trim()) return notIn("refused");
+  const { talk } = live;
   let T, front, l;
-  try { await live.sure(); T = await live.typist(); front = await live.front.look(); l = await lineNow(live); } catch { return notIn("late"); }
+  try { await live.sure(); T = await live.typist(); front = await live.front.look(); if (talk) await talk.look(); l = await lineNow(live); } catch { return notIn("late"); }
   if (barred(live)) return notIn("late");
   if (!l) return notIn("changed");
   const check = (now, f) => live.whyNot(mark, now.is, f, (_live, m) => meant(live, m, now)), why = check(l.now, front), enter = keyOf(l.now.is.submit, ENTER);
@@ -207,7 +209,7 @@ export async function message(live, { mark, text, onto = null }, { done }) {
     else {
       if (!live.allowed() || !T.write(Buffer.from(STASH))) return notIn("late");
       try {
-        for (const by = Date.now() + HOLDS; ; ) { await wait(LOOK); front = await live.front.look(); l = await lineNow(live); if (l?.line?.empty || Date.now() > by) break; }
+        for (const by = Date.now() + HOLDS; ; ) { await wait(LOOK); front = await live.front.look(); if (talk) await talk.look(); l = await lineNow(live); if (l?.line?.empty || Date.now() > by) break; }
       } catch { return UNSURE; }
       if (barred(live) || !l?.line?.empty || gone(live, l.now.is, front) !== null) return UNSURE;
     }
@@ -226,16 +228,23 @@ export async function message(live, { mark, text, onto = null }, { done }) {
       // A busy one draws later. Only a text that was seen in the line can be seen to leave it.
       for (const by = Date.now() + HOLDS; ;) { a = await stood(live, agent, l, `${had ?? ""}${said}`); await wait(LOOK); if (!a.clear || a.there || Date.now() > by) break; }
       const s = await live.stand(), may = live.all.gate.may(live.session, live.made);
+      const other = gone(live, s.is, s.front);
+      // The agent ended: its text went with it, and nobody asks.
+      if (other === WHY.program) return UNSURE;
       // A question that opened meanwhile would be answered by the Enter. So it isn't pressed, and the text stands there.
       if (!a.clear || !(s.now.q === null || same(a.now, s.now)) || s.is.report?.state === "blocked" && l.now.is.report?.state !== "blocked") return STANDS("question");
-      const other = gone(live, s.is, s.front);
-      if (other !== null) return other === WHY.program ? UNSURE : STANDS(WORD[other]);
+      // In another conversation the line may have been emptied.
+      if (other !== null) return other === WHY.conversation && !a.there ? UNSURE : STANDS(WORD[other]);
       if (may !== true || away(live) || old(live, mark) || !T.write(Buffer.from(enter))) return STANDS("late");
+      const at = Date.now();
+      if (talk) talk.entered();
+      const stays = talk ? talk.stays(at) : true;
       free();
       await live.wire.get(live.session);
       await drawn();
       done();
-      return await sent(live, s.now, aside ? draft : null, a, said);
+      const became = await sent(live, s.now, aside ? draft : null, a, said);
+      return became.is !== "in" || await stays ? became : UNSURE;
     } catch { return UNSURE; } finally { free(); }
   })();
   return seen(live, proof);
@@ -274,6 +283,8 @@ async function sent(live, was, back, stood, said) {
     if (there && (l.line.empty || (!twin && returned(l.line)))) return l.now.came === was.came ? IN : UNSURE;
     there ||= !l.line.empty;
   }
+  // It said since the look before that it asks: the Enter may have answered that, and then something did go in.
+  if (l && l.now.came !== was.came) return UNSURE;
   const left = l?.line?.empty === false && !returned(l.line) ? l.line : null;
   return left && (left.text === null || left.text === stood.text || bare(left.text).includes(bare(said))) ? STANDS("changed") : UNSURE;
 }

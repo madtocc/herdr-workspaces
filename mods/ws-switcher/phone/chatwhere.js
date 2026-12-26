@@ -128,10 +128,28 @@ export class ClaudeBeside {
 }
 
 // Antigravity's list of conversations has the folders of each one. It's asked again once something was written in it.
+// The folders of one that History hasn't read, for holds.js, or null: the list doesn't have it yet, or another one
+// started it, and then who may see it is History's to find out.
+const NEW = new Map();
+export async function agyNew(home, id) {
+  const file = `${home}/.gemini/antigravity-cli/conversation_summaries.db`, stamp = stampsOf(file), had = NEW.get(id);
+  if (had?.stamp === stamp) return had.folders;
+  if (!stat(file) || !/^[0-9a-f-]{36}$/.test(id)) return null;
+  const rows = await ask(file, `select workspace_uris, parent_conversation_id, nesting_depth from conversation_summaries where conversation_id = '${id}'`), [r] = rows ?? [];
+  if (!rows) return null;
+  let uris = [];
+  try { uris = JSON.parse(r?.workspace_uris || "[]"); } catch {}
+  const all = r && !r.parent_conversation_id && !(r.nesting_depth > 0) ? [...agyFolders(uris, `${home}/.herdr/agy`)] : [], folders = all.length ? all : null;
+  NEW.delete(id);
+  NEW.set(id, { stamp, folders });
+  if (NEW.size > 50) NEW.delete(NEW.keys().next().value);
+  return folders;
+}
+const stampsOf = (file) => [file, `${file}-wal`].map((f) => { const s = stat(f); return s?.size ? stampOf(s) : ""; }).join("\n");
 export class AgyBeside {
   constructor(home, id) { Object.assign(this, { home, id, stamp: null, rules: new Map() }); }
   async look() {
-    const file = `${this.home}/.gemini/antigravity-cli/conversation_summaries.db`, stamp = [file, `${file}-wal`].map((f) => { const s = stat(f); return s?.size ? stampOf(s) : ""; }).join("\n");
+    const file = `${this.home}/.gemini/antigravity-cli/conversation_summaries.db`, stamp = stampsOf(file);
     if (stamp === this.stamp || !stat(file) || !/^[0-9a-f-]{36}$/.test(this.id)) return NONE;
     const rows = await ask(file, `select workspace_uris from conversation_summaries where conversation_id = '${this.id}'`);
     if (!rows) return NONE; // the next answer asks again

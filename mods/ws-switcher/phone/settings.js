@@ -18,6 +18,7 @@ const AGAIN = 15000;    // an answer that a phone has is made again this often: 
 const STATUS = 60000;   // how old what herdr-ws-spec said may get while none of its files changed
 const RETRY = 2000;     // it's asked again so soon after it failed
 const SOON = 1500;      // ms an answer waits for it, or for the lists of specs. Then it goes without, and a nudge follows
+const FOLDERS = 5000;   // the longest it waits until the folders are read
 const WITHIN = 10000;   // the longest it may take
 const MOST = 8 << 20;   // a longer text isn't read: its size says enough
 export const MAC = ["root", "folder_elsewhere", "account_add", "account_remove"]; // what only the Mac can change
@@ -30,7 +31,7 @@ export class Settings {
   // or null (change.js). face(phone): whether that phone asks for Face ID, null when that can't be read. phoneOf(id): its record as it is
   // now, null for one that isn't on the list. onChange(ws id): the nudge.
   constructor({ homes, gate, papers, rows = () => null, back = () => null, face = (p) => (p ? p.face !== false : null), phoneOf = () => null, log = () => {}, onChange = () => {}, times = {} }) {
-    Object.assign(this, { homes, gate, papers, rows, back, face, phoneOf, log, onChange, home: homes.home, times: { again: AGAIN, soon: SOON, ...times }, kept: new Map(), said: new Map(), texts: new Map() });
+    Object.assign(this, { homes, gate, papers, rows, back, face, phoneOf, log, onChange, home: homes.home, times: { again: AGAIN, soon: SOON, folders: FOLDERS, ...times }, kept: new Map(), said: new Map(), texts: new Map() });
   }
   forget() { this.kept.clear(); this.said.clear(); this.texts.clear(); }
 
@@ -79,7 +80,10 @@ export class Settings {
       const stamps = this.stamps(def, now, world);
       if (k.checks || !k.phones.size || (stamps === k.stamps && !k.dirty && at < k.due && Math.abs(at - k.made) < this.times.again)) continue;
       Object.assign(k, { stamps, dirty: false, checks: true, made: at });
-      this.check(id, k).catch((e) => { if (e?.word !== "not_there") this.log(`the settings of ${id}:`, String(e?.stack ?? e)); }).finally(() => { k.checks = false; });
+      this.check(id, k).catch((e) => {
+        if (e?.word === "busy") k.dirty = true; // looked at again with the next look
+        else if (e?.word !== "not_there") this.log(`the settings of ${id}:`, String(e?.code ?? e?.message ?? e)); // the words of an error with a code have a path in them
+      }).finally(() => { k.checks = false; });
     }
   }
   async check(id, k) {
@@ -98,7 +102,16 @@ export class Settings {
   // --- the answer ---
 
   // { all: what every phone gets, due: when it changes by itself }
+  // The folders may still be read for the first time, or be other ones by the time all the rest is there: then it's made anew.
   async make(id) {
+    for (const from = Date.now(); ; await new Promise((r) => setTimeout(r, 50))) {
+      const made = await this.once(id);
+      if (made) return made;
+      if (Math.abs(Date.now() - from) >= this.times.folders) throw no("busy", "the folders are still being read");
+    }
+  }
+  // Null when its folders aren't read as they're written now.
+  async once(id) {
     await this.homes.settle(() => this.gate.look().all);
     const now = this.gate.look(), def = this.gate.ws(id, now), ctx = { gate: this.gate, homes: this.homes, now };
     const accounts = def.scratch ? null : await this.accounts(def), guide = await this.guide(def, ctx);
@@ -106,10 +119,11 @@ export class Settings {
     if (def.error) return { all: { state: "broken", scratch: false, ...this.mistake(def), name: def.id, accounts, guide }, due };
     const text = (which) => this.text(def, which, ctx);
     if (def.scratch) return { all: { state: "ok", scratch: true, name: def.name, texts: { instructions: await text("instructions"), brief: await text("brief") }, guide }, due };
-    const row = rowOf(def, now, this.homes);
+    const row = rowOf(def, now, this.homes), projects = await this.projects(def, ctx);
+    if (!projects) return null;
     return { due, all: {
       state: "ok", scratch: false, name: def.name, color: { hex: row.hex, v: def.color }, colors: PALETTE.map((v) => ({ v, hex: MARK[v] })),
-      group: row.group, groups: groupsOf(now, this.homes), place: row.place, hidden: row.hidden, projects: await this.projects(def, ctx),
+      group: row.group, groups: groupsOf(now, this.homes), place: row.place, hidden: row.hidden, projects,
       texts: { instructions: await text("instructions"), brief: await text("brief"), pr: await text("pr") }, guide, specs: await this.specs(def, now), accounts,
       root: def.root === this.home ? "~" : under(def.root, this.home) ? `~${def.root.slice(this.home.length)}` : def.root, mac: MAC,
     } };
@@ -127,7 +141,7 @@ export class Settings {
   async projects(def, ctx) {
     await projectsRead(def.id, ctx);
     const p = projectsOf(def, ctx);
-    if (!p) throw no("failed", "the folders aren't read");
+    if (!p) return null;
     const list = [];
     for (const r of p.list) list.push({ place: r.place, name: r.name, shown: r.shown, ...await this.stands(r.at), only: p.list.length === 1 });
     return { auto: p.auto, sum: p.sum, list, add: p.add.map(({ place, name }) => ({ place, name })) };

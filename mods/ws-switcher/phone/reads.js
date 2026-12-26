@@ -22,6 +22,7 @@ import { HistRead } from "./histread.js";
 import { History } from "./history.js";
 import { Names } from "./names.js";
 import { Chats } from "./chats.js";
+import { ChatLives } from "./chatlive.js";
 import { Settings } from "./settings.js";
 import { briefOf } from "./setfacts.js";
 import { parseJsonc } from "../specfacts.js";
@@ -44,10 +45,11 @@ export class Reads {
     this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs, holds: this.holds, ties: this.ties, log });
     this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { this.gate.nudge("specs", ws); this.settings.touched(ws); this.look(); } });
     this.settings = new Settings({ homes: this.homes, gate: this.gate, papers: this.papers, log, onChange: (ws) => this.gate.nudge("settings", ws) });
-    this.histread = new HistRead({ home, node, ties: this.ties, on: () => this.history.on(), followed: () => this.history.followed(), onChange: () => this.history.look(), onDoubt: () => { this.holds.again(); setImmediate(() => this.moved()); }, log, ...reading });
+    this.histread = new HistRead({ home, node, ties: this.ties, on: () => this.history.on(), followed: () => this.history.followed(), onChange: () => this.history.look(), onDoubt: (codex) => { this.holds.again(codex); setImmediate(() => this.moved()); }, log, ...reading });
     this.history = new History({ gate: this.gate, homes: this.homes, ties: this.ties, sessions: this.sessions, reading: this.histread, features: () => this.features(), ready: () => this.ready(), mistake: (def) => this.settings.mistake(def), log });
     this.names = new Names({ sessions: this.sessions, papers: this.papers });
     this.chats = new Chats({ gate: this.gate, homes: this.homes, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, history: this.history, ready: () => this.ready(), home, node, log, reading: chats });
+    this.chatlive = this.chats.lives = new ChatLives({ gate: this.gate, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, chats: this.chats, home, log });
     this.ties.unread = (conv) => this.histread.want(conv);
     this.ties.onAsked = () => this.moved();
     Object.assign(this, { home, log, linger, minute, minuteAt: 0, lines: 0, on: false, was: {}, touched: new Map() });
@@ -56,9 +58,10 @@ export class Reads {
     this.gate.running = () => this.engine.state === "running";
     this.gate.paper = (id) => this.papers.elsewhere(id);
     this.gate.onOff(() => { this.papers.look(); this.moved(); });
-    this.files = new Files({ home, appHome, homes: this.homes, gate: this.gate, engine: this.engine, sessions: this.sessions, papers: this.papers, mistake: (def) => this.settings.mistake(def), log });
+    this.files = new Files({ home, appHome, homes: this.homes, gate: this.gate, engine: this.engine, sessions: this.sessions, papers: this.papers, chats: this.chats, mistake: (def) => this.settings.mistake(def), log });
+    this.files.bytes.from("chat", (args, on, phone) => this.chats.picture(args, on, phone));
     this.homes.strays = new Strays({ homes: this.homes, fence: this.files.fence, onOther: () => setImmediate(() => this.moved()) });
-    this.gate.kind("conv", { find: async (a) => { await this.ready(); return this.ties.may(a.conv); }, may: (a, now, found) => { const c = this.ties.may(a.conv, now); return c === undefined || (!c && !found && this.chats.doubted(a.conv, now)) ? undefined : Boolean(c); } });
+    this.gate.kind("conv", { find: async (a) => (await this.chats.find({ conv: a.conv }))?.c ?? null, may: (a, now, found) => { const c = this.ties.may(a.conv, now); return c === undefined || (!c && !found && this.chats.doubted(a.conv, now)) ? undefined : Boolean(c); } });
     // A call's own `id` is its number on the line, so a spec or decision is asked for as `item`.
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
       .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return briefOf(w, { gate: this.gate, homes: this.homes, now }); })

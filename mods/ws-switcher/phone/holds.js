@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { agyNew } from "./chatwhere.js";
 import { originsOf, whoBegan, heldBy, placeAt, agentIn } from "./originfacts.js";
 import { Owed } from "./owed.js";
 
@@ -76,7 +77,7 @@ export class Holds {
   // read, a Map file -> [size, time].
   // root(conv): the conversation a sub-agent's belongs to. began(conv): when one that's read began. onChange(): who holds what is different.
   constructor({ engine, home, where = () => () => null, stand = () => ({ at: where(), seat: () => null, late: () => null }), isRead = () => true, readTo = () => 0, seen = () => new Map(), root = (c) => c, began = () => null, onChange = () => {}, log = () => {}, ask = run, env = process.env }) {
-    Object.assign(this, { engine, home, stand, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], waits: new Map(), begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), files: new Map(), read: new Map(), lookedAt: 0 });
+    Object.assign(this, { engine, home, stand, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], waits: new Map(), begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), codexN: 0, files: new Map(), read: new Map(), lookedAt: 0, agains: 0 });
     this.claudeDir = env.CLAUDE_CONFIG_DIR || `${home}/.claude`;
     this.file = `${home}/.herdr/resume/origins`;
     this.owed = new Owed(`${home}/.herdr/phone/owed.json`, log);
@@ -133,11 +134,15 @@ export class Holds {
     this.files.set(id, { file, at, wrote: Boolean(file || had?.wrote) });
     return file;
   }
+  // What a Codex holds is only asked for every CODEX, but anew when its turn or its state is another one, each second for a while when it
+  // works and holds nothing yet, and when the reader has found a Codex conversation it didn't know (again()): that one may be this
+  // session's, also behind /clear, where it holds the one before until then, and when it says nothing of its state.
   async codex_(t, fresh) {
-    const had = this.codex.get(t.id);
-    if (!fresh && had?.front === t.front && had.made === t.made && Math.abs(Date.now() - had.at) < CODEX) return had.r;
+    const had = this.codex.get(t.id), now = `${t.front} ${t.made} ${t.turn} ${t.status?.state}`, at = Date.now(), n = this.codexN, same = had?.now === now, since = same ? had.since : at;
+    const waits = t.status?.state === "working" && had?.r.is !== "sure" && !had?.r.all && Math.abs(at - since) < CODEX;
+    if (!fresh && !waits && same && had.n === n && Math.abs(at - had.at) < CODEX) return had.r;
     const r = await this.codexNow(t);
-    this.codex.set(t.id, { front: t.front, made: t.made, at: Date.now(), r });
+    this.codex.set(t.id, { made: t.made, now, since, n, at, r });
     return r;
   }
   async codexNow(t) {
@@ -173,7 +178,7 @@ export class Holds {
       const [id, said] = fs.readFileSync(`${dir}/${t.id}.session`, "utf8").split("\n"), home = `${this.home}/.gemini/antigravity-cli`;
       if (ID.test(id ?? "") && agyOwns(line, noted, id)) {
         const file = [said, `${home}/brain/${id}/.system_generated/logs/transcript.jsonl`].find((f) => f?.startsWith(`${home}/`) && !f.includes("/../") && isFile(f));
-        return { conv: `agy:${id}`, is: "sure", file: file ?? null };
+        return { conv: `agy:${id}`, is: "sure", file: file ?? null, named: await this.agyNamed(id, file) };
       }
     }
     // Its hook notes the first thing asked. Whether it has the hook at all, only the launcher's note of this start says.
@@ -181,9 +186,17 @@ export class Holds {
     return started > 0 && launched !== null && Math.abs(launched - started) < 60000 ? NONE : UNKNOWN;
   }
 
+  // The folders of one that the reader hasn't read, or has as a stub alone: its file has none, only Antigravity's list. It names a
+  // conversation some seconds after it began, and one behind /clear maybe never, and one without a title is a stub in History: it
+  // would have no chat for as long. null: the list doesn't say it either.
+  agyNamed(id, file) { return !file || this.isRead(`agy:${id}`) ? null : agyNew(this.home, id).catch(() => null); }
+
   // --- all of them ---
 
   held() { return this.list; }
+  // After /resume a Codex holds the files of both conversations, and which one it shows only its screen tells: all of them, as
+  // that session was asked last, or none when it's no such case.
+  several(id, made) { const h = this.codex.get(id); return h && h.made === made && h.r.all ? [...new Set(h.r.all.map((x) => this.root(x.conv)))] : []; }
   // What a session's record says of it, before the rule: { conv, is }.
   at(id) { return this.by.get(id) ?? null; }
   // The sessions that hold one now.
@@ -198,10 +211,11 @@ export class Holds {
   }
   // The first look since the engine answered.
   async ready() { if (this.engine.state === "running" && this.seenEra !== this.engine.era) { this.lookedAt = 0; await this.looking; await this.look(); } }
-  // Which of them the reader has read is different: whoever waits for ready() gets a new look.
-  again() { this.seenEra = null; }
+  // Which of them the reader has read is different: whoever waits for ready() gets a new look, also when one is on its way that began
+  // before. codex: it found a Codex conversation it didn't know.
+  again(codex = false) { this.seenEra = null; this.agains++; if (codex) this.codexN++; }
   async lookNow() {
-    const { engine } = this, era = engine.era;
+    const { engine, agains } = this, era = engine.era;
     if (engine.state !== "running" || !engine.spaces) return this.set(new Map(), []);
     // Another machine's ("name/t7") aren't this Mac's.
     const live = [...engine.terminals.values()].filter((t) => t.live && !t.id.includes("/"));
@@ -218,7 +232,7 @@ export class Holds {
     const ids = new Set(list.map((h) => h.conv.slice(h.conv.indexOf(":") + 1)));
     for (const id of this.files.keys()) if (!ids.has(id) && Math.abs(Date.now() - this.files.get(id).at) > 60000) this.files.delete(id);
     for (const c of this.read.keys()) if (!list.some((h) => h.conv === c)) this.read.delete(c);
-    this.seenEra = era;
+    if (agains === this.agains) this.seenEra = era;
     this.set(by, list);
     this.writeDown(by, list);
   }
@@ -233,13 +247,13 @@ export class Holds {
   }
   // Of one the reader hasn't read yet: the folders it names itself, and when it began. None while its file is too long to
   // read here: then it waits for the reader. Of one that has only gone on since it was read, only what's new is read. Only
-  // Claude's and Codex's files say them all: of the others only when it began is said, for startedBy(). size: of the file, so that it's asked for again once it's another one (histread.js). more: something else of it is new too, a sub-agent, say.
-  unread({ conv, file, at }) {
+  // Claude's and Codex's files say them all: of the others only when it began is said, for startedBy(), and Antigravity's folders when its list has them (agyNamed()). size: of the file, so that it's asked for again once it's another one (histread.js). more: something else of it is new too, a sub-agent, say.
+  unread({ conv, file, at, named = null }) {
     if (this.isRead(conv)) return {};
     const agent = conv.slice(0, conv.indexOf(":"));
     let st;
     try { st = fs.statSync(file); } catch { return {}; }
-    if (agent !== "claude" && agent !== "codex") return { size: st.size, began: Math.trunc(st.birthtimeMs) };
+    if (agent !== "claude" && agent !== "codex") return { size: st.size, began: Math.trunc(st.birthtimeMs), ...(named && { folders: [...new Set([...named, ...at])] }) };
     let r = this.read.get(conv);
     if (r?.size !== st.size || r.file !== file) {
       const from = this.readTo(conv, file), text = tail(file, from <= st.size ? from : 0, st.size);

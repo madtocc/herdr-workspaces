@@ -944,10 +944,10 @@ export class Fence {
     }
     for (const m of [this.ways, this.links]) for (const at of m.keys()) { if (m.size <= OPENED) break; m.delete(at); }
   }
+  linksTo(at) { const l = []; for (let d = at; ; d = path.dirname(d)) { if (this.links.has(d)) l.push(this.links.get(d)); if (d === "/") return l; } }
   // Whether what lies at this path is still ws's. was: the ground it was opened by, for what's closed since.
   allows(g, at, was = null) {
-    const note = this.ways.get(at), links = [];
-    for (let d = at; ; d = path.dirname(d)) { if (this.links.has(d)) links.push(this.links.get(d)); if (d === "/") break; }
+    const note = this.ways.get(at), links = this.linksTo(at);
     const more = (w) => links.flatMap((l) => closes(w, l));
     if (hasGit(at) || !inside({ ...g, off: [...g.off, ...more(g)] }, at)) return false;
     if (!was) return true;
@@ -968,7 +968,7 @@ export class Fence {
   // that rule, or the closest folder there is when it isn't there yet, and keeps what came of it. Then opens() says it
   // without waiting. A disk or a repo that doesn't answer in time leaves it untold; what it says later counts the next time.
   async learn(ws, at) {
-    const key = `${ws}\n${at}`, job = this.tryOut(ws, at).catch(() => undefined).then((is) => { this.asked.delete(key); if (is !== undefined) this.asked.set(key, is); if (this.asked.size > OPENED) this.asked.delete(this.asked.keys().next().value); });
+    const key = `${ws}\n${at}`, job = (ws ? this.tryOut(ws, at) : this.tryAlone(at)).catch(() => undefined).then((is) => { this.asked.delete(key); if (is !== undefined) this.asked.set(key, is); if (this.asked.size > OPENED) this.asked.delete(this.asked.keys().next().value); });
     let t;
     await Promise.race([job, new Promise((r) => { t = setTimeout(r, SLOW); })]);
     clearTimeout(t);
@@ -993,6 +993,39 @@ export class Fence {
   opens(ws, at) {
     const is = this.asked.get(`${ws}\n${at}`), may = this.mayRead(ws, at);
     return may && is !== true ? is : may;
+  }
+  // A picture that a conversation shows, by its real path: the same rule, for whichever workspace that's on has it. own: its agent
+  // keeps it for this very conversation, in a folder that's nobody's. Then it's enough that it's no off one's.
+  async learnShown(at, own) {
+    const late = Symbol("late"), end = this.now() + SLOW, d = this.ownerOf(at);
+    if (own) return this.learn("", at);
+    if (!d) { // nobody's, or in a worktree that isn't known yet
+      if (!this.every || Math.abs(this.now() - this.every.at) >= AGAIN) this.every = { at: this.now(), job: this.ready().catch(() => {}) };
+      let t;
+      const was = await Promise.race([this.every.job, new Promise((r) => { t = setTimeout(r, Math.max(0, end - this.now()), late); })]);
+      clearTimeout(t);
+      if (was === late) return;
+    }
+    const ws = this.ownerOf(at)?.id;
+    if (ws !== undefined && this.look().on.some((x) => x.id === ws)) await this.learn(ws, at);
+  }
+  // undefined: not to be told yet, so no.
+  shows(at, own) {
+    const w = this.kept()?.world, d = w && this.ownerOf(at);
+    if (!w) return this.look().all.unsure ? false : undefined;
+    if (d && !w.on.some((x) => x.id === d.id)) return false;
+    if (!own) return d ? this.opens(d.id, at) : false;
+    if (isDark(w, at) || this.linksTo(at).some((l) => closes(w, l).some((o) => covers(o, at)))) return false;
+    return this.asked.get(`\n${at}`);
+  }
+  // Learns the .git files on the way to one that's in no workspace's folders.
+  async tryAlone(at) {
+    const w = this.kept()?.world;
+    if (!w) return undefined;
+    const way = await atLast(async () => { const x = wayOf({ dark: w.dark, lit: w.lit, apart: w.apart, off: [] }); await learn(x, at); return x; }, lateOf, LONG);
+    if (way.stops.length) return undefined;
+    this.opened([{ at, dir: false, links: way.links }]);
+    return true;
   }
   // Whose a real path is, with the worktrees counted in: a workspace, on or off, or null.
   ownerOf(at) {

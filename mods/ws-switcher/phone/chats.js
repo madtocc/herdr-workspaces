@@ -16,6 +16,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { no, short } from "./homes.js";
+import { fenceOf } from "./fence.js";
+import { mostOf } from "./smaller.js";
 import { over } from "./chatopen.js";
 import { stretchesOf } from "./chatheld.js";
 import { Reading, readable } from "./chatread.js";
@@ -23,6 +25,8 @@ import { Reading, readable } from "./chatread.js";
 const TRIES = 4;            // times a question is asked again because other conversations are held back by now
 const QUIET = 2 * 60000;    // a file nobody's session holds and that wasn't written for so long: what runs in it has ended
 const DOUBT = 5000;         // ms a question waits for a conversation that's in doubt: that ends once it's read again
+const YOUNG = 2000;         // ms from a session's start in which nobody says that its conversation can't be told
+const UNREAD = 60000;        // ms until one that began just now has to be read for the list
 const EARLY = 5000;         // clocks, and the order of writes
 const KNOWN = 200;          // conversations of which it's remembered what was said of them
 const NODE = "22.15";       // unpacks Codex's packed conversations
@@ -43,13 +47,14 @@ export class Chats {
   // gate, homes, ties, holds, sessions, engine, history: as in reads.js. ready(): until whose a folder is and who holds what is known.
   // reading: { limits, times } of chatread.js, for a test.
   constructor({ gate, homes, ties, holds, sessions, engine, history, ready, home, node, log = () => {}, reading = {} }) {
-    Object.assign(this, { gate, homes, ties, holds, sessions, engine, history, ready, home, node, log, options: reading, r: null, hold: new Map(), speaks: new Map(), signs: new Map(), following: new Map(), lines: new Map(), asked: new WeakMap(), shown: new WeakMap(), whos: 0 });
-    this.live = () => null; // live(conversation, session): how the session stands that holds it
+    Object.assign(this, { gate, homes, ties, holds, sessions, engine, history, ready, home, node, log, options: reading, r: null, hold: new Map(), speaks: new Map(), signs: new Map(), following: new Map(), lines: new Map(), asked: new WeakMap(), shown: new WeakMap(), young: new Map(), whos: 0 });
+    this.fence = fenceOf(homes, gate, log); // the one of Files
+    this.lives = null; // chatlive.js: how the session stands that holds it, and a phone's messages (reads.js)
     gate.kind("chat", { find: (a) => this.find(a), may: (a, now, found) => this.may(a, now, found) });
     const key = (_a, on) => on.c?.conv ?? `${on.session.id} ${on.session.made}`;
     const after = (l, ok, _w, a) => this.left(l, ok, a), part = (what, keys, content) => gate.add(what, "chat", (p, a, l, on) => this.part(what, p, a, on, { ...keys(a), ...(what === "chat_find" && { who: this.who(l) }) }, content), after);
     gate.add("chat", "chat", (p, a, l, on) => this.chat(p, a, l, on), after, false, { what: "chat", key });
-    gate.add("chat_last", "chat", (p, a, _l, on) => this.last(p, a, on), after);
+    gate.add("chat_last", "chat", (p, a, l, on) => this.last(p, a, l, on), after);
     part("chat_in", (a) => ({ ...words(a, "row"), from: a.from }), (x) => x.rows.length);
     part("chat_step", (a) => ({ ...words(a, "step"), part: a.part, from: a.from, show: a.show === true }), (x) => !x.secret);
     part("chat_text", (a) => ({ ...words(a, "row"), from: a.from, show: a.show === true }), () => true);
@@ -57,7 +62,7 @@ export class Chats {
   }
   // It begins with the first question, and a new one after stop().
   get reading() { return (this.r ??= new Reading({ home: this.home, node: this.node, log: this.log, went: (conv, folders) => { for (const at of folders) this.ties.went(conv, at); }, ...this.options })); }
-  stop() { this.r?.stop(); this.r = null; for (const m of [this.hold, this.speaks, this.signs, this.following]) m.clear(); }
+  stop() { this.lives?.stop(); this.r?.stop(); this.r = null; for (const m of [this.hold, this.speaks, this.signs, this.following, this.young]) m.clear(); }
 
   // --- which one is meant ---
 
@@ -75,6 +80,7 @@ export class Chats {
       }
     }
     if (!session) return null;
+    const until = a.made + YOUNG;
     for (let i = 0; i < TRIES; i++) {
       await this.ready();
       const s = this.gate.sessionAt(a.session, a.made);
@@ -84,20 +90,31 @@ export class Chats {
       // The rule goes by the list of who holds what. Is that behind, it's made anew first, whichever the conversation is.
       if (is === "sure" && this.holds.at(a.session)?.conv !== conv && i < TRIES - 1) { this.holds.again(); continue; }
       const c = is === "sure" ? this.ties.may(conv) : null;
+      // One that began just now is unknown until the engine names its program. One that's held back waits as long. The same right after the first message.
+      if (c === null && is !== "none" && ((Date.now() < until && until - Date.now() <= YOUNG) || this.lives?.begun(session))) { i = -1; await wait(100); continue; }
       if (c !== undefined) return { c, session, is, agent: NAMES[s.agent] ?? null };
     }
     return { c: null, session, is: "unknown", agent: "claude" };
   }
-  // Whether one is held back only until it's read again. None of a workspace that's off ever is (ties.js).
-  doubted(conv, now) { return ["doubt", "later"].includes(typeof conv === "string" ? this.ties.unsure(now)?.get(familyOf(conv)) : null); }
-  // found null: before a nudge, whether the session holds one by now that the phone may have.
+  // Whether one is held back only until it's read, or read again. None of a workspace that's off ever is (ties.js).
+  doubted(conv, now) { return this.early(conv) || ["doubt", "later"].includes(typeof conv === "string" ? this.ties.unsure(now)?.get(familyOf(conv)) : null); }
+  // Whether one that a phone was given is too new to have been read for the list: once its session has gone on to another one (/clear)
+  // nothing says whose it is until then. Whoever follows hears nothing meanwhile (reads.js), and isn't forgotten.
+  early(conv) { return this.young.has(conv) && !this.ties.isRead(conv) && !this.isHeld(conv) && Math.abs(Date.now() - this.young.get(conv)) < UNREAD; }
+  // found null: before a nudge, whether the session holds none yet, or one that the phone may have.
   may(a, now, found) {
-    if (!found) { const h = this.holds.at(a.session), c = h?.is === "sure" && h.made === a.made ? this.ties.may(h.conv, now) : null; return c === undefined ? undefined : Boolean(c); }
+    if (!found) { const h = this.holds.at(a.session); return h?.is === "none" && h.made === a.made ? this.gate.may(a.session, a.made) : this.begun(a, now); }
     const c = typeof a.conv === "string" ? a.conv : found.c?.conv ?? null;
     if (typeof a.conv !== "string") { const s = this.gate.may(a.session, a.made); if (s !== true) return s; }
     if (c === null) return typeof a.conv !== "string";
     const is = this.ties.may(c, now);
     return is === undefined ? undefined : Boolean(is);
+  }
+
+  // Whether that session holds a conversation by now that the phone may have.
+  begun(a, now) {
+    const h = this.holds.at(a.session), c = h?.is === "sure" && h.made === a.made ? this.ties.may(h.conv, now) : null;
+    return c === undefined ? undefined : Boolean(c);
   }
 
   // --- what's known of it ---
@@ -186,11 +203,13 @@ export class Chats {
       const known = this.known(c), ended = this.ended(c);
       keep(this.signs, conv, JSON.stringify([known, ended]));
       try { said = await this.reading.ask(what, { ...args, conv, read: this.read(c), spots: this.spots(c, this.gate.look()), known, ended }); } catch (e) { bad = e; }
+      const { speaks, beside = {}, lies = [], ...all } = said ?? { speaks: bad.speaks };
+      await this.learn(lies);
       await this.sure();
       const now = this.gate.look(), gives = this.giver(now);
       c = this.ties.may(conv, now);
       if (!c) throw no("not_there");
-      const { speaks, beside = {}, lies = [], ...all } = said ?? { speaks: bad.speaks }, ok = this.lit(all, lies, now);
+      const ok = this.lit(all, lies);
       if (this.holdBack(conv, speaks, gives)) continue;
       if (bad) throw bad;
       if (this.off(conv)) return { off: "history" };
@@ -221,17 +240,21 @@ export class Chats {
     }
     return out;
   }
-  // Whether a picture that lies on the disk may be seen, by its folder. The one place that says so, for the rows that offer it and for
-  // the picture itself, before each piece. Only what the agent keeps for this very
-  // conversation may lie outside the folders of the workspaces that are on, and nothing in those of one that's off.
-  shows({ real, own }, now) {
-    if (!this.homes.known(now.all) || now.all.unsure) return false;
-    const whose = this.homes.owners(real, now.all).map((d) => d.id), kept = this.homes.own(real, now.all);
-    return ![...whose, ...(kept ? [kept] : [])].some((id) => now.isOff(id)) && (own === true || whose.some((id) => now.on.some((d) => d.id === id)));
+  // Whether a picture that lies on the disk may be seen goes by the rule of Files (fence.js), for the rows that offer it and for the
+  // picture itself, before each piece. Only what the agent keeps for this very conversation may lie outside the folders of the
+  // workspaces that are on. learn() finds out what shows() then says without waiting.
+  async learn(lies) {
+    const all = [...new Map(lies.map((p) => [`${p.own} ${p.real}`, p])).values()];
+    for (const until = Date.now() + DOUBT; all.length;) {
+      await Promise.all(all.map((p) => this.fence.learnShown(p.real, p.own === true)));
+      if (Date.now() > until || all.every((p) => this.fence.shows(p.real, p.own === true) !== undefined)) return;
+      await wait(50);
+    }
   }
+  shows({ real, own }) { return this.fence.shows(real, own === true) === true; }
   // An answer with only the pictures that may be seen. lies: chatopen.js.
-  lit(said, lies, now) {
-    const dark = lies.filter((p) => !this.shows(p, now));
+  lit(said, lies) {
+    const dark = lies.filter((p) => !this.shows(p));
     if (!dark.length) return said;
     const but = (x, gone) => (gone.length ? { ...x, pics: Array.isArray(x.pics) ? x.pics.filter((p) => !gone.some((d) => d.pic === p.pic)) : x.pics - gone.length } : x);
     return said.rows ? { ...said, rows: said.rows.map((r) => but(r, dark.filter((d) => d.row === r.id))) } : but(said, dark);
@@ -246,9 +269,9 @@ export class Chats {
 
   // What's said instead of an answer where there's no chat. alone: only a session was named, so a conversation that a phone may
   // not have by now is one that nobody can tell.
-  async told(args, on, fn) {
+  async told(args, on, fn, empty = () => ({ none: "empty" })) {
     const alone = typeof args.conv !== "string";
-    if (!on.c) return on.is === "none" ? { none: "empty", live: this.live(null, on.session), unread: [] } : { none: on.agent ? "unknown" : "agent" };
+    if (!on.c) return on.is === "none" ? empty() : { none: on.agent ? "unknown" : "agent" };
     try { return await fn(on.c.conv); } catch (e) {
       if (alone && (e?.word === "not_there" || !this.ties.may(on.c.conv))) { on.c = null; return { none: "unknown" }; }
       if (e?.word === "unreadable") return { none: "unreadable" };
@@ -272,15 +295,19 @@ export class Chats {
   // A search goes on for the line that asked.
   who(line) { return String((this.of(line).who ??= ++this.whos)); }
 
-  // The words a turn ended with last, in the conversation this session holds.
-  async last(phone, args, on) {
-    const ok = await this.told(args, on, (conv) => this.ask("chat_last", conv, {}, (said, c) => {
-      if (said.none) return said;
-      const { state } = this.engine.terminals.get(on.session?.id)?.status ?? {};
-      this.leaves(args, { phone, c });
-      return { ...said, works: state === "working", asks: state === "blocked" };
-    }));
-    return ok.none === "empty" ? { none: "empty" } : ok;
+  // The words a turn ended with last, in the conversation this session holds. They count as looked at unless it works or asks, which
+  // its screen says too, for an agent that doesn't.
+  async last(phone, args, line, on) {
+    return this.told(args, on, async (conv) => {
+      const asks = on.session && this.lives ? await this.lives.asking(phone, line, on.session) : false;
+      return this.ask("chat_last", conv, {}, (said, c) => {
+        if (said.none) return said;
+        const { status: { state } = {}, turn = null } = this.engine.terminals.get(on.session?.id) ?? {};
+        this.leaves(args, { phone, c });
+        if (on.session && asks === false && !["working", "blocked"].includes(state)) this.saw(args, phone, on.session, turn);
+        return { ...said, works: state === "working", asks: state === "blocked" || asks === true };
+      });
+    });
   }
 
   async chat(phone, args, line, on) {
@@ -288,10 +315,15 @@ export class Chats {
     if (news) Object.assign(at, { busy: true, due: undefined, told: null });
     this.asked.set(args, { news });
     try {
+      const sure = on.c || on.is === "none", { stand = null, opened = null } = (sure && await this.lives?.stand(line, phone, { conv: on.c?.conv ?? null, named: on.session, news, show: args.show })) || {};
+      this.asked.set(args, { news, stand });
+      const given = (conv, said) => this.lives?.unread.given(phone, this.lives.where(conv, on.session), said) ?? { rows: said.rows, unread: said.unread };
       return await this.told(args, on, async (conv) => {
         for (let i = 0; i < TRIES; i++) {
-          let last = null;
+          let last = null, late = false;
           const make = (said, c, gives) => {
+            // A message went in since the process was asked: it couldn't say that its row is here, and both would be shown.
+            if (i < TRIES - 1 && this.lives?.unread.isMore(this.lives.where(conv, on.session), went)) { late = true; return null; }
             const one = this.next(conv, gives), id = one?.id ?? null, end = said.rows.at(-1), quiet = !said.all && !end && news;
             // Nothing new but what it goes on in: then the last row is sent once more, with that behind it, or without. What a phone
             // was told of that on another line isn't known here. So on a new one it's always sent, whatever is known of any other
@@ -300,16 +332,21 @@ export class Chats {
             if (quiet && other && !last) { last = said.n; return null; }
             if (end && said.newer === null && one && !(end.at > one.ended + EARLY)) said.rows.push({ id, k: "note", at: one.at, turn: id, what: "into", conv: one.c.conv, title: this.title(one.c) || null });
             if (news) Object.assign(at, { conv, n: said.n, into: id });
-            if (said.rows.length) this.leaves(args, { phone, c });
-            return { ...said, conv, agent: c.agent, ws: [...c.ws], title: this.title(c), outside: c.row?.outside === true, live: this.live(c, on.session) };
+            if (!this.ties.isRead(conv)) keep(this.young, conv, Date.now());
+            if (said.rows.length || opened) this.leaves(args, { phone, c, opened });
+            const { came, ...ok } = said, live = stand?.live() ?? null;
+            if (news && args.follow === true && said.newer === null && said.state !== "reading" && live?.state === "finished" && !live.ask && live.conv === null) this.saw(args, phone, live, this.engine.terminals.get(live.session)?.turn);
+            return { ...ok, ...given(conv, { rows: said.rows, unread: said.unread, came }), conv, agent: c.agent, ws: [...c.ws], title: this.title(c), outside: c.row?.outside === true, live };
           };
-          const ok = await this.ask("chat", conv, some(args, "since", "most", ...PLACES), make);
+          const went = this.lives?.unread.sent(this.lives.where(conv, on.session)) ?? [], sent = went.length ? { went } : {};
+          const ok = await this.ask("chat", conv, { ...some(args, "since", "most", ...PLACES), ...sent }, make);
+          if (late) continue;
           if (last === null) return ok;
-          const again = await this.ask("chat", conv, { most: 1 }, (said, ...more) => (said.n === last && said.rows.length ? make({ ...said, all: false, from: said.rows[0].id, older: null }, ...more) : null));
+          const again = await this.ask("chat", conv, { most: 1, ...sent }, (said, ...more) => (said.n === last && said.rows.length ? make({ ...said, all: false, from: said.rows[0].id, older: null }, ...more) : null));
           if (again) return again;
         }
         throw no("busy");
-      });
+      }, () => ({ none: "empty", live: stand?.live() ?? null, unread: given(null, { rows: [], unread: [] }).unread }));
     } finally { this.step(); }
   }
 
@@ -317,6 +354,8 @@ export class Chats {
 
   // of: { phone, c, opened }, written down once the answer has left.
   leaves(args, of) { this.asked.set(args, { ...this.asked.get(args), of }); }
+  // The end of a finished turn is in this answer: it counts as looked at, as in the Mac's own window (chatview.js).
+  saw(args, phone, { session, id = session, made }, turn) { if (Number.isFinite(turn)) this.asked.set(args, { ...this.asked.get(args), saw: { phone, session: { id, made }, turn } }); }
   // Never a word that was read: only the names of locked files. What's opened after Show comes in pieces, and is said once for each
   // step or row on a line. A picture has no line here: it's said each time.
   looked({ phone, c, opened }, line = null) {
@@ -343,24 +382,33 @@ export class Chats {
     const { now = null, began = null, branch = null } = await this.one("folders", conv, { row: typeof row === "string" ? row : null });
     return { now, began, branch };
   }
-  // A picture, as bytes.js takes it: { head, read(at, most), check(), close() }. Who may have the conversation the gate asks before
-  // each piece, and shows() here about one that lies on the disk.
+  // A picture, as bytes.js takes it: { head, read(at, most), check(), close() }. most: pixels of its long side, for a screen;
+  // without it the picture comes as it is. Who may have the conversation the gate asks before each piece, and the rule of Files is
+  // asked here about one that lies on the disk: before anything is made of it, and before each piece again.
   async picture(args, _on, phone) {
     const conv = String(args.conv), c = this.ties.may(conv), show = args.show === true;
     if (!c || this.off(conv)) throw no("not_there");
     const p = await this.reading.picture({ conv, pic: String(args.pic), show, known: this.known(c), read: this.read(c) }).catch((e) => { throw e?.word === "node" ? no("unreadable") : e; });
-    const dark = () => p.at !== null && !this.shows({ real: p.at, own: p.own }, this.gate.look());
-    await this.sure();
-    if (dark() || !this.ties.may(conv)) { await p.close(); throw no("not_there"); }
-    let began = false;
+    const lies = p.at === null ? [] : [{ real: p.at, own: p.own }], dark = () => !lies.every((x) => this.shows(x)), { type, ...first } = p.head;
+    let head, began = false;
+    try {
+      await this.learn(lies);
+      await this.sure();
+      if (dark() || !this.ties.may(conv)) throw no("not_there");
+      head = { ...first, ...(await p.fit(args.most === undefined ? null : mostOf(args.most))) };
+      if (dark()) throw no("not_there");
+    } catch (e) { await p.close(); throw e; }
     return {
-      head: p.head,
+      head,
       read: async (at, most) => {
         const b = await p.read(at, most);
         if (!began) { began = true; this.looked({ phone, c, opened: p.opened }); }
         return b;
       },
-      check: async () => (dark() ? "not_there" : p.check()),
+      check: async () => {
+        if (dark()) await this.learn(lies); // it may only not be known just now
+        return dark() ? "not_there" : p.check();
+      },
       close: () => p.close(),
     };
   }
@@ -393,12 +441,14 @@ export class Chats {
   left(line, ok, args) {
     const at = this.lines.get(line), asked = this.asked.get(args);
     if (ok && asked?.of) this.looked(asked.of, line);
-    if (!at || !asked?.news) return;
+    if (ok && asked?.saw) this.lives?.view.looked(this.lives.lives, asked.saw.phone, line, asked.saw.session, asked.saw.turn)?.catch?.((e) => this.log("a finished turn:", e?.name ?? "?"));
+    if (!at || !asked?.news) { this.lives?.left(asked?.stand, ok); return; }
     const { due } = at;
     at.busy = false;
     at.due = undefined;
     if (!ok) at.n = -1;
     if (due !== undefined) this.changed(at.conv, due);
+    this.lives?.left(asked.stand, ok);
   }
   // Each second, and when who holds what is different.
   look() {
@@ -408,13 +458,14 @@ export class Chats {
     for (const { line, call, key } of this.follows()) {
       const at = this.of(line), cut = key.indexOf(" ");
       if (cut >= 0) {
-        if (at.busy || at.told === key || !this.may({ session: key.slice(0, cut), made: Number(key.slice(cut + 1)) }, now, null)) continue;
+        if (at.busy || at.told === key || !this.begun({ session: key.slice(0, cut), made: Number(key.slice(cut + 1)) }, now)) continue;
         at.told = key;
         this.gate.nudge("chat", key, line);
       } else if (!this.ties.may(key, now) && !this.doubted(key, now)) this.gate.unfollow(line, call);
       else if (!at.busy && at.conv === key && at.into !== undefined && at.into !== (this.next(key, gives)?.id ?? null)) { at.into = undefined; this.gate.nudge("chat", key, line); }
     }
     this.step();
+    this.lives?.look();
     for (const conv of this.following.keys()) {
       const c = this.ties.may(conv, now);
       if (!c) continue;
