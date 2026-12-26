@@ -25,7 +25,7 @@ export function caption(t, text) {
   const lines = (Array.isArray(text) ? text : [text]).filter(Boolean);
   const words = (l) => div().text_size(12).line_height("17px").text_color(t.muted).child(l);
   return v_flex().px(2).pt(8).gap(2).children(lines.map((l) => (typeof l === "string" ? words(l)
-    : h_flex().w_full().flex_wrap().gap_x(5).child(words(l.text)).when(Boolean(l.link), (el) => el.child(textLink(t, l.link.id, l.link.label, l.link.onClick))))));
+    : h_flex().w_full().flex_wrap().gap_x(5).child(words(l.text).max_w_full()).when(Boolean(l.link), (el) => el.child(textLink(t, l.link.id, l.link.label, l.link.onClick))))));
 }
 
 // A link in a line of small text.

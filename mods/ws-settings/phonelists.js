@@ -16,6 +16,7 @@ export const LOOKED_ABOUT = "The last 30 days: which phone looked at files, chan
 const DID_NONE = "Nothing yet. What a phone opens, types in, answers, changes and shares shows here.";
 const LOOKED_NONE = "Nothing yet. From when to when a phone looks at files, changes or conversations shows here.";
 const UNREAD = "This list can't be read right now.";
+const HALF = "The 30 days can't be read right now, only the last 100 things."; // the last 100 stand right below it
 const NOTHING = "Nothing yet"; // the row on the page
 const READING = "Reading…";
 const EVERY = "Every workspace", NONE = "No workspace", ALL = "All on the phone";
@@ -189,7 +190,7 @@ export function didView(list, { things = [], phones = null, now, most = DID_STEP
   const total = did.length + more.length;
   if (half && !total) return unread();
   return {
-    ...(half ? { half: UNREAD } : {}),
+    ...(half ? { half: HALF } : {}),
     line: total ? lastDid(one(0), now) : NOTHING,
     ...drawn(total, most, from, now, (i) => { const { e, what, thing } = one(i); return { at: e.at, time: clock(e.at), what, ...(thing ? thingRow(e, face) : didRow(e)) }; }),
     empty: total ? null : DID_NONE,
