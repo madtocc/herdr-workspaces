@@ -50,7 +50,7 @@ export class Needs {
     let names = [], n = 0;
     try { names = fs.readdirSync(dir).filter((x) => x.endsWith(".md")); } catch {}
     for (const x of names) {
-      try { const at = fs.realpathSync(`${dir}/${x}`); if (this.reads.homes.mayRead(at, ws, now.all, now.isOff) && this.file(at, (t) => (I.reviewItem(ws.id, x, "", t, finish) ? "yes" : "no")) === "yes") n++; } catch {}
+      try { const at = fs.realpathSync.native(`${dir}/${x}`); if (this.reads.homes.mayRead(at, ws, now.all, now.isOff) && this.file(at, (t) => (I.reviewItem(ws.id, x, "", t, finish) ? "yes" : "no")) === "yes") n++; } catch {}
     }
     this.cards.set(ws.id, { at: Date.now(), n });
     return n;
