@@ -39,6 +39,7 @@ const PART = 200, PARTS = 1000, FULL = 200 * 1024; // files in a part, the most 
 const YOUNG = 2000;          // ms the next part may go by what was read for the first
 const LISTS = 3;             // of files that are kept for their next parts
 const LAST = 250;            // ms for its last answer to arrive, before it ends because it's too large
+const LISTED = 10000;        // files of which it's remembered when they were in a list last
 const ROW = 5000;            // ms after which a row says itself that something in it isn't read
 const PICTURES = `${process.env.HOME}/.herdr/phone/pictures`; // not in run/: the worker empties that when it starts, and takes only files away
 
@@ -163,7 +164,29 @@ async function list(ground, args, ms) {
   return args.since === n ? { n, at: l.at, same: true } : { n, at: l.at, ...says };
 }
 
-const kept = new Map(); // "<ws>\n<place>\n<what>" -> the files of a checkout as they were read last: { n, by, at, read, says, row, files }
+// When a file was last in a list that a phone got, for `seen` beside "gone". time: { at, by }, one for each list, so it moves on for
+// all of its files at once; by: what was off then. With anything else off the time isn't said, until it's listed again.
+const listed = new Map(); // "<ws>\n<place>\n<path>" -> time
+function lists(ws, place, rows, time) {
+  for (const { path: p } of rows) { const k = `${ws}\n${place}\n${p}`; listed.delete(k); listed.set(k, time); }
+  for (const k of listed.keys()) { if (listed.size <= LISTED) break; listed.delete(k); }
+}
+async function withSeen(ground, args, ok) {
+  const time = ok.state === "gone" ? listed.get(`${ground.ws}\n${args.place}\n${args.path}`) : null, p = time && ground.places.find((x) => x.key === args.place);
+  if (!p || time.by !== JSON.stringify([ground.off, ground.dark])) return ok;
+  const full = path.join(p.at, args.path);
+  // A repo that came to lie around it since may be an off one's, and only its .git says so: the closest folder that's still there tells.
+  if (!p.gone) {
+    let d = path.dirname(full);
+    while (d.length > p.at.length && !(await fs.promises.lstat(d).catch(() => null))) d = path.dirname(d);
+    const g = await groundAt(ground, d);
+    if (!g || !inside(g, full)) return ok;
+  }
+  notes.get(ground)?.at.push(full); // and once more when the answer leaves
+  return { ...ok, seen: time.at };
+}
+
+const kept = new Map(); // "<ws>\n<place>\n<what>" -> the files of a checkout as they were read last: { n, by, at, time, read, says, row, files }
 async function files(ground, args, ms) {
   const { ws } = ground, { place } = args, key = `${ws}\n${place}\n${what(args)}`, next = args.n !== undefined || args.from > 0, by = JSON.stringify([ground.off, ground.dark]);
   let l = kept.get(key);
@@ -186,7 +209,8 @@ async function files(ground, args, ms) {
       let add = 0, del = 0, un = 0;
       for (const f of r.files) { if (f.add === undefined) un++; add += f.add ?? 0; del += f.del ?? 0; }
       const says = { files: r.files.length, ...(whole && { add, del, ...(un && { uncounted: un }) }), ...(state && { state }) };
-      l = { n: numberOf(key, [bare(r.row), says, r.files]), by, at, read: performance.now(), says, row: r.row, files: r.files };
+      const n = numberOf(key, [bare(r.row), says, r.files]), time = l?.n === n && l.by === by ? Object.assign(l.time, { at }) : { at, by };
+      l = { n, by, at, time, read: performance.now(), says, row: r.row, files: r.files };
       kept.delete(key);
       kept.set(key, l);
       if (kept.size > LISTS) kept.delete(kept.keys().next().value);
@@ -200,6 +224,7 @@ async function files(ground, args, ms) {
     if (bytes > FULL && rows.length) break;
     rows.push(l.files[i]);
   }
+  lists(ws, place, rows, l.time);
   return { n: l.n, at: l.at, what: what(args), ...(!next && { row: l.row }), ...l.says, from, rows };
 }
 
@@ -289,8 +314,8 @@ const runs = (pid) => { if (pid === process.pid) return false; try { process.kil
 const CALLS = {
   changes: list,
   changes_files: async (ground, args, ms) => { const r = await files(ground, args, ms); notes.get(ground).at = [ground.places.find((p) => p.key === args.place)].filter((p) => p && !p.gone).map((p) => p.at); return r; },
-  changes_file: (ground, args) => about1(ground, args, (on) => change.file(on, args)),
-  changes_line: (ground, args) => about1(ground, args, (on) => change.line(on, args)),
+  changes_file: async (ground, args) => withSeen(ground, args, await about1(ground, args, (on) => change.file(on, args))),
+  changes_line: async (ground, args) => withSeen(ground, args, await about1(ground, args, (on) => change.line(on, args))),
   colors: (ground, args) => (args.what === undefined ? fileColors(ground, args) : about1(ground, args, (on) => change.colors(on, args))),
   screen: async (ground, args) => {
     const s = await picture(ground, args);
@@ -347,7 +372,7 @@ function forget(ws) {
   checkouts.drop(ws);
   change.drop(ws);
   colours.kept.clear(); // they aren't kept by workspace
-  for (const map of [numbers, kept, asking]) for (const k of map.keys()) if (k.startsWith(`${ws}\n`)) map.delete(k);
+  for (const map of [numbers, kept, asking, listed]) for (const k of map.keys()) if (k.startsWith(`${ws}\n`)) map.delete(k);
 }
 function end() {
   git.stop();

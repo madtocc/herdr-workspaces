@@ -26,6 +26,8 @@
 // folders of all of them: they run in its folder, and its costs are theirs too.
 
 import { fold } from "./book.js";
+import { hide } from "./chatwords.js";
+import { maskShort } from "./secret.js";
 
 const SPELL = 8;    // ms of work until others run
 const MANY = 300;   // folders whose real place is known: more of them aren't asked in one go
@@ -38,20 +40,27 @@ const SUB = /^claude:[0-9A-Za-z-]+\/agent-[0-9A-Za-z_-]+$/;
 const familyOf = (conv) => conv.split("/")[0];
 const idOf = (conv) => conv.slice(conv.indexOf(":") + 1);
 const agentOf = (conv) => conv.slice(0, conv.indexOf(":"));
+// A row's words with dots for what looks like a key. The reader, or the agent before it, cut them already.
+const WORDS = ["title", "first", "last", "said"];
+const covered = (r) => { for (const k of WORDS) if (r[k]) r[k] = k === "said" && unsaid(r) ? hide(`${r[k]}…`, maskShort).slice(0, -1) : hide(r[k], maskShort); return r; };
+// Antigravity's last words as an earlier reader told them may have been cut without a "…", until they're read again.
+const unsaid = ({ conv, said }) => conv.startsWith("agy:") && said.length >= 200 && !said.endsWith("…");
 
 export class Ties {
   // holds: holds.js, which session holds or held what, and who began it. stand(now): sessions.js, { where(terminal, made): the id
   // of the workspace it's in now, or null, space(id): the same of a space }. runs(): the runner's. onAsked(): whose the folders
   // are is known now.
   constructor({ gate, homes, holds, stand, runs = () => [] }) {
-    Object.assign(this, { gate, homes, holds, stand, runs, by: new Map(), subs: new Map(), wentTo: new Map(), whole: false, n: 0, kept: null, doubts: new Set(), looking: false, unread: () => {}, onAsked: () => {}, folders: null, real: new Map(), asking: null, freshening: null, rowsN: 0 });
+    Object.assign(this, { gate, homes, holds, stand, runs, clean: new WeakSet(), by: new Map(), subs: new Map(), wentTo: new Map(), whole: false, n: 0, kept: null, doubts: new Set(), looking: false, unread: () => {}, onAsked: () => {}, folders: null, real: new Map(), asking: null, freshening: null, rowsN: 0 });
   }
 
   // The reader's rows as they come: new or different ones, and the ids of those that are gone. whole: true once everything
   // was read, or since when (ms) everything was. Until then the starter of an older one may not be read yet, so neither
   // that one nor what's under it is given to anybody.
+  // Everything a phone is told of a conversation comes from here: a list, a search, who started it, a chat's title.
   rows(list, gone = [], whole = this.whole) {
     for (const r of list) {
+      if (!this.clean.has(r)) covered(r); // one that know() didn't have
       this.by.set(r.conv, r);
       const f = familyOf(r.conv);
       if (f !== r.conv) { if (!this.subs.has(f)) this.subs.set(f, new Set()); this.subs.get(f).add(r.conv); }
@@ -70,8 +79,12 @@ export class Ties {
   }
   // The three pieces of work that take long over thousands of rows, each on its own so that others run in between: whose the
   // folders are (a few at a time), who began each, and the rule itself (state()).
-  // Of rows that are about to come:
-  async know(list, now = this.gate.look()) {
+  // Of rows that are about to come, and their words:
+  async know(list) {
+    let from = performance.now();
+    for (const r of list) { this.clean.add(covered(r)); if (performance.now() - from > SPELL) { await breath(); from = performance.now(); } }
+    await breath(); // what counts them comes right behind this
+    const now = this.gate.look();
     if (!this.homes.known(now.all) || now.all.unsure) return;
     this.sameFolders(this.defsText(now));
     await this.ask(this.unasked(this.foldersOf(list)), now);

@@ -50,7 +50,7 @@ export class Chats {
     Object.assign(this, { gate, homes, ties, holds, sessions, engine, history, ready, home, node, log, options: reading, r: null, hold: new Map(), speaks: new Map(), signs: new Map(), following: new Map(), lines: new Map(), asked: new WeakMap(), shown: new WeakMap(), young: new Map(), whos: 0 });
     this.fence = fenceOf(homes, gate, log); // the one of Files
     this.lives = null; // chatlive.js: how the session stands that holds it, and a phone's messages (reads.js)
-    gate.kind("chat", { find: (a) => this.find(a), may: (a, now, found) => this.may(a, now, found) });
+    gate.kind("chat", { find: (a) => this.find(a), may: (a, now, found) => this.may(a, now, found), gone: (conv, line) => this.removed(conv, line) });
     const key = (_a, on) => on.c?.conv ?? `${on.session.id} ${on.session.made}`;
     const after = (l, ok, _w, a) => this.left(l, ok, a), part = (what, keys, content) => gate.add(what, "chat", (p, a, l, on) => this.part(what, p, a, on, { ...keys(a), ...(what === "chat_find" && { who: this.who(l) }) }, content), after);
     gate.add("chat", "chat", (p, a, l, on) => this.chat(p, a, l, on), after, false, { what: "chat", key });
@@ -331,7 +331,7 @@ export class Chats {
             const other = at.conv !== conv || at.into !== id;
             if (quiet && other && !last) { last = said.n; return null; }
             if (end && said.newer === null && one && !(end.at > one.ended + EARLY)) said.rows.push({ id, k: "note", at: one.at, turn: id, what: "into", conv: one.c.conv, title: this.title(one.c) || null });
-            if (news) Object.assign(at, { conv, n: said.n, into: id });
+            if (news) Object.assign(at, { conv, n: said.n, into: id, was: c });
             if (!this.ties.isRead(conv)) keep(this.young, conv, Date.now());
             const { came, ...ok } = said, live = stand?.live() ?? null, opened = this.lives?.opened(stand, live) ?? null;
             if (said.rows.length || opened) this.leaves(args, { phone, c, opened });
@@ -455,6 +455,13 @@ export class Chats {
     if (due !== undefined) this.changed(at.conv, due);
     this.lives?.left(asked.stand, ok);
   }
+  // Whether one this line follows was removed on the Mac while it might still have it. That's told once more before it's let go,
+  // whoever's list found it out first. One that's held back ends without a word, also when its file has another place by now.
+  removed(conv, line, now = this.gate.look()) {
+    const { was } = this.of(line), row = this.ties.by.get(conv);
+    if (was?.conv !== conv || (row && !row.removed) || (was.file && isFile(was.file))) return false;
+    return was.ws.length ? was.ws.some((ws) => now.on.some((d) => d.id === ws)) : now.loose;
+  }
   // Each second, and when who holds what is different.
   look() {
     const now = this.gate.look();
@@ -466,7 +473,11 @@ export class Chats {
         if (at.busy || at.told === key || !this.begun({ session: key.slice(0, cut), made: Number(key.slice(cut + 1)) }, now)) continue;
         at.told = key;
         this.gate.nudge("chat", key, line);
-      } else if (!this.ties.may(key, now) && !this.doubted(key, now)) this.gate.unfollow(line, call);
+        continue;
+      }
+      const c = this.ties.may(key, now);
+      if (c && at.was?.conv === key) at.was = c;
+      if (!c && !this.doubted(key, now)) { if (!this.removed(key, line, now)) this.gate.unfollow(line, call); else if (!at.busy) this.gate.nudge("chat", key, line); }
       else if (!at.busy && at.conv === key && at.into !== undefined && at.into !== (this.next(key, gives)?.id ?? null)) { at.into = undefined; this.gate.nudge("chat", key, line); }
     }
     this.step();

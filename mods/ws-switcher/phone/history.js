@@ -164,6 +164,8 @@ export class History {
   title(x) { return short(x.r.title || x.r.first || "", 200); }
   helper(x) { const { helper: h, sub: s } = x.r; return h?.name || h?.preset ? { name: short(h.name || h.preset, 80), preset: short(h.preset, 80) } : x.sub || s ? { name: short(s?.type, 80), preset: "" } : h ? { name: "", preset: "" } : null; }
   name(x) { return this.helper(x)?.name || short(this.title(x), 60); }
+  // What a part was asked for in short; "" when only its number is known (scan.js calls such a sub-agent by it).
+  askedFor(x) { const t = x.r.title || x.r.first || ""; return t === `sub-agent ${x.conv.split("/agent-")[1]?.slice(0, 8)}` ? "" : short(t, 200); }
   why(x) { return x.r.why || (NO_CHAT.includes(x.e.agent) ? "counts" : "calls"); }
   // Of a tree without a cost: its first one's own, but "never called" isn't so when something under it was.
   whyAll(x) { const why = this.why(x); return why === "calls" && x.price ? "price" : why; }
@@ -484,7 +486,7 @@ export class History {
     const parts = all.slice(0, PARTS).map((y) => {
       const t = y.r.totals ?? null, cost = costOf(t), inParent = y.r.inParent === true && y !== x;
       return {
-        conv: y.conv, name: this.name(y), agent: y.e.agent, model: short(y.r.model, 80), self: y === x, sub: y.sub || Boolean(y.r.sub), in: num(t?.in), cacheWrite: num(t?.cacheWrite), cacheRead: num(t?.cacheRead), out: num(t?.out), calls: num(t?.calls),
+        conv: y.conv, name: this.name(y), title: this.askedFor(y), agent: y.e.agent, model: short(y.r.model, 80), self: y === x, sub: y.sub || Boolean(y.r.sub), in: num(t?.in), cacheWrite: num(t?.cacheWrite), cacheRead: num(t?.cacheRead), out: num(t?.out), calls: num(t?.calls),
         cost, kind: cost === null ? null : KIND[t.costKind] ? t.costKind : "estimated", workMs: num(t?.workMs), inParent, why: cost === null && !inParent ? this.why(y) : null,
       };
     });

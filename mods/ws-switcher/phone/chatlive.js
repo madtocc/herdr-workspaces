@@ -9,11 +9,12 @@ import { askOf } from "./chatask.js";
 import { base, tall as readTall } from "./chattall.js";
 import { Unread } from "./chatunread.js";
 import { View } from "./chatview.js";
-import { holds as says, witness, none, planFile, planStamp } from "./chatwitness.js";
+import { holds as says, leaving, witness, none, planFile, planStamp } from "./chatwitness.js";
 import { hide } from "./chatwords.js";
 import { readPicture } from "./picture.js";
 import { isSecretName, mask } from "./secret.js";
 import { record } from "./sessions.js";
+import { Wire } from "./wire.js";
 
 const APART = 50, BUSY = 250, CALM = 1000; // ms between two looks: until they agree, while it works or waits, and else
 const BEGUN = 4000;        // ms after a first message in which a phone waits for its conversation instead of hearing that nobody can tell
@@ -21,6 +22,7 @@ const EVERY = 3000;    // an event at least this often: the phone sees that the 
 const STAYS = 9000;    // how long one that nobody follows stands after its last call: as long as its mark takes keys
 const LOOSE = 3;       // of those, on one line
 const FIRST = 1000;    // how long a call waits for the first reading
+const NOTED = 1000;    // how long a message waits for Claude's note, when its screen says that another conversation is about to begin
 const DOUBT = 2000;    // ms until it's said that nobody can tell which conversation it holds
 const YOUNG = 2000;    // a question that isn't whole is made again for so long: its call may be saved after it's asked
 const LATE = 1500;     // of the conversation's end, for a question: a long one is still being read for the first time
@@ -275,7 +277,7 @@ class Stand {
 export class ChatLives {
   // gate, ties, holds, sessions, engine, chats, home, log: as in reads.js. lives: live.js's Lives, put there by the worker.
   constructor({ log = () => {}, ...d }) {
-    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), shown: new Set() });
+    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), seen: new Map(), lookedFor: new Set(), shown: new Set() });
     this.unread = new Unread({ engine: d.engine, mask });
     this.view = new View({ home: d.home, log });
   }
@@ -284,7 +286,7 @@ export class ChatLives {
 
   // Which conversation this session holds at this moment, asked anew: { conv: "<id>" | null, sure }. conv null and sure: it
   // holds none. Not sure: nothing is typed. words: a message goes in, so for Codex, Antigravity and Pi the last words of that
-  // conversation have to stand on its screen, too. by: whoever reads that screen, when it isn't one that stands for it.
+  // conversation have to stand on its screen, too, and Claude's mustn't say that it's just leaving it. by: whoever reads that screen, when it isn't one that stands for it.
   async who({ id, made, conv = null, words = false, by = null }) {
     const no = { conv: null, sure: false }, { engine, holds, ties, chats } = this.d, h = await holds.now(id, made), t = engine.terminals.get(id), agent = agentOf(t);
     if (!agent) return no;
@@ -293,16 +295,66 @@ export class ChatLives {
       if (agent !== "claude") { const b = await this.screen(id, made, by); if (!b || (b.q === null && !none(agent, { rows: b.rows, cols: b.is.size[0] }))) return no; }
       return { conv: null, sure: true };
     }
-    // Two at once: the one the phone names, when its words stand on the screen and those of no other one do.
-    const several = h.is === "unknown" ? holds.several(id, made) : [], held = several.includes(conv) ? conv : h.is === "sure" ? h.conv : null;
+    // Two at once: the one the phone names, when its words stand on the screen and those of no other one do. Also when that was seen a
+    // moment ago (which()).
+    const several = holds.several(id, made), held = several.includes(conv) ? conv : h.is === "sure" ? h.conv : null;
     if (held === null || !ties.may(held)) return no;
+    if (held === conv && agent === "claude" && words) return this.stayed({ id, made, conv }, by);
     if (held === conv && agent !== "claude" && (words || several.length)) {
       const tail = (c) => chats.ask("tail", c, {}).then((x) => (Array.isArray(x?.waits) ? x : null), () => null), others = several.filter((c) => c !== conv);
       const [b, mine, ...rest] = await Promise.all([this.screen(id, made, by), tail(conv), ...others.map(tail)]);
       if (!b || !mine || !this.witnessed({ id, made, conv, agent }, b, mine)) return no;
       if (rest.some((x) => !x || says(agent, { rows: b.rows, cols: b.is.size[0] }, x.last) !== null)) return no;
+      // Words of this one also stand there when a tool of the other one prints them. Which one works was seen before.
+      if (words && others.length && (await this.which({ id, made })) !== conv) return no;
     }
     return { conv: held, sure: true };
+  }
+  // The same for Claude, whose note named this conversation just now. The note is read again behind each look: it's the first to change.
+  async stayed({ id, made, conv }, by) {
+    const { holds, ties } = this.d, no = { conv: null, sure: false };
+    for (const until = Date.now() + NOTED; ;) {
+      const b = await this.screen(id, made, by), h = await holds.now(id, made);
+      if (h.is === "unknown" && Date.now() < until) { await wait(APART); continue; } // it may be written this very moment
+      if (h.is !== "sure" || !ties.may(h.conv)) return no;
+      if (h.conv !== conv || !b || b.q !== null || !leaving(b)) return { conv: h.conv, sure: true };
+      if (Date.now() >= until) return no;
+      await wait(APART);
+    }
+  }
+  // Which of the conversations a Codex holds at once its screen shows: the one whose last words stand there, when those of no other one do.
+  // null: that can't be told. It holds two for up to a minute after /clear and a first message, and after /resume.
+  async which({ id, made }) {
+    const { chats, engine, holds } = this.d, key = `${id} ${made}`, t = engine.terminals.get(id), convs = holds.several(id, made);
+    if (convs.length < 2 || !t) return null;
+    const tail = (c) => chats.ask("tail", c, {}).then((x) => (Array.isArray(x?.waits) ? x : null), () => null);
+    const [rows, ...tails] = await Promise.all([this.rowsOf(id, made), ...convs.map(tail)]), had = this.seen.get(key), now = new Map();
+    if (!rows || tails.some((x) => !x)) return null;
+    const screen = { rows }, is = { agent: "codex", screen, front: t.front, turn: t.turn, works: BUSY_IN.has(t.status?.state), alone: false };
+    convs.forEach((conv, i) => now.set(conv, witness({ ...is, last: tails[i].last, size: tails[i].size, conv }, had?.get(conv) ?? null)));
+    this.seen.set(key, now);
+    const ok = convs.filter((c) => now.get(c).ok), others = convs.filter((c, i) => c !== ok[0] && says("codex", screen, tails[i].last) !== null);
+    return ok.length === 1 && !others.length ? ok[0] : null;
+  }
+  // Each second, for those of the workspaces that are on.
+  tellTwo() {
+    const { engine, gate, holds } = this.d, keys = new Set();
+    for (const t of engine.terminals.values()) {
+      if (!t.live || agentOf(t) !== "codex" || holds.several(t.id, t.made).length < 2 || !gate.sessionAt(t.id, t.made)) continue;
+      const at = { id: t.id, made: t.made }, key = `${t.id} ${t.made}`;
+      keys.add(key);
+      if (this.lookedFor.has(key)) continue;
+      this.lookedFor.add(key);
+      this.which(at).catch(() => null).then((conv) => holds.shows(at, conv)).finally(() => this.lookedFor.delete(key));
+    }
+    for (const key of this.seen.keys()) if (!keys.has(key)) this.seen.delete(key);
+  }
+  // The rows of a screen, by one that stands for it or by a look of its own.
+  async rowsOf(id, made) {
+    const b = await this.screen(id, made);
+    if (b) return b.rows;
+    const w = new Wire(this.d.engine.socket());
+    try { await w.connect(); return (await w.read(id)).split("\n"); } catch { return null; } finally { w.close(); }
   }
   // Its screen, by one that stands for it.
   async screen(id, made, by = null) {
@@ -404,6 +456,7 @@ export class ChatLives {
   // Each second: whether another session, or none, would stand for what's followed now.
   look() {
     this.unread.look();
+    this.tellTwo();
     for (const { line, key } of this.d.chats.follows()) {
       const l = this.by.get(line);
       if (!l || (l.conv ?? `${l.named?.id} ${l.named?.made}`) !== key || this.d.chats.of(line).busy) continue;
@@ -414,5 +467,5 @@ export class ChatLives {
       this.d.gate.nudge("chat", key, line);
     }
   }
-  stop() { for (const s of this.all()) s.stop(); this.was.clear(); }
+  stop() { for (const s of this.all()) s.stop(); this.was.clear(); this.seen.clear(); }
 }

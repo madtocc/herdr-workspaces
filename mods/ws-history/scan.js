@@ -131,6 +131,9 @@ const old = (st, file, conv) => st.mtimeMs < since && !(phone && (cache[file] ||
 
 // What a file said the last time it was read, while it hasn't changed since.
 const cacheFile = phone ? path.join(phone.dir, "index.json") : path.join(HOME, ".herdr", "cache", "history", "index.json");
+const SAID = 240; // letters a row keeps of the agent's last words
+// Antigravity's were once kept with their blank lines, so what was left of a cut text didn't say that it was cut: read again.
+const looksWhole = (e) => { const s = e?.row?.said?.replace(/\n$/, ""); return s?.length > SAID && clean(s, Infinity).length <= SAID; };
 const PHONE_V = "9/1"; // --phone's own, which also has to change with the other one
 let cache = {};
 // Version 8 counted these before they had a rate, so without which calls were long or fast
@@ -138,7 +141,7 @@ let cache = {};
 const UNPRICED_IN_8 = new Set(["claude-opus-5-6", "gpt-6.3-astra"]);
 try {
   const c = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-  if (phone) { if (c.v === PHONE_V) cache = c.files ?? {}; }
+  if (phone) { if (c.v === PHONE_V) cache = Object.fromEntries(Object.entries(c.files ?? {}).filter(([, e]) => !looksWhole(e))); }
   else if (c.v === 9) cache = c.files ?? {};
   else if (c.v === 8) cache = Object.fromEntries(Object.entries(c.files ?? {}).filter(([, e]) => !Object.keys(e?.k?.t?.by ?? {}).some((b) => UNPRICED_IN_8.has(b.replace(/@.*$/, "").replace(/\[[^\]]*\]$/, "")))));
 } catch { cache = {}; }
@@ -408,7 +411,6 @@ async function workOff(dir) {
 const compactFields = (k, tail) => ({ compactions: k.n, compacted: k.list, context: contextAtEnd(tail, k.list[k.list.length - 1]), _k: k });
 // What a row says of the agent's last words (facts from claudeTail, piFacts, agyFacts):
 // their start, and whether there's more to read with --said.
-const SAID = 240;
 const saidFields = (f) => ({
   ...(f?.said ? { said: clean(f.said, SAID), ...(f.said.length > SAID || f.said.includes("\n") ? { saidMore: true } : {}) } : {}),
   ...(f?.outcome ? { outcome: f.outcome } : {}),
@@ -779,7 +781,7 @@ function agyWithFacts(r, cwd, log, st) {
     const fd = fs.openSync(log, "r");
     let f;
     try { f = agyFacts(piece(fd, 0, Math.min(HEAD, st.size)), st.size > HEAD ? piece(fd, Math.max(0, st.size - TAIL), TAIL) : ""); } finally { fs.closeSync(fd); }
-    return { ...f, said: f.said ? f.said.slice(0, SAID + 1) + (f.said.includes("\n") ? "\n" : "") : null, ...compactFields(compactions(log, st, "antigravity", old), f) };
+    return { ...f, said: f.said ? clean(f.said, Infinity).slice(0, SAID + 2) + (f.said.includes("\n") ? "\n" : "") : null, ...compactFields(compactions(log, st, "antigravity", old), f) };
   }) : null;
   const row = agyRow(r, facts ?? {}, cwd);
   if (row && facts) Object.assign(row, { compactions: facts.compactions, compacted: facts.compacted, context: facts.context, firstEnd: promptEnd(facts.first), ...saidFields(facts) });

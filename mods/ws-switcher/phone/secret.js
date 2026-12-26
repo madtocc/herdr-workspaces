@@ -111,3 +111,21 @@ export function mask(text) {
   }
   return all.map(([from, to]) => [from, to - from]);
 }
+
+// The same for a text that somebody cut short, its end a "…": what may be the beginning of a key there is one, too. It's looked at
+// as if it went on as each kind of key would. An ordinary word stays, but for one right behind "token: " or a name like API_KEY=.
+const MORE = "A1".repeat(24), ENDS = [`${MORE}@`, `${MORE}"`]; // of a login, and in quotes
+const BEGUN = /eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*){0,2}$|(?<=secret_?access_?key\\?["']?\s{0,9}[:=]\s{0,9}\\?["']?)[A-Za-z0-9/+]{1,40}$/i;
+export function maskShort(text) {
+  const t = String(text ?? "");
+  if (!t.endsWith("…")) return mask(t);
+  const s = t.slice(0, -1), all = ENDS.flatMap((e) => mask(s + e)), last = BEGUN.exec(s);
+  if (last) all.push([last.index, last[0].length]);
+  const out = [];
+  for (const [from, length] of all.sort((a, b) => a[0] - b[0])) {
+    const to = Math.min(from + length, s.length), had = out.at(-1);
+    if (from >= to) continue;
+    if (had && from <= had[0] + had[1]) had[1] = Math.max(had[1], to - had[0]); else out.push([from, to - from]);
+  }
+  return out;
+}
