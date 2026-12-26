@@ -36,6 +36,33 @@ const word = (b, s, at = 0) => b.length >= at + s.length && b.latin1Slice(at, at
 function picture(b) {
   return begins(b, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) || begins(b, 0xff, 0xd8, 0xff) || word(b, "GIF87a") || word(b, "GIF89a") || (word(b, "RIFF") && word(b, "WEBP", 8));
 }
+// A video or a sound, by its first bytes alone: whatever has only the name of one is none. Null: neither.
+const STILL = new Set(["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1", "avif", "avis", "crx ", "jp2 ", "jpx ", "jpm "]); // pictures in the same box
+const BOXES = new Set(["moov", "mdat", "wide", "free", "skip", "pnot"]); // how a MOV begins that's older than "ftyp"
+export function playsOf(b) {
+  const box = b.length >= 12 ? b.latin1Slice(4, 8) : "";
+  if (box === "ftyp") { const brand = b.latin1Slice(8, 12); return STILL.has(brand) ? null : /^M4[AB] $/.test(brand) ? "sound" : "video"; }
+  if (BOXES.has(box) && (b.readUInt32BE(0) >= 8 || b.readUInt32BE(0) === 1)) return "video";
+  if (begins(b, 0x1a, 0x45, 0xdf, 0xa3)) return b.includes("webm") || b.includes("matroska") ? "video" : null;
+  if (word(b, "RIFF")) return word(b, "AVI ", 8) ? "video" : word(b, "WAVE", 8) ? "sound" : null;
+  if (word(b, "FORM")) return word(b, "AIFF", 8) || word(b, "AIFC", 8) ? "sound" : null;
+  if (begins(b, 0, 0, 1, 0xba) || begins(b, 0, 0, 1, 0xb3) || word(b, "FLV\x01") || begins(b, 0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11)) return "video";
+  for (const [first, step] of [[0, 188], [4, 192]]) if (b.length > first + 3 * step && [0, 1, 2, 3].every((n) => b[first + n * step] === 0x47)) return "video"; // a transport stream
+  if (word(b, "fLaC") || word(b, "caff") || word(b, "#!AMR") || word(b, "MThd") || word(b, "ID3")) return "sound";
+  if (word(b, "OggS")) return b.includes("theora") ? "video" : "sound";
+  // A frame of MPEG sound says how long it is, and the next one stands right behind it.
+  const n = frame(b, 0);
+  return n && frame(b, n) ? "sound" : null;
+}
+const RATES = [[0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448], [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384], [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256], [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]];
+function frame(b, at) { // how long the frame of MP3 or AAC is that begins there, or 0
+  if (b.length < at + 7 || b[at] !== 0xff || (b[at + 1] & 0xe0) !== 0xe0) return 0;
+  if ((b[at + 1] & 0xf6) === 0xf0) { const n = ((b[at + 3] & 3) << 11) | (b[at + 4] << 3) | (b[at + 5] >> 5); return n >= 7 ? n : 0; }
+  const old = (b[at + 1] >> 3) & 3, layer = 4 - ((b[at + 1] >> 1) & 3), rate = b[at + 2] >> 4, hz = (b[at + 2] >> 2) & 3, more = (b[at + 2] >> 1) & 1;
+  if (old === 1 || layer === 4 || !rate || rate === 15 || hz === 3) return 0;
+  const first = old === 3, bits = RATES[first ? layer - 1 : layer === 1 ? 3 : 4][rate] * 1000, per = [44100, 48000, 32000][hz] / (first ? 1 : old === 2 ? 2 : 4);
+  return layer === 1 ? (Math.floor((12 * bits) / per) + more) * 4 : Math.floor(((layer === 3 && !first ? 72 : 144) * bits) / per) + more;
+}
 // A program often has no ending at all, and a database any.
 function typeOf(b, name) {
   if (word(b, "SQLite format 3\0")) return "database";
@@ -118,8 +145,8 @@ async function locked(h, size) {
   return ENCRYPT.test(dict ?? "");
 }
 
-// { kind: "text" | "markdown" | "picture" | "drawing" | "pdf" | "binary" }, with `type` of what's binary, `locked` of a PDF,
-// and { enc, start } of what's text.
+// { kind: "text" | "markdown" | "picture" | "drawing" | "pdf" | "binary" }, with `type` of what's binary, `plays` of a video or a
+// sound (false: only its name says that it is one), `locked` of a PDF, and { enc, start } of what's text.
 export async function kindOf(h, size, name) {
   if (!size) return TEXTS.has(endingOf(name)) || MARKDOWN.has(endingOf(name)) ? { kind: MARKDOWN.has(endingOf(name)) ? "markdown" : "text", enc: "utf8", start: 0 } : { kind: "binary", type: "empty" };
   const b = await readAt(h, 0, Math.min(HEAD, size));
@@ -127,6 +154,7 @@ export async function kindOf(h, size, name) {
   const text = textOf(b, b.length >= size);
   if (word(b, "%PDF-") || (!text && b.subarray(0, 1024).includes("%PDF-"))) return (await locked(h, size)) ? { kind: "pdf", locked: true } : { kind: "pdf" };
   if (text) return { kind: MARKDOWN.has(endingOf(name)) ? "markdown" : drawing(decode(b.subarray(text.start), text.enc), name) ? "drawing" : "text", ...text };
-  const type = typeOf(b, name) ?? ((b.includes(0) ? unmarked16(b) || begins(b, 0xff, 0xfe, 0, 0) || begins(b, 0, 0, 0xfe, 0xff) : !controls(b)) ? "encoding" : "unknown");
-  return { kind: "binary", type };
+  const plays = playsOf(b), named = TYPE.get(endingOf(name)), heard = named === "video" || named === "sound"; // of the two the name knows better: a WMA begins as a WMV does
+  const type = (heard ? null : plays) ?? typeOf(b, name) ?? ((b.includes(0) ? unmarked16(b) || begins(b, 0xff, 0xfe, 0, 0) || begins(b, 0, 0, 0xfe, 0xff) : !controls(b)) ? "encoding" : "unknown");
+  return { kind: "binary", type, ...((plays || heard) && { plays: !!plays }) };
 }

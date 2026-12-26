@@ -396,7 +396,7 @@ export function file(ground, args, tools) {
     if (args.since !== undefined) return args.since === mark ? { mark, at: f.at, same: true } : { mark, at: f.at, changed: true, size, saved: f.saved };
     if (!fresh) asked(f, args);
     const git = gitSays(ground, o, tools.git), kind = await kindOf(o.h, size, f.name);
-    const says = { ...f.says, mark, kind: kind.kind, ...(kind.type && { type: kind.type }), ...(kind.locked && { locked: true }), ...(f.secret && { secret: true, ...(fresh && { opened: true }) }) };
+    const says = { ...f.says, mark, kind: kind.kind, ...(kind.type && { type: kind.type }), ...(kind.plays !== undefined && { plays: kind.plays }), ...(kind.locked && { locked: true }), ...(f.secret && { secret: true, ...(fresh && { opened: true }) }) };
     if (kind.kind === "picture" || kind.kind === "drawing") Object.assign(says, await pictureSays(o, tools));
     if (!kind.enc || (kind.kind === "drawing" && args.full !== true)) {
       Object.assign(says, await git);
@@ -568,7 +568,8 @@ export async function whole(ground, args, tools) {
     const from = args.from ?? 0;
     if ((args.mark !== undefined && args.mark !== mark) || (from !== 0 && args.mark === undefined) || !Number.isInteger(from) || from < 0 || from > size) throw changed();
     const kind = await kindOf(o.h, size, name);
-    if (!act && !["picture", "drawing", "pdf"].includes(kind.kind)) throw no("not_asked");
+    // To look at, or to hear. Anything else only leaves as a share.
+    if (!act && !["picture", "drawing", "pdf"].includes(kind.kind) && !kind.plays) throw no("not_asked");
     const says = kind.kind === "picture" || kind.kind === "drawing" ? await pictureSays(o, tools) : {};
     // ctime too: whoever writes to it and puts its time back changes that one all the same.
     const check = async () => { const now = await o.h.stat({ bigint: true }); return markOf(now) === mark && now.ctimeNs === st.ctimeNs && now.nlink > 0n ? null : "changed"; };
