@@ -11,22 +11,27 @@
 //   busy       "on" | "off" | "start" while that runs; error: { what, text } of the last one that failed
 //   homeOn     home.json says that phones may come in from the home network too
 //   homeAsk    "on" | "off" | "here" while that runs; homeBad: { to, why } of the last one that was refused
-//   did        what didView() makes of did.json, or null while it isn't read
+//   did        what didView() (phonelists.js) makes of did.json and looked.json, or null while it isn't read
+//   looked     what lookedView() makes of looked.json, the same way
+//   faceAsk    { id: on } while a phone's switch for Face ID is on its way
 //   workspaces what workspacesView() makes of the switches, or null while the switcher's list isn't there
 //   ui         { code, just, ren, rem, menu, gone, taken, kept, missing, lost }: what's open on the page
 
 import { arrange } from "./arrange.js";
 import { cleanHidden } from "./hiddenwsfacts.js";
+import { faceWord } from "./phonelists.js";
+
+export { didView, DID, DID_ABOUT, DID_STEP } from "./phonelists.js"; // both lists are there; it takes the clock and the days from here
 
 export const FRESH = 30000; // state.json older than this: the worker isn't there
 export const ADMIN_URL = "https://login.tailscale.com/admin/machines";
 export const GET_TAILSCALE_URL = "https://tailscale.com/download";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const clock = (at) => { const d = new Date(at); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+export const clock = (at) => { const d = new Date(at); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const dayOf = (at) => { const d = new Date(at); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
 // How many days ago, by the calendar (a day may have 23 or 25 hours).
-const daysAgo = (at, now) => Math.round((dayOf(now) - dayOf(at)) / 86400000);
+export const daysAgo = (at, now) => Math.round((dayOf(now) - dayOf(at)) / 86400000);
 export function dateWords(at, now) {
   const d = new Date(at), far = d.getFullYear() !== new Date(now).getFullYear() && Math.abs(at - now) > 300 * 86400000;
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${far ? ` ${d.getFullYear()}` : ""}`;
@@ -253,54 +258,17 @@ function looseView({ on = false, asked = null, count = null, history = true }, k
   return { title: LOOSE, about: `${many} from folders outside all your workspaces.`, line: history === false ? "No phone sees any now: History is off in Features." : is ? "" : "Off: no phone sees them.", on: is, off: asked !== null || history === false };
 }
 
-// --- What phones did ---
-
-export const DID = "What phones did";
-export const DID_ABOUT = "The last 100 things. What was typed or written is never in it.";
-const DID_NONE = "Nothing yet. What a phone opens, types in and answers shows here.";
-const DID_UNREAD = "This list can't be read right now.";
-export const DID_STEP = 20; // lines at first, and with each "Show 20 more"
-
-// What one line says, or null for a kind this version doesn't know.
-function didWords(e) {
-  const on = String(e.on ?? ""), named = `“${on}”`, thing = e.of === "decision" ? "decision" : "spec", n = Number(e.count) || 1;
-  switch (e.what) {
-    case "connected": return "Connected";
-    case "opened": return `Opened ${on}`;
-    case "typed": return `Typed in ${on}${e.until && clock(e.until) !== clock(e.at) ? ` until ${clock(e.until)}` : ""}`;
-    case "message": return `Sent a message to ${on}`;
-    case "interrupted": return `Interrupted ${on}`;
-    case "question": return `Answered a question in ${on}`;
-    case "accept": return `Accepted the ${thing} ${named}`;
-    case "decline": return `Declined the ${thing} ${named}`;
-    case "changes": return `Asked for changes to ${named}`;
-    case "answers": return `Answered ${n} question${n === 1 ? "" : "s"} of ${named}`;
-    default: return null;
-  }
-}
-// list: did.json's, newest first, or null when it can't be read. most: how many lines are drawn. The row's words and the
-// inner page: { line, days: [{ title, rows: [{ id, time, what, ws, place, phone }] }], more, empty }.
-// bad: did.json is there and can't be read.
-export function didView(list, { now, most = DID_STEP, bad = false }) {
-  if (bad) return { line: DID_UNREAD, days: [], more: 0, empty: DID_UNREAD };
-  const all = (Array.isArray(list) ? list : []).map((e) => (e && Number.isFinite(e.at) ? { e, what: didWords(e) } : null)).filter((x) => x?.what).slice(0, 100), days = [];
-  for (const [i, { e, what }] of all.slice(0, most).entries()) {
-    const n = daysAgo(e.at, now), title = n <= 0 ? "Today" : n === 1 ? "Yesterday" : dateWords(e.at, now);
-    if (days.at(-1)?.title !== title) days.push({ title, rows: [] });
-    days.at(-1).rows.push({ id: i, time: clock(e.at), what, ws: e.what === "connected" ? null : e.ws ?? null, place: e.what === "connected" ? "This Mac" : String(e.place ?? ""), phone: String(e.name ?? "") });
-  }
-  return { line: lastDid(all[0], now), days, more: Math.max(0, all.length - most), empty: all.length ? null : DID_NONE };
-}
-// "Last: Alex's iPhone, 9:43, accepted the spec “Invite people”", "Last: Alex's iPhone connected at 9:41".
-function lastDid(x, now) {
-  if (!x) return "Nothing yet";
-  const { e, what } = x, n = daysAgo(e.at, now), today = n <= 0, on = today || n === 1 ? whenWords(e.at, now) : `on ${dateWords(e.at, now)}`;
-  if (e.what === "connected") return `Last: ${e.name} connected ${today ? `at ${clock(e.at)}` : on}`;
-  return `Last: ${e.name}, ${today ? clock(e.at) : on}, ${what[0].toLowerCase()}${what.slice(1)}`;
-}
-
 // home: the switch for the home network is on.
-export const REMOVE_WORDS = (name, home = false) => `Remove ${name}? It's cut off within seconds${home ? ", in your home network too, where Tailscale's admin page doesn't cut it off. What" : ", and what"} it kept is wiped the next time it reaches this Mac. What it typed into a terminal stays. Other apps on that phone keep their own access.`;
+export const REMOVE_WORDS = (name, home = false) => `Remove ${name}? It's cut off within seconds${home ? ", in your home network too, where Tailscale's admin page doesn't cut it off. What" : ", and what"} it kept is wiped the next time it reaches this Mac. What it typed or changed on this Mac stays, and so does what was shared from it. Other apps on that phone keep their own access.`;
+
+// A phone's own switch for Face ID: { title, about, on, off }. Off only when phones.json says so in as many words, as Herdr's
+// part for phones has it (phone/face.js): whatever can't be read counts as on. asked: what was pressed, while that's on its way.
+function faceView(p, asked) {
+  const on = asked ?? p.face !== false;
+  return { title: `Ask for ${faceWord(p.kind)}`, about: on ? FACE_ON : FACE_OFF, on, off: asked !== undefined };
+}
+const FACE_ON = "Before it changes what agents are told or may do.";
+const FACE_OFF = "Off: whoever has the app open can change what agents are told, in every workspace, and let them accept their own decisions. Accepting, declining and answering a spec still ask.";
 
 export function phoneView(s) {
   const { now, ui } = s, list = listed(s.phones), n = list.length, st = s.state ?? {};
@@ -321,7 +289,7 @@ export function phoneView(s) {
     boxes: boxes(s),
     main: { title: "Herdr on your phone", about: n ? "" : "See what waits, open your sessions and answer, from an iPhone or an Android phone.", line: failed ?? line, bad: Boolean(failed), on: s.busy === "on" || (s.on && s.busy !== "off"), off: Boolean(s.busy),
       caption: s.on && s.notices === false ? { text: "Desktop notifications are off, so none comes when a phone is added, or when Tailscale or Remote Login goes off.", link: { label: "Turn them on in Features", act: "open-features" } } : null },
-    home: homeView(s), needs: null, off: null, gone: null, phones: null, awake: null, workspaces: null, did: null,
+    home: homeView(s), needs: null, off: null, gone: null, phones: null, awake: null, workspaces: null, did: null, looked: null,
   };
   if (!s.used && !s.on && !n) {
     if (!s.busy) view.needs = [
@@ -341,7 +309,7 @@ export function phoneView(s) {
     if (just === p.id) return { k: "name", id: p.id, name: p.name, title: "What should this phone be called?", about: `Added ${whenWords(p.added, now)}. Not yours?`, link: "Remove it", ask };
     if (ui.ren === p.id) return { k: "rename", id: p.id, name: p.name };
     const here = (ready || at?.here || at?.looking) && st.online?.includes(p.id);
-    return { k: "phone", id: p.id, name: p.name, about: `Added ${whenWords(p.added, now)} · ${here ? "Connected now" : lastWords(p.last, now)}`, quiet: !s.on, menu: ui.menu === p.id, ask };
+    return { k: "phone", id: p.id, name: p.name, about: `Added ${whenWords(p.added, now)} · ${here ? "Connected now" : lastWords(p.last, now)}`, quiet: !s.on, menu: ui.menu === p.id, ask, face: faceView(p, s.faceAsk?.[p.id]) };
   });
   const ends = ready && st.tailscale?.ends > now ? dateWords(st.tailscale.ends, now) : null;
   if (just) {
@@ -367,7 +335,8 @@ export function phoneView(s) {
   if (s.on && s.busy !== "on" && s.busy !== "off") view.awake = { title: "Keep this Mac awake", about: "While it's plugged in and its lid is open. The screen still goes off and locks.", on: s.awake === true,
     line: !s.awake ? "Off: when this Mac sleeps, it doesn't answer your phone." : live && st.plugged === false ? "On battery now, so it can fall asleep and stop answering." : "", amber: Boolean(s.awake) };
   if (view.awake && s.workspaces) view.workspaces = s.workspaces;
-  view.did = s.did ?? null; // it stays while phones are switched off: what they did is still worth reading then
+  view.did = s.did ?? null; // both stay while phones are switched off: what they did is still worth reading then
+  view.looked = s.looked ?? null;
 
   // One filled button: what the person is in the middle of comes first, then the topmost. A red Remove stands alone.
   const mine = rows.some((r) => r.button?.kind === "primary" || r.k === "name" || r.k === "rename");

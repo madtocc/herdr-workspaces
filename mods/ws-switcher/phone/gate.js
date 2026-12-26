@@ -79,10 +79,10 @@ export class Gate {
   // (also as a promise): not_there, and the call's own function never runs. may(args, now, found): true, false, or
   // undefined while it can't be told, then it's asked again. It's asked with a new look() right before the answer leaves,
   // and before a nudge about a conversation, with found null.
-  kind(name, { find, may } = {}) {
+  kind(name, { find, may, gone = () => false } = {}) {
     if (KINDS.includes(name) || this.kinds.has(name)) throw new Error(`${name}: there already`);
     if (typeof find !== "function" || typeof may !== "function") throw new Error(`${name}: say how it's found and who may have it`);
-    this.kinds.set(name, { find, may });
+    this.kinds.set(name, { find, may, gone });
     return this;
   }
   allowed(k, args, found) {
@@ -224,7 +224,9 @@ export class Gate {
       if (of === "conv") {
         const k = this.kinds.get(held ? "chat" : "conv"), may = k ? this.allowed(k, held ?? { conv: key }, null) : false;
         if (may === undefined) { wait = Math.min(wait, AGAIN); continue; }
-        // One it may not have any more isn't followed any longer. A session that holds none it may have still is.
+        // One it may not have any more isn't followed any longer, and its phone hears it only when it was removed (gone()). A session
+        // that holds none it may have still is.
+        if (!may && !held && this.kinds.get(what)?.gone(key, line)) line.say({ event: "changed", what, conv: key });
         if (!may) { line.due.delete(one); if (!held || !this.may(held.session, held.made)) this.drop(line, what, key); continue; }
       }
       line.due.delete(one);

@@ -758,6 +758,9 @@ export class Fence {
     let i = 0;
     await Promise.all([0, 1].map(async () => { while (i < old.length) await one(old[i++]); }));
   }
+  // What's known of the repos in these folders, or of all with this git folder, is old: the next one who asks has them read anew.
+  old(tops) { for (const t of tops) { const r = this.repos.get(t); if (r) r.read = -Infinity; } }
+  oldOf(common) { this.old([...this.repos.keys()].filter((t) => this.repos.get(t).git?.common === common)); }
   // Until enough is known to say what's ws's: its own repos, and those of all that are off. The others' follow meanwhile, for
   // ownerOf(). Without ws: until all of it is.
   async ready(ws = null) {

@@ -35,7 +35,7 @@ export function read(file) {
 
 export class Looked {
   // file: looked.json. homes: homes.js, for the workspaces' names.
-  constructor({ file, homes, now = Date.now, log = () => {}, later = LATER }) { Object.assign(this, { file, homes, now, log, later, things: [], stretches: [], timer: null, hourly: null, unwritten: false }); }
+  constructor({ file, homes, now = Date.now, log = () => {}, later = LATER }) { Object.assign(this, { file, homes, now, log, later, things: [], stretches: [], stayed: 0, timer: null, hourly: null, unwritten: false }); }
 
   start() {
     this.dropBroken();
@@ -90,10 +90,21 @@ export class Looked {
     if (!AREAS.includes(what)) { this.log("a stretch of no known kind isn't written down"); return; }
     all = all === true;
     if (all) ws = null;
-    const now = this.now(), s = this.stretches.find((x) => x.phone === phone.id && x.ws === ws && x.what === what && (x.all === true) === all);
+    const now = this.now(), s = this.last(phone, ws, what, all);
     if (s && near(now, s.to)) s.to = Math.max(s.to, now); // the clock may have been put back
     else this.stretches.unshift({ phone: phone.id, name: short(phone.name, 80), ws, place: this.place(ws), ...(all ? { all } : {}), what, from: now, to: now });
     this.soon();
+  }
+  last(phone, ws, what, all = false) { return this.stretches.find((x) => x.phone === phone.id && x.ws === ws && x.what === what && (x.all === true) === all); }
+  // What phones have open: a list of { phone, ws, what }. Whoever reads one long file asks for nothing more, so each goes on as
+  // with at(). One the phone never got anything of (its settings are broken, or it's still being read) has nothing to go on.
+  stays(open) { for (const o of open) if (this.last(o.phone, o.ws, o.what)) this.at(o); }
+  // From each look of the worker. open(): that list as it is now, asked for once a minute.
+  look(open) {
+    const now = this.now();
+    if (Math.abs(now - this.stayed) < MINUTE) return;
+    this.stayed = now;
+    this.stays(open());
   }
 
   // --- its file ---

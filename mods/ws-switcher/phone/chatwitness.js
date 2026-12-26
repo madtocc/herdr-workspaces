@@ -85,6 +85,16 @@ export function none(agent, screen) {
   return /\d%\/\d/.test(foot) && !/↑\d/.test(foot) && whole && rows.every((r, i) => !r.trim() || (list >= 0 && (i <= list || /^ {2,}\S|^\[\w+\]$/.test(r.trimEnd()))));
 }
 
+// Whether Claude is on its way into another conversation: somebody sent /clear or /resume, and nothing but its turning sign
+// stands below that yet. Its own note names the old conversation until its hooks for that have run (0.35 s were seen), and only then
+// the screen is emptied: an empty one says nothing that the note doesn't say already.
+const GOES = /^❯[ \u00a0]\/(?:clear|reset|new|resume|continue)(?: \S.*)?$/, TURNS = /^[^\w\s❯⏺⎿] .*…/;
+export function leaving({ rows = [] } = {}) {
+  const line = rows.findLastIndex((r, i) => i > 0 && r.startsWith("❯") && /^─{4}/.test(rows[i - 1])), over = rows.slice(0, Math.max(0, line - 1));
+  const at = over.findLastIndex((r) => GOES.test(r.trimEnd())), next = at < 0 ? null : over.slice(at + 1).find((r) => r.trim() && !/^ {2}[^\s⎿]/.test(r)); // a long name goes on in the next row
+  return Boolean(next && TURNS.test(next));
+}
+
 // ---- The same over time
 
 // While an agent works its last words scroll away. A new conversation begins only when a turn is over, so whoever was

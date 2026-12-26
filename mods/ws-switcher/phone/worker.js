@@ -29,6 +29,7 @@ import { Trial, isTrial } from "./trial.js";
 import { Decides } from "./decide.js";
 import { Did } from "./did.js";
 import { Looked } from "./looked.js";
+import { openNow } from "./opennow.js";
 import { SetCalls } from "./setcalls.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
@@ -187,6 +188,7 @@ export class Worker {
     this.noteLast();
     this.trouble.switches = this.book.options().off ? null : "unread"; // then no workspace is on, and the page says so
     this.reads.look();
+    this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
     this.writeState();

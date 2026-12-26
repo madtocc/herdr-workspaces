@@ -46,7 +46,7 @@ export class History {
   // reading: histread.js. features(): the Mac's switches. ready(): until whose a folder is and who holds what is known.
   // mistake(def): the mistake in a workspace's settings, { line }, null for one that isn't in a line (settings.js). nudge(): the phones that follow hear it.
   constructor({ gate, homes, ties, sessions, reading, features, ready, mistake, log = () => {} }) {
-    Object.assign(this, { gate, homes, ties, sessions, reading, features, ready, mistake, log, view: null, kept: new Map(), last: new Map(), texts: new Map(), wanted: new Map(), missed: new Map(), shown: new Map(), due: new Set(), open: new Set(), lacked: "[]", views: 0, was: null, busy: Promise.resolve() });
+    Object.assign(this, { gate, homes, ties, sessions, reading, features, ready, mistake, log, view: null, left: new WeakMap(), kept: new Map(), last: new Map(), texts: new Map(), wanted: new Map(), missed: new Map(), shown: new Map(), due: new Set(), open: new Set(), lacked: "[]", views: 0, was: null, busy: Promise.resolve() });
   }
 
   on(what = "history") { return this.features()?.[what] !== false; }
@@ -164,6 +164,8 @@ export class History {
   title(x) { return short(x.r.title || x.r.first || "", 200); }
   helper(x) { const { helper: h, sub: s } = x.r; return h?.name || h?.preset ? { name: short(h.name || h.preset, 80), preset: short(h.preset, 80) } : x.sub || s ? { name: short(s?.type, 80), preset: "" } : h ? { name: "", preset: "" } : null; }
   name(x) { return this.helper(x)?.name || short(this.title(x), 60); }
+  // What a part was asked for in short; "" when only its number is known (scan.js calls such a sub-agent by it).
+  askedFor(x) { const t = x.r.title || x.r.first || ""; return t === `sub-agent ${x.conv.split("/agent-")[1]?.slice(0, 8)}` ? "" : short(t, 200); }
   why(x) { return x.r.why || (NO_CHAT.includes(x.e.agent) ? "counts" : "calls"); }
   // Of a tree without a cost: its first one's own, but "never called" isn't so when something under it was.
   whyAll(x) { const why = this.why(x); return why === "calls" && x.price ? "price" : why; }
@@ -286,6 +288,16 @@ export class History {
     this.looking = this.upTo([...this.kept.keys()]).catch((e) => this.log("history:", String(e?.message ?? e))).finally(() => { this.looking = null; });
   }
   forget() { this.view = null; this.was = null; this.kept.clear(); this.texts.clear(); this.wanted.clear(); this.missed.clear(); this.shown.clear(); this.due.clear(); this.open.clear(); }
+
+  // --- what the person can read on the Mac later: that a phone looked at conversations ---
+
+  // An answer with rows, or with a conversation's own words, counts once it has left; after() is told by the gate, with the same
+  // args. at: whose it was, { ws } or { all: true }. The app leaves History with a call that only ends its following.
+  looks(phone, args, ok, at) {
+    if (args.follow !== false && (ok.list?.length || ok.row)) this.left.set(args, { phone, what: "chats", ...at });
+    return ok;
+  }
+  after(ok, args) { const at = this.left.get(args); this.left.delete(args); if (ok && at) this.gate.looked?.at(at); }
 
   // --- the calls ---
 
@@ -474,7 +486,7 @@ export class History {
     const parts = all.slice(0, PARTS).map((y) => {
       const t = y.r.totals ?? null, cost = costOf(t), inParent = y.r.inParent === true && y !== x;
       return {
-        conv: y.conv, name: this.name(y), agent: y.e.agent, model: short(y.r.model, 80), self: y === x, sub: y.sub || Boolean(y.r.sub), in: num(t?.in), cacheWrite: num(t?.cacheWrite), cacheRead: num(t?.cacheRead), out: num(t?.out), calls: num(t?.calls),
+        conv: y.conv, name: this.name(y), title: this.askedFor(y), agent: y.e.agent, model: short(y.r.model, 80), self: y === x, sub: y.sub || Boolean(y.r.sub), in: num(t?.in), cacheWrite: num(t?.cacheWrite), cacheRead: num(t?.cacheRead), out: num(t?.out), calls: num(t?.calls),
         cost, kind: cost === null ? null : KIND[t.costKind] ? t.costKind : "estimated", workMs: num(t?.workMs), inParent, why: cost === null && !inParent ? this.why(y) : null,
       };
     });

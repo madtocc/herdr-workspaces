@@ -3,7 +3,8 @@
 // by folder:
 //
 //   Claude       its own record of that process, ~/.claude/sessions/<pid>.json
-//   Codex        the conversation's file that process, or one it started, holds open, when it's only one
+//   Codex        the conversation's file that process, or one it started, holds open, when it's only one, and of two the one
+//                whose last words stand on its screen (chatlive.js which()), for as long as that's seen
 //   Pi           its note in ~/.herdr/agents/<core>/<terminal>.json, written by that process
 //   Antigravity  the launcher's note, ~/.herdr/resume/<core>/<terminal>.session, when it's that process's
 //   Grok, OpenCode and any other: unknown
@@ -21,6 +22,7 @@ import { Owed } from "./owed.js";
 
 const APART = 1000;           // ms between two looks at all sessions
 const CODEX = 10000;          // how old what's known of a Codex may get while its program is the same
+const SHOWN = 3000;           // how long it counts which of two its screen showed: that's looked at each second
 const SEARCH = 10000;         // how often a conversation's file is looked for in every folder
 const EARLY = 5000;           // clocks, and the order of writes
 const LATE = 120000;          // a launcher's line and this file's own of the same time (one look a minute, with no phone there)
@@ -77,7 +79,7 @@ export class Holds {
   // read, a Map file -> [size, time].
   // root(conv): the conversation a sub-agent's belongs to. began(conv): when one that's read began. onChange(): who holds what is different.
   constructor({ engine, home, where = () => () => null, stand = () => ({ at: where(), seat: () => null, late: () => null }), isRead = () => true, readTo = () => 0, seen = () => new Map(), root = (c) => c, began = () => null, onChange = () => {}, log = () => {}, ask = run, env = process.env }) {
-    Object.assign(this, { engine, home, stand, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], waits: new Map(), begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), codexN: 0, files: new Map(), read: new Map(), lookedAt: 0, agains: 0 });
+    Object.assign(this, { engine, home, stand, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], waits: new Map(), begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), codexN: 0, screens: new Map(), files: new Map(), read: new Map(), lookedAt: 0, agains: 0 });
     this.claudeDir = env.CLAUDE_CONFIG_DIR || `${home}/.claude`;
     this.file = `${home}/.herdr/resume/origins`;
     this.owed = new Owed(`${home}/.herdr/phone/owed.json`, log);
@@ -108,7 +110,7 @@ export class Holds {
     let r = UNKNOWN;
     try { r = await this[`${word}_`](t, fresh); } catch (e) { this.log("which conversation a session holds:", String(e?.code ?? e?.name)); }
     const at = [...new Set([...(r.at ?? []), t.folder].filter((f) => f?.startsWith("/")))];
-    return r.conv ? { ...r, conv: this.root(r.conv), at } : r.all ? { ...r, all: r.all.map((x) => ({ ...x, conv: this.root(x.conv), at })) } : r;
+    return { ...r, ...(r.conv && { conv: this.root(r.conv), at }), ...(r.all && { all: r.all.map((x) => ({ ...x, conv: this.root(x.conv), at })) }) };
   }
   claude_(t, fresh) {
     const r = json(`${this.claudeDir}/sessions/${t.front}.json`);
@@ -138,6 +140,22 @@ export class Holds {
   // works and holds nothing yet, and when the reader has found a Codex conversation it didn't know (again()): that one may be this
   // session's, also behind /clear, where it holds the one before until then, and when it says nothing of its state.
   async codex_(t, fresh) {
+    const r = await this.codexHeld(t, fresh), one = r.all && this.shownOf(t);
+    // It's still said that it holds the others, too: one of them may be shown again before anything is written.
+    return one ? { conv: one, is: "sure", file: r.all.find((x) => this.root(x.conv) === one)?.file ?? null, all: r.all } : r;
+  }
+  // Which of the two its screen shows, by whoever looks at it. null: that can't be told. It's no fact of its own: after /resume nothing is
+  // written until the next message, so it counts only while it's seen again and again, and whoever types looks once more.
+  shows({ id, made }, conv) {
+    const t = this.engine.terminals.get(id), was = t ? this.shownOf(t) : null;
+    if (conv && t?.made === made) this.screens.set(id, { made, front: t.front, conv, at: Date.now() }); else this.screens.delete(id);
+    if (was !== (t ? this.shownOf(t) : null)) this.again();
+  }
+  shownOf(t) {
+    const s = this.screens.get(t.id);
+    return s && s.made === t.made && s.front === t.front && Math.abs(Date.now() - s.at) < SHOWN && this.several(t.id, t.made).includes(s.conv) ? s.conv : null;
+  }
+  async codexHeld(t, fresh) {
     const had = this.codex.get(t.id), now = `${t.front} ${t.made} ${t.turn} ${t.status?.state}`, at = Date.now(), n = this.codexN, same = had?.now === now, since = same ? had.since : at;
     const waits = t.status?.state === "working" && had?.r.is !== "sure" && !had?.r.all && Math.abs(at - since) < CODEX;
     if (!fresh && !waits && same && had.n === n && Math.abs(at - had.at) < CODEX) return had.r;
@@ -159,8 +177,8 @@ export class Holds {
     }
     const all = [...found].map(([id, file]) => ({ conv: `codex:${id}`, file }));
     if (all.length === 1 && !isSub(all[0].file)) return { ...all[0], is: "sure" };
-    // After /resume it holds the one before as well, and with a helper on its screen that one's too: which of them is shown
-    // can't be told. They're all held by it, for whoever asks what may be seen.
+    // After /resume it holds the one before as well, for up to a minute after /clear too, and with a helper on its screen that one's:
+    // which of them is shown can't be told from that. They're all held by it, for whoever asks what may be seen.
     if (all.length) return { ...UNKNOWN, all };
     return t.turn === 0 && t.status?.state !== "working" ? NONE : UNKNOWN;
   }
@@ -200,7 +218,7 @@ export class Holds {
   // What a session's record says of it, before the rule: { conv, is }.
   at(id) { return this.by.get(id) ?? null; }
   // The sessions that hold one now.
-  of(conv) { return this.list.filter((h) => h.conv === conv && this.by.get(h.id)?.is === "sure").map((h) => ({ id: h.id, made: h.made })); }
+  of(conv) { return this.list.filter((h) => { const s = this.by.get(h.id); return h.conv === conv && s?.is === "sure" && s.conv === conv; }).map((h) => ({ id: h.id, made: h.made })); }
   // Every agent's session again, at most once a second.
   async look(now = Date.now()) {
     if (this.looking) return this.looking;
@@ -226,9 +244,9 @@ export class Holds {
       if (r.is === null) return;
       by.set(t.id, { made: t.made, conv: r.conv, is: r.is });
       const seen = new Set();
-      for (const x of r.is === "sure" ? [r] : r.all ?? []) if (!seen.has(x.conv)) { seen.add(x.conv); list.push({ conv: x.conv, id: t.id, made: t.made, parent: t.parent, parentMade: engine.terminals.get(t.parent)?.made ?? null, file: x.file ?? null, at: x.at, ...this.unread(x) }); }
+      for (const x of r.all ?? (r.is === "sure" ? [r] : [])) if (!seen.has(x.conv)) { seen.add(x.conv); list.push({ conv: x.conv, id: t.id, made: t.made, parent: t.parent, parentMade: engine.terminals.get(t.parent)?.made ?? null, file: x.file ?? null, at: x.at, ...this.unread(x) }); }
     });
-    for (const id of this.codex.keys()) if (!by.has(id)) this.codex.delete(id);
+    for (const m of [this.codex, this.screens]) for (const id of m.keys()) if (!by.has(id)) m.delete(id);
     const ids = new Set(list.map((h) => h.conv.slice(h.conv.indexOf(":") + 1)));
     for (const id of this.files.keys()) if (!ids.has(id) && Math.abs(Date.now() - this.files.get(id).at) > 60000) this.files.delete(id);
     for (const c of this.read.keys()) if (!list.some((h) => h.conv === c)) this.read.delete(c);
