@@ -33,6 +33,68 @@ function repoOf(at, trees) {
   }
   return null;
 }
+const GITDIR = /^gitdir:[ \t]*(.+?)[ \t\r\n]*$/;
+// What a folder's .git says, or null without one: { repo: its repo's git folder, main: it's no worktree, bare: that repo has
+// no main checkout, beside: the folder that git folder is in, when a checkout may be there }. Kept in `kept` for a second at
+// most, and only while .git and what names its repo stay as they are: it's asked for every file.
+function gitAt(d, kept) {
+  const mark = (f) => { const s = fs.statSync(f, { throwIfNoEntry: false, bigint: true }); return s && `${s.ino} ${s.ctimeNs} ${s.size}`; };
+  const text = (f, most = 65536) => { const st = fs.statSync(f); if (!st.isFile() || st.size > most) throw no("unreadable"); return fs.readFileSync(f, "utf8"); };
+  const is = mark(`${d}/.git`), had = kept.get(d);
+  if (!is) return null;
+  if (had?.is === is && Math.abs(Date.now() - had.at) < 1000 && mark(had.common) === had.names) return had;
+  const git = fs.realpathSync.native(fs.statSync(`${d}/.git`).isDirectory() ? `${d}/.git` : path.resolve(d, GITDIR.exec(text(`${d}/.git`))[1]));
+  const common = `${git}/commondir`, names = mark(common), o = { is, at: Date.now(), common, names, repo: git, main: !names };
+  if (names) {
+    o.repo = fs.realpathSync.native(path.resolve(git, text(common).trim()));
+    o.bare = /^\s*bare\s*=\s*true\s*$/im.test(text(`${o.repo}/config`, 4 << 20)); // git writes a few lines there for each branch
+    const up = path.dirname(o.repo);
+    o.beside = path.basename(o.repo) === ".git" && fs.readdirSync(up).length > 1 ? up : null; // alone in there: nothing is checked out
+  }
+  if (kept.size > 500) kept.clear();
+  kept.set(d, o);
+  return o;
+}
+// For each worktree a real path is in, up to the folder `own`: the same path in its repo's main checkout. That's beside
+// .git, or, with the git folder elsewhere, the one a workspace has (ours, theirs: the checkouts their folders are in). A bare
+// repo has none: its own folder counts, and the same path in each checkout an off one has a folder in. Null when that can't
+// be told, also when `tree`, a checkout herdr-ws-spec named, is none of our repos' now.
+function inMain(at, own, tree, ours, theirs, kept) {
+  const out = [];
+  try {
+    for (let d = path.dirname(at); !under(own, d); d = path.dirname(d)) {
+      const g = gitAt(d, kept);
+      if (d === tree && !ours.some((c) => g && c.repo === g.repo)) return null; // gone, or a clone of its own by now
+      if (!g || g.main) continue; // a repo of its own or a submodule goes with the folder it lies in
+      const same = (list) => list.filter((c) => c.repo === g.repo).map((c) => c.top + at.slice(d.length));
+      const mains = g.bare ? [g.repo, ...same(theirs)] : same([...ours, ...theirs].filter((c) => c.main));
+      if (g.beside && !g.bare) mains.push(g.beside + at.slice(d.length));
+      if (!mains.length || (g.bare && theirs.some((c) => !c.repo))) return null;
+      out.push(...mains);
+    }
+    return out;
+  } catch { return null; }
+}
+// Where a path leads whose end may not be there. An error when that can't be told: a link to nowhere, say.
+function leads(p) {
+  const there = (f) => { try { return fs.lstatSync(f, { throwIfNoEntry: false }); } catch (e) { if (e.code !== "ENOTDIR") throw e; } };
+  let d = p;
+  while (!there(d)) d = path.dirname(d);
+  return path.join(fs.realpathSync.native(d), p.slice(d.length));
+}
+// The checkout at a folder: { top, repo: its repo's git folder (null when that can't be told), main: it's no worktree }, or
+// null when it's none.
+async function checkoutAt(top) {
+  const { stat, readFile, realpath } = fs.promises, gone = (e) => { if (e.code === "ENOENT" || e.code === "ENOTDIR") return null; throw e; };
+  try {
+    const st = await stat(`${top}/.git`).catch(gone);
+    if (!st) return null;
+    if (!st.isDirectory() && !st.isFile()) throw no("unreadable");
+    const git = await realpath(st.isDirectory() ? `${top}/.git` : path.resolve(top, GITDIR.exec(await readFile(`${top}/.git`, "utf8"))[1]));
+    const common = await readFile(`${git}/commondir`, "utf8").catch(gone);
+    return { top, repo: common === null ? git : await realpath(path.resolve(git, common.trim())), main: common === null };
+  } catch { return { top, repo: null, main: false }; }
+}
 const base = (p) => String(p).split("/").filter(Boolean).pop() ?? "";
 const stampOf = (f) => { try { const s = fs.statSync(f, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { return "none"; } };
 const isThere = (f) => { try { fs.lstatSync(f); return true; } catch (e) { return e.code !== "ENOENT"; } };
@@ -46,7 +108,7 @@ export function short(s, n) {
 }
 
 export class Homes {
-  constructor(home) { Object.assign(this, { home, root: `${home}/.herdr/workspaces`, seen: new Map(), good: new Map(), folders: new Map(), last: new Map(), stuck: new Set(), reading: new Map(), looking: null, hangs: false }); }
+  constructor(home) { Object.assign(this, { home, root: `${home}/.herdr/workspaces`, seen: new Map(), good: new Map(), folders: new Map(), last: new Map(), gits: new Map(), stuck: new Set(), reading: new Map(), looking: null, hangs: false }); }
 
   // Every workspace there is, on or off, in no order that means anything. Only the gate hands them on.
   all() {
@@ -107,10 +169,10 @@ export class Homes {
   }
 
   // What's in the folders and where they really are: { children, own (the root is the project itself), real: path -> real
-  // path }. Known a moment after a workspace is first seen, and looked at again each minute.
+  // path, checkouts: those the root and the listed folders are in }. Known a moment after a workspace is first seen, and looked at again each minute.
   key(def) { return [def.id, def.root, ...def.listed].join("\n"); }
   // What was known of the same folders, else, while a change to them is being read, what was known before it.
-  about(def) { return this.folders.get(this.key(def)) ?? this.last.get(def.id) ?? { at: 0, children: [], own: false, real: {} }; }
+  about(def) { return this.folders.get(this.key(def)) ?? this.last.get(def.id) ?? { at: 0, children: [], own: false, real: {}, checkouts: [] }; }
   // Whether every one's folders were read as they're written now. Until then nothing is compared and no file is read.
   known(defs) { return defs.every((d) => this.folders.has(this.key(d))); }
   // Reads what isn't known yet or is old. Workspaces that are off too: whose a folder is, is decided among all of them,
@@ -125,10 +187,12 @@ export class Homes {
       for (const d of old) {
         const was = this.about(d), where = {};
         for (const p of new Set([d.dir, d.root, ...d.listed])) if (p) { const r = (await this.real(p)) ?? was.real[p]; if (r) where[p] = r; }
-        found.push([d, { at: now, children: was.children, own: was.own, real: where }]);
+        found.push([d, { at: now, children: was.children, own: was.own, real: where, checkouts: was.at ? was.checkouts : [{ repo: null }] }]);
       }
+      const tops = new Map();
       for (const [d, a] of found) {
         const inRoot = d.root ? await this.list(d.root) : [];
+        a.checkouts = (await this.checkouts([d.root, ...d.listed].filter(Boolean).map((f) => a.real[f] ?? f), tops)) ?? a.checkouts;
         if (inRoot) {
           a.children = inRoot.filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort();
           a.own = !d.listed.length && !d.scratch && await this.isProject(d.root, inRoot, a.children); // no folders listed: the root may be the project itself
@@ -155,11 +219,23 @@ export class Homes {
     return r;
   }
   stale() { for (const a of this.folders.values()) a.at = 0; }
-  // A folder's entries. One that takes longer than 2 seconds is waiting for the person's yes to macOS: null, and no other is
-  // read until it's through, so at most one read ever hangs.
-  async list(p) {
+  // A folder's entries, or null when that takes too long.
+  list(p) { return this.one(p, () => fs.promises.readdir(p, { withFileTypes: true }).catch(() => [])); }
+  // The checkouts these folders are in, or null as above. tops: folder -> what's there, for this look.
+  async checkouts(folders, tops) {
+    const out = new Set();
+    for (const f of folders) for (let d = f; ; d = path.dirname(d)) {
+      if (!tops.has(d)) { const r = await this.one(d, async () => [await checkoutAt(d)]); if (!r) return null; tops.set(d, r[0]); }
+      if (tops.get(d)) out.add(tops.get(d));
+      if (d === path.dirname(d)) break;
+    }
+    return [...out];
+  }
+  // One read. One that takes longer than 2 seconds is waiting for the person's yes to macOS: null, and no other is started
+  // until it's through, so at most one ever hangs.
+  async one(p, fn) {
     if (this.hangs || [...this.stuck].some((s) => under(p, s))) return null;
-    const read = fs.promises.readdir(p, { withFileTypes: true }).catch(() => []), r = await within(read);
+    const read = fn(), r = await within(read);
     if (r === null) { this.hangs = true; read.finally(() => { this.hangs = false; this.stale(); }); }
     return r;
   }
@@ -224,14 +300,24 @@ export class Homes {
 
   // --- files of a workspace ---
 
-  // Whether a real path may be read for this workspace: in its own folder, its root, a listed one, or `more` (a checkout
-  // herdr-ws-spec named for it), and in nothing of an off one's that's deeper than that. While an off one's folders aren't
-  // known, only in its own folder.
-  mayRead(at, def, defs, isOff, more = []) {
-    if (defs.unsure) return this.known(defs) && under(at, this.ways(def, def.dir).at(-1));
-    const deepest = (d, extra = []) => Math.max(-1, ...[d.dir, d.root, ...d.listed].filter(Boolean).flatMap((f) => this.ways(d, f)).concat(extra).filter((f) => under(at, f)).map((f) => f.length));
-    const mine = deepest(def, more);
-    return this.known(defs) && mine >= 0 && !defs.some((d) => d.id !== def.id && isOff(d.id) && (under(at, this.ways(d, d.dir).at(-1)) || deepest(d) > mine));
+  // Whether a real path may be read for this workspace: in its own folder, its root, a listed one or `tree` (a checkout
+  // herdr-ws-spec named for it), and in nothing of an off one's that's deeper than its own. A worktree is whoever's its repo
+  // is, wherever it lies: what's held back where the same path in the main checkout leads is held back in it too, and so is
+  // what can't be told while one is off. While an off one's folders aren't known, only in its own folder.
+  mayRead(at, def, defs, isOff, tree = null) {
+    const own = this.ways(def, def.dir).at(-1);
+    if (defs.unsure) return this.known(defs) && under(at, own);
+    const off = defs.filter((d) => d.id !== def.id && isOff(d.id));
+    const deepest = (d, p) => Math.max(-1, ...[d.dir, d.root, ...d.listed].filter(Boolean).flatMap((f) => this.ways(d, f)).filter((f) => under(p, f)).map((f) => f.length));
+    const held = (p) => off.some((d) => under(p, this.ways(d, d.dir).at(-1)) || deepest(d, p) > deepest(def, p));
+    if (!this.known(defs) || (deepest(def, at) < 0 && !under(at, tree)) || held(at)) return false;
+    if (!off.length) return true;
+    const ours = this.about(def).checkouts, theirs = off.flatMap((d) => this.about(d).checkouts), seen = [at];
+    const goes = (p, named) => inMain(p, own, named, ours, theirs, this.gits)?.every((m) => {
+      const r = leads(m);
+      return !held(r) && (seen.includes(r) || (seen.push(r), goes(r, null)));
+    }) === true;
+    try { return goes(at, tree); } catch { return false; }
   }
   // One read of a file, while there's a place for it. One that doesn't come back (macOS asking, a dead share) keeps its
   // place until it does. So there are two, and one file takes only one: asked for again, or with both held, it's

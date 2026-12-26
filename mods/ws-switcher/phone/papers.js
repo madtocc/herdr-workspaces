@@ -213,8 +213,8 @@ export class Papers {
   // Whether a listed file may be read for this workspace, as it lies now: a link may have been put in its place. gone:
   // one that isn't there any more is judged by where it was, so that deleting one is a change too.
   may(x, ws, now, gone = false) {
-    const real = (f) => { try { return fs.realpathSync(f); } catch (e) { if (gone && e.code === "ENOENT") return f; throw e; } };
-    try { return typeof x.file === "string" && this.homes.mayRead(real(x.file), ws, now.all, now.isOff, x.tree ? [real(x.tree)] : []); } catch { return false; }
+    const real = (f) => { try { return fs.realpathSync.native(f); } catch (e) { if (gone && e.code === "ENOENT") return f; throw e; } };
+    try { return typeof x.file === "string" && this.homes.mayRead(real(x.file), ws, now.all, now.isOff, x.tree ? real(x.tree) : null); } catch { return false; }
   }
   // A workspace's specs and decisions that may be told: [{ …, r: the record with its agent as it is now }].
   of(ws, now = this.gate.look()) {
@@ -276,7 +276,7 @@ export class Papers {
   // Its file and what the command says of it, both of the same moment: read before and after, and once more if it changed.
   async both(ws, x, by, ...args) {
     for (let i = 0; i < 2; i++) {
-      const file = () => { const now = this.gate.look(); return this.homes.bytes(x.file, (at) => this.homes.mayRead(at, ws, now.all, now.isOff, x.tree ? [fs.realpathSync(x.tree)] : []), LONGEST); };
+      const file = () => { const now = this.gate.look(); return this.homes.bytes(x.file, (at) => this.homes.mayRead(at, ws, now.all, now.isOff, x.tree ? fs.realpathSync.native(x.tree) : null), LONGEST); };
       const before = await file(), t = textOf(before.bytes);
       let said;
       try { said = await this.ask(ws.id, [...args, "--at", x.file], by); } catch (e) { if ((await file()).stamp !== before.stamp) continue; throw e; }

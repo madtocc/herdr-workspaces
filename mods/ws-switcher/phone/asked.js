@@ -101,17 +101,20 @@ export class Asked {
     return mine;
   }
   async read() {
-    const { live, all } = this;
+    const { live, all } = this, taken = {};
     for (let tries = 0; ; tries++) {
       const at = Date.now(), [is, text] = await Promise.all([live.wire.get(live.session), live.wire.read(live.session)]);
       const rows = text.split("\n"), key = `${is.size} ${is.report?.state} ${text}`;
       let q = asks(live.agent, { rows, cols: is.size[0] }, is.report);
-      // The text doesn't tell everything: then a picture does, if the text is the same before and after it.
+      // The text doesn't tell everything: then a picture does, if the text is the same before and after it. One that was taken
+      // of another screen is kept for none, or it would be read for this one when it comes again.
       if (q?.look) {
+        const now = `${key} ${live.all.reports(live.session)}`;
+        if (taken.now === now) all.seen = { key, q: taken.q };
         if (all.seen?.key === key) q = all.seen.q;
         else if (tries < 3) {
           const p = readPicture(await live.snapshot(is.size), is.size);
-          all.seen = { key, q: p ? asks(live.agent, p, is.report) : { ...q, look: false } };
+          Object.assign(taken, { now, q: p ? asks(live.agent, p, is.report) : { ...q, look: false } });
           continue;
         }
       }
