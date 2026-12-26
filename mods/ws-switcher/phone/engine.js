@@ -2,7 +2,7 @@
 // command starts the engine when it isn't running, and one started from here would be the wrong one. A socket nobody
 // listens on is an answer: it isn't running.
 //
-// Two connections, only while a phone is there: one hears every change, one asks. Of each terminal only what's named in
+// Two connections, while a phone is there and for a moment each minute (reads.js glance()): one hears every change, one asks. Of each terminal only what's named in
 // keep() stays in memory: the engine sends whole command lines, and they go no further than this file.
 
 import fs from "node:fs";
@@ -50,7 +50,7 @@ function keep(t) {
     pid: num(t.pid), size: [num(t.cols), num(t.rows)], front: num(t.foreground?.pid), coder: coderOf(t.foreground),
     id: str(t.address), parent: str(t.parent) || null, live: t.state === "live", made: num(t.created_ms), name: str(t.name), title: str(t.title),
     labels: t.labels && typeof t.labels === "object" ? t.labels : {}, status: statusOf(t.status), at: num(t.status_ms), turn: num(t.turn) ?? 0,
-    folder: str(t.foreground?.cwd) || str(t.cwd), program: str(t.foreground?.name),
+    folder: str(t.foreground?.cwd) || str(t.cwd), began: str(t.cwd), program: str(t.foreground?.name),
   };
 }
 

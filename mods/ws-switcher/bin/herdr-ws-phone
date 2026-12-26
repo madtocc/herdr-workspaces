@@ -15,7 +15,9 @@
 //   herdr-ws-phone home here         take the network this Mac is in now as the home network instead
 //   herdr-ws-phone awake on|off      keep this Mac awake while it's plugged in
 //   herdr-ws-phone workspace ID on|off   whether phones get anything of a workspace. Each is on until you switch it off
-//   herdr-ws-phone --uninstall       off, out of launchd, and all its lines out of ~/.ssh/authorized_keys
+//   herdr-ws-phone loose on|off      whether phones get the conversations that belong to no workspace. Off until you switch it on
+//   herdr-ws-phone --uninstall       off, out of launchd, all its lines out of ~/.ssh/authorized_keys, and what it
+//                                    kept of your conversations deleted (~/.herdr/phone/history)
 //
 // Its files are in ~/.herdr/phone. A phone comes in over Remote Login, with a key of its own that can only start
 // ~/.herdr/phone/line. What runs is a copy of ../phone (install.js), never the package itself.
@@ -135,12 +137,16 @@ try {
     else { await begin(); out({ ok: true, on: true }, "running"); }
   } else if (word[0] === "--uninstall") {
     await off();
+    // Titles and questions of every conversation: they don't wait for the person to throw the folder away. The worker ended
+    // its reader, which may still write a last file while this goes on.
+    let said = null;
+    try { fs.rmSync(book.file("history"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (e) { said = `what it kept of your conversations, ~/.herdr/phone/history, couldn't be deleted: ${e.message}`; }
     const mine = [...ours(at.keysFile).keys()];
     if (mine.length) change(at.keysFile, new Map(mine.map((i) => [i, null])), book.lock);
     book.changeHome(() => null);
     // Out of the file, so out of the list too: turned on again, nobody is on it by surprise.
     book.change((l) => { for (const p of l) if (!p.removed) Object.assign(p, { removed: Date.now(), how: "uninstall" }); });
-    out({ ok: true, lines: mine.length }, `off, and ${mine.length} of its lines taken out of ~/.ssh/authorized_keys. What's left is ~/.herdr/phone, which you can move to the Trash`);
+    out({ ok: true, lines: mine.length, said }, `off, and ${mine.length} of its lines taken out of ~/.ssh/authorized_keys. What's left is ~/.herdr/phone, which you can move to the Trash${said ? `. But ${said}` : ""}`);
   } else if (word[0] === "status") {
     const s = state(), phones = book.phones().filter((p) => p.confirmed), here = Boolean(s && Date.now() - s.at < 30000 && book.on());
     const list = phones.map(({ id, name, kind, added, last, removed, how, seen }) => ({ id, name, kind, added, last, removed, how, seen, online: here && Boolean(s.online?.includes(id)) }));
@@ -148,8 +154,8 @@ try {
       ...(here ? [`Tailscale ${s.tailscale.state}, Remote Login ${s.remoteLogin.on ? "on" : "off"}${s.experiment ? "" : ", its experiment in Settings is off, so no phone gets in"}`] : []),
       ...(here && s.home?.on ? [`home network: ${s.home.open ? "phones get in from it" : s.home.here ? "not open, this Mac's list for Remote Login can't be changed" : "off here, this Mac is in another network"}`] : []),
       ...list.filter((p) => !p.removed).map((p) => `${p.id}  ${p.name}  ${p.online ? "connected now" : p.last ? `last connected ${new Date(p.last).toLocaleString()}` : ""}`)].join("\n");
-    const { awake, off } = book.options();
-    out({ ok: true, on: book.on(), running: here, state: s, awake, off: off && [...off], phones: list }, text); // off: null when it can't be read, so none is on
+    const { awake, off, loose } = book.options();
+    out({ ok: true, on: book.on(), running: here, state: s, awake, off: off && [...off], loose: loose === true, phones: list }, text); // off: null when it can't be read, so none is on
   } else if (word[0] === "code" && word[1] === "--stop") {
     const r = await tell({ op: "stop", id: word[2] });
     out(r ?? { ok: false, why: "not-running" }, r?.stopped ? "ended" : "no such code");
@@ -199,5 +205,9 @@ try {
     book.setOptions({ ws: word[1], on: word[2] === "on" }, folders);
     await tell({ op: "look" }); // so it counts at once
     out({ ok: true, workspace: word[1], on: word[2] === "on" }, word[2] === "on" ? "phones get this workspace" : "phones get nothing of this workspace");
+  } else if (word[0] === "loose" && ["on", "off"].includes(word[1])) {
+    book.setOptions({ loose: word[1] === "on" }, folders);
+    await tell({ op: "look" }); // so it counts at once
+    out({ ok: true, loose: word[1] === "on" }, word[1] === "on" ? "phones get the conversations that belong to no workspace" : "phones get no conversation that belongs to no workspace");
   } else fail("usage", `unknown command "${word.join(" ")}" (--help)`);
 } catch (e) { fail("failed", e.message); }

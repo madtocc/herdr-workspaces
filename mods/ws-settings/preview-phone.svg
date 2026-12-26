@@ -187,7 +187,7 @@
   <rect x="1000" y="698" width="36" height="20" rx="10" fill="#2a2b30"/><circle cx="1010" cy="708" r="8" fill="#7d8089"/>
   <path d="M419 752H1052" stroke="#303237"/>
   <text x="435" y="777" fill="#e8e9eb" font-size="13.5">Workspaces on the phone</text>
-  <text x="435" y="797" fill="#a5a8ae" font-size="12">2 of 3. Initech is off.</text>
+  <text x="435" y="797" fill="#a5a8ae" font-size="12">2 of 3. Initech is off. Conversations without a workspace are off too.</text>
   <path d="M1025 780l5 5-5 5" fill="none" stroke="#7d8089" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M419 814H1052" stroke="#303237"/>
   <text x="435" y="839" fill="#e8e9eb" font-size="13.5">What phones did</text>

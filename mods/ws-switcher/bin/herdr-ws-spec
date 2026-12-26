@@ -21,6 +21,7 @@
 //   herdr-ws-spec spec withdraw <id> [--plan] | put-back <id> | settle <id> <decision> keep|out | code-check   (the person's: --me; an
 //   accepted spec taken off the table with the decisions nothing else rests on, and undone: ../withdrawfacts.js)
 //   herdr-ws-spec signed | signed --did <n> --phone <id>   (for Herdr's part for phones: an answer a phone signed, on stdin)
+//   herdr-ws-spec change | change --did <n> --phone <id>   (the same for a choice under Specs that a phone changed, on stdin)
 //   herdr-ws-spec agent-block | titles <id>...
 //   herdr-ws-spec map engine status|install|uninstall | map list | map show <id> | map render|open <id> [--plain]
 //   herdr-ws-spec map render|open --spec <spec-id> [<diagram>]   (a spec's Archify diagram beside its spec.md)
@@ -32,7 +33,8 @@
 import * as F from "../specfacts.js";
 // What a phone signs, and the phones on this Mac's list.
 import * as S from "../signfacts.js";
-import { parseList, onList } from "../phone/book.js";
+import * as C from "../changefacts.js";
+import { parseList, onList, Book, fold } from "../phone/book.js";
 import { specsBuildStyle, withSpecsBuildStyle } from "../settingsfacts.js";
 // An automation file's front matter as the runner and the Automations screen read and write it (one rule).
 import { splitFront as autoFront, fieldValue as autoField, withFrontFields } from "../autofacts.js";
@@ -94,7 +96,7 @@ function parseArgs(argv) {
 
 let JSON_OUT = false;
 let ME = false; // the person pressed it (--me)
-let PHONE = null; // an answer a phone signed, once its signature was checked (cmdSigned); no argument sets it
+let PHONE = null; // an answer or a change from a phone, once it was checked (cmdSigned, cmdChange); no argument sets it
 class Refused extends Error { constructor(msg, json, why) { super(msg); Object.assign(this, { json, why }); } }
 function out(json, text) {
   if (PHONE) { PHONE.said = json; return; }
@@ -147,6 +149,17 @@ function writeFile(p, text, last = null) {
     fs.renameSync(tmp, at);
     WROTE.add(at);
   } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
+}
+// What one that was killed in there left beside a file. Under that file's lock, so whoever would still be at it for over a
+// minute has lost it.
+function sweepTemp(p) {
+  const at = real(p), dir = path.dirname(at), begin = `${path.basename(at)}.`;
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch {}
+  for (const n of names) {
+    const pid = n.startsWith(begin) ? /^(\d+)\.tmp$/.exec(n.slice(begin.length))?.[1] : null;
+    try { if (pid && leftBehind(JSON.stringify({ pid: Number(pid) }), Date.now() - fs.statSync(`${dir}/${n}`).mtimeMs)) fs.unlinkSync(`${dir}/${n}`); } catch {}
+  }
 }
 // One line at a file's end, never behind half a one that a power cut left there. own: the person's alone, never through a link.
 function appendLine(p, obj, { own = false } = {}) {
@@ -682,11 +695,15 @@ function parentProgram() {
   const r = spawnSync("ps", ["-o", "comm=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 2000 });
   return path.basename(String(r.stdout ?? "").trim());
 }
-// --me is the person's: refused (exit 2) when an agent passes it (F.meRefusal says when that's sure).
+// Whether an agent runs this: the refusal's sentence, or null (F.meRefusal says when that's sure).
+function agentRuns() {
+  const t = process.env.HC_TERMINAL_ID || null;
+  return F.meRefusal({ env: process.env, hcInfo: t ? hcGet(t) : null, parentProg: t ? null : parentProgram() });
+}
+// --me is the person's: refused (exit 2) when an agent passes it.
 function guardMe(flags) {
   if (!flags.me) return;
-  const t = process.env.HC_TERMINAL_ID || null;
-  const why = F.meRefusal({ env: process.env, hcInfo: t ? hcGet(t) : null, parentProg: t ? null : parentProgram() });
+  const why = agentRuns();
   if (why) fail(why, 2, { ok: false, error: "refused", why: "agent-me" });
 }
 
@@ -1040,12 +1057,14 @@ function styleHere(w, b = w.block) {
 // The lock holds this process's pid and a token of its own; it goes on every way out (fail() and out() end
 // the process), but only while it is still this process's.
 function lockWorkspace(w) {
+  if (PHONE && holds(`${w.dir}/.workspace.jsonc.lock`)) return; // a phone's change has it already
   lockAt(`${w.dir}/.workspace.jsonc.lock`, w.dir, w.file, `Another change to ${w.name}'s workspace.jsonc is being written; nothing was written. Try again.`);
 }
 // The same for ~/.herdr/settings.jsonc (set style --every): two presses in two workspaces' gears at once each read the
 // file again under the lock, so the last press wins and nothing else in the file is lost.
 function lockSettings() {
   const dir = `${HOME}/.herdr`;
+  if (PHONE && holds(`${dir}/.settings.jsonc.lock`)) return;
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   lockAt(`${dir}/.settings.jsonc.lock`, dir, settingsFile(), "Another change to ~/.herdr/settings.jsonc is being written; nothing was written. Try again.");
 }
@@ -1343,6 +1362,7 @@ function cmdOff(w, flags) {
   lockWorkspace(w);
   for (let tries = 0; ; tries++) {
     const text = read(w.file);
+    PHONE?.saw(w.file, text);
     if (text == null) fail(`no workspace ${w.id}`);
     let cfg;
     try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
@@ -1353,7 +1373,7 @@ function cmdOff(w, flags) {
     const r = F.withBlockValue(text, "on", false);
     if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Write "on": false in its decisions block yourself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
     if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
-    try { writeFile(w.file, r.text); }
+    try { writeFile(w.file, r.text, PHONE?.last(w.file, text)); }
     catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
     out({ ok: true, changed: true }, `Specs is off for ${w.name}. Its decisions, specs and documents are untouched. Turn it on again in Specs.`);
     return;
@@ -1366,6 +1386,7 @@ function cmdSetStyle(w, value) {
   lockWorkspace(w);
   for (let tries = 0; ; tries++) {
     const text = read(w.file);
+    PHONE?.saw(w.file, text);
     if (text == null) fail(`no workspace ${w.id}`);
     let cfg;
     try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
@@ -1389,7 +1410,7 @@ function cmdSetStyle(w, value) {
     if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. ${same ? 'Take "buildStyle" out of' : 'Change "buildStyle" in'} the file yourself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
     // Changed between the read and now (an editor's save, another Specs view): read it again.
     if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
-    try { writeFile(w.file, r.text); }
+    try { writeFile(w.file, r.text, PHONE?.last(w.file, text)); }
     catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
     out(answer(same ? null : value, true), same
       ? `${w.name} follows every workspace: ${STYLE_SHORT[every.style]}${broken}.`
@@ -1411,6 +1432,7 @@ function cmdSetEveryStyle(w, value) {
     : own ? `${w.name} keeps its own: ${STYLE_SHORT[own]}` : `${w.name} follows it`;
   for (let tries = 0; ; tries++) {
     const text = read(file);
+    PHONE?.saw(file, text);
     const st = specsBuildStyle(text);
     if (st.error) fail(`~/.herdr/settings.jsonc doesn't parse (${parseWords(text)}); nothing was written. Fix the file first.`, 3, { ok: false, error: "jsonc", file });
     const answer = (changed) => ({ ok: true, key: "style", every: true, value, was: st.set && !st.odd ? st.style : null, changed, buildStyle: own || value, buildStyleFrom: own ? "own" : "every", buildStyleEvery: value });
@@ -1422,7 +1444,7 @@ function cmdSetEveryStyle(w, value) {
     const next = withSpecsBuildStyle(text, value);
     if (next == null) fail(`~/.herdr/settings.jsonc couldn't be changed safely here; nothing was written. Write "specs": { "buildStyle": "${value}" } in it yourself.`, 3, { ok: false, error: "unsafe", file });
     if (read(file) !== text) { if (tries < 3) continue; fail("~/.herdr/settings.jsonc keeps changing; nothing was written. Try again.", 3, { ok: false, error: "changed", file }); }
-    try { writeFile(file, next); }
+    try { writeFile(file, next, PHONE?.last(file, text)); }
     catch (e) { fail(`Couldn't write ${file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file }); }
     out(answer(true), `Every workspace builds ${STYLE_SHORT[value]}; ${tail}.`);
     return;
@@ -1447,6 +1469,7 @@ function cmdSet(w, pos, flags) {
   lockWorkspace(w);
   for (let tries = 0; ; tries++) {
     const text = read(w.file);
+    PHONE?.saw(w.file, text);
     if (text == null) fail(`no workspace ${w.id}`);
     let cfg;
     try { cfg = F.parseJsonc(text); } catch { fail(`${w.file} doesn't parse (${parseWords(text)}); nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file }); }
@@ -1464,7 +1487,7 @@ function cmdSet(w, pos, flags) {
     if (r.error) fail(r.unsafe ? `${w.file} couldn't be changed safely here (${r.error}); nothing was written. Change "${key}" in the file itself.` : `${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: r.unsafe ? "unsafe" : "jsonc", file: w.file });
     // Changed between the read and now (an editor's save, another Specs view): read it again.
     if (read(w.file) !== text) { if (tries < 3) continue; fail(`${w.file} keeps changing; nothing was written. Try again.`, 3, { ok: false, error: "changed", file: w.file }); }
-    try { writeFile(w.file, r.text); }
+    try { writeFile(w.file, r.text, PHONE?.last(w.file, text)); }
     catch (e) { fail(`Couldn't write ${w.file} (${e?.code === "EACCES" || e?.code === "EPERM" ? "permission denied" : e?.code ?? e?.message ?? e}); nothing was changed.`, 3, { ok: false, error: "write", file: w.file }); }
     const words = key === "keep"
       ? `New decisions in ${w.name} are kept ${value === "out" ? `out of the repos, in ${blk.dir.replace(HOME, "~")}` : "in the repos, each on a branch of its own"}, from the next one. The ones already written stay where they are.`
@@ -1493,19 +1516,20 @@ function cmdOn(w, flags) {
   }
   lockWorkspace(w);
   const text = read(w.file);
+  PHONE?.saw(w.file, text);
   if (text !== w.text) fail(`${w.file} changed while it was read; try again.`, 3, { ok: false, error: "changed", file: w.file });
   const r = F.withDecisionsBlock(text, { keep });
   if (r.error) fail(`${w.file} ${r.error}; nothing was written.`, 3, { ok: false, error: "jsonc", file: w.file });
   let wroteBlock = false, again = false;
   if (!r.already) {
-    writeFile(w.file, r.text);
+    writeFile(w.file, r.text, PHONE?.last(w.file, text));
     wroteBlock = true;
   } else if (w.block.kept) {
     // Off with its block kept ("on": false): on again with the same choices; Keep new decisions as given.
     let next = F.withBlockValue(text, "on", true);
     if (!next.error && flags.keep && w.block.keep !== keep) next = F.withBlockValue(next.text, "keep", keep);
     if (next.error) fail(next.unsafe ? `${w.file} couldn't be changed safely here (${next.error}); nothing was written. Write "on": true in its decisions block yourself.` : `${w.file} ${next.error}; nothing was written.`, 3, { ok: false, error: next.unsafe ? "unsafe" : "jsonc", file: w.file });
-    writeFile(w.file, next.text);
+    writeFile(w.file, next.text, PHONE?.last(w.file, text));
     wroteBlock = again = true;
   }
   let wroteAutomation = false, switchedReview = false;
@@ -2112,6 +2136,267 @@ function cmdSignedDid(w, flags) {
   if (shut && (!r || r.state === "begun")) return saySigned(shut === "busy" ? { is: "running" } : r ? { is: "unsure" } : { is: "no", why: shut });
   if (!r) noteSigned(w, { n, state: "void", at: Date.now(), phone });
   return saySigned(!r || r.phone !== phone ? { is: "never" } : outcomeOf(w, r));
+}
+
+// ---- choices under Specs a phone changed
+//
+// Specs on or off for a workspace, Keep new decisions, Who accepts and Build style, changed on a phone: the bytes
+// changefacts.js describes, and the signature. It counts only from a phone on this Mac's list, signed with its key, or
+// without a signature while that phone's switch for Face ID is off (then an agent is refused, as with the person's flag). Only for this
+// Mac and this workspace, for five minutes, once, while Phone is on and the workspace isn't switched off for phones, and while
+// the choice is still what the phone showed. All of that but the number is asked again right before the write. Then the person's own
+// functions write it (cmdSet, cmdOn, cmdOff). They ask PHONE.saw() what stands there, under the lock and before anything
+// else, and PHONE.last() right before the new file takes the old one's place.
+//
+// ~/.herdr/phone/changed.jsonl keeps each number for good, only added to: { n, state, at, phone, name, ws, do, for, was, to,
+// text, sig } as "begun" before anything is written, then { n, state: "in", now }. "no": it was refused (why). "void": it
+// never came or wrote nothing, and can't count any more. "unsure": this was killed in the middle and the files say something
+// else since. One lock for all of it (changed.lock) is taken first, then the workspace's, then the settings'. It isn't in the
+// workspace's folder, where a change leaves nothing but its one value, and not in signed.jsonl, whose readers would take it
+// for an answer.
+//
+// It's a trace, not a wall: a program that runs as the person can write all of these files itself.
+
+const CHANGED = `${PHONES}/changed.jsonl`, CHANGED_LOCK = `${PHONES}/changed.lock`;
+const CHANGES = ["specs", "keep", "accept", "style"];
+function changedBy() {
+  const by = new Map();
+  for (const l of F.parseJsonl(read(CHANGED))) if (S.NUMBER.test(l.n)) by.set(l.n, { ...(by.get(l.n) ?? {}), ...l });
+  return by;
+}
+const noteChanged = (line) => appendLine(CHANGED, line, { own: true });
+// The numbers' lock, waited for. null, or why not: "busy", "write" (nothing can be written there).
+function holdNumbers(ms = 3000) {
+  for (const until = Date.now() + ms, no = {}; ; sleep(20)) {
+    if (lockAt(CHANGED_LOCK, PHONES, CHANGED, null, no)) return null;
+    if (no.code) return "write";
+    if (Date.now() >= until) return "busy";
+  }
+}
+
+// Where the choice of a change (p: its parts) stands, from the texts of workspace.jsonc and ~/.herdr/settings.jsonc, in
+// the words a phone signs: { now (null: it can't be told), kept, keep, stop (why it can't be changed) }.
+function choiceOf(w, p, own, every) {
+  let cfg = null;
+  try { cfg = F.parseJsonc(own); } catch {}
+  const b = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? F.readBlock(cfg, { id: w.id, wsDir: w.dir, root: w.root, home: HOME, efforts: EFFORTS }) : null;
+  if (!b || b.configError) return { now: null, stop: "broken" };
+  const all = specsBuildStyle(every), style = cfg.decisions?.buildStyle === undefined ? null : b.buildStyle;
+  const now = p.do === "specs" ? (b.on ? "on" : "off")
+    : p.do !== "style" ? b[p.do]
+    : all.error ? null
+    : p.for === "all" ? `every ${all.style}${style ? ` own ${style}` : ""}`
+    : style ? `own ${style}` : `every ${all.style}`;
+  return { now: now ?? null, kept: b.kept === true, keep: b.keep, stop: cfg.scratch === true ? "scratch" : !F.masterOn(every) || (p.do !== "specs" && !b.on) ? "off" : null };
+}
+const choiceNow = (w, p) => choiceOf(w, p, read(w.file), read(settingsFile()));
+// Whether it stands where the change wants it.
+function arrived(p, c) {
+  if (p.do === "specs") return c.now === p.to.split(" ")[0] && (!p.to.includes(" ") || c.keep === p.to.slice(3));
+  if (p.do !== "style") return c.now === p.to;
+  return p.for === "all" ? c.now === `every ${p.to}` : p.to === "same" ? Boolean(c.now?.startsWith("every ")) : c.now === `own ${p.to}`;
+}
+// Build style for every workspace, killed after the first of its two files: this workspace still has its own.
+const halfway = (p, c) => p.do === "style" && p.for === "all" && c.now !== p.was && Boolean(c.now?.startsWith(`every ${p.to} own `));
+
+// PHONE while the person's functions write a change. may(): why its phone may not change anything any more, or null.
+// begin(): notes the number, once.
+function pressing(w, p, { may = () => null, begin = () => {} } = {}) {
+  return {
+    was: p.was, said: null, had: null, wrote: false, stop: null,
+    // Kept beside, because some of those functions make "couldn't be written" of whatever ends a write.
+    no(why) { throw (this.stop = new Refused("", null, why)); },
+    // One that stood still for over a minute lost its locks, and another one may have settled this number since.
+    held() { if (![...HELD.keys()].every(holds)) this.no("lost"); },
+    saw(file, text) {
+      const c = choiceOf(w, p, file === w.file ? text : read(w.file), file === w.file ? read(settingsFile()) : text);
+      if (c.stop) this.no(c.stop);
+      // On again only where the choices of before are kept, a first time only where there are none.
+      if (c.now !== this.was || (p.do === "specs" && c.now === "off" && c.kept !== (p.to === "on"))) this.no("changed");
+      // Bytes that aren't text would come back as others.
+      if (text?.includes("\ufffd") && !Buffer.from(text, "utf8").equals(fs.readFileSync(file))) this.no("unsafe");
+    },
+    last(file, text) {
+      this.held();
+      begin();
+      return () => {
+        const why = may(), now = read(file);
+        if (why) this.no(why);
+        this.held();
+        this.saw(file, now);
+        if (now !== text) this.no("again"); // something else in it changed: that stays, and this is done anew
+        this.had = text;
+        return null;
+      };
+    },
+  };
+}
+// One of the person's functions, with the workspace as its file is now; again when the file changed under it.
+function through(w, press, fn) {
+  for (let i = 0; ; i++) {
+    press.stop = null;
+    try { return fn(loadWorkspace(w.id) ?? w); }
+    catch (e) {
+      const s = press.stop ?? e;
+      if (!(s instanceof Refused) || (s.why !== "again" && s.json?.error !== "changed")) throw s;
+      if (i >= 3) throw new Refused("", null, "busy");
+    } finally { if (WROTE.size) press.wrote = true; }
+  }
+}
+// The person's press on it: what the person's flag says of one in Specs. cmdChange asked who it comes from.
+const PRESS = { covers: [], me: true };
+function pressChange(w, p, press) {
+  if (p.do === "specs") return through(w, press, (x) => (p.to === "off" ? cmdOff(x, PRESS) : cmdOn(x, { ...PRESS, keep: p.to.split(" ")[1] })));
+  if (p.for !== "all") return through(w, press, (x) => cmdSet(x, [p.do, p.to], PRESS));
+  through(w, press, (x) => cmdSet(x, ["style", p.to], { ...PRESS, every: true }));
+  const own = p.was.split(" own ")[1];
+  if (!own) return;
+  step("every");
+  const { had, wrote } = press, mine = read(settingsFile());
+  press.was = `every ${p.to} own ${own}`;
+  try { through(w, press, (x) => cmdSet(x, ["style", "same"], PRESS)); }
+  catch (e) {
+    // Both or none. When it can't be put back either, it's finished by the next one that asks (judgeChange).
+    if (wrote && [...HELD.keys()].every(holds) && read(settingsFile()) === mine) { writeFile(settingsFile(), had); onDisk(); press.wrote = false; }
+    throw e;
+  }
+}
+// What a change that was begun and never ended came to, from what the files say. Under the numbers' lock.
+function judgeChange(w, r) {
+  const p = C.partsOf(S.unbase64(r.text)), press = p?.ws === w.id ? pressing(w, p) : null;
+  if (!press) return;
+  PHONE = press;
+  lockWorkspace(w);
+  if (p.do === "style") lockSettings();
+  sweepTemp(w.file);
+  if (p.do === "style") sweepTemp(settingsFile());
+  let c = choiceNow(w, p);
+  if (halfway(p, c)) {
+    press.was = c.now;
+    through(w, press, (x) => cmdSet(x, ["style", "same"], PRESS));
+    c = choiceNow(w, p);
+  }
+  if (c.now === null) return; // a mistake in a file: told once it can be read
+  const state = arrived(p, c) ? "in" : c.now === p.was ? "void" : "unsure";
+  if (state === "in") onDisk([w.file, settingsFile()]);
+  noteChanged({ n: r.n, state, ...(state === "in" ? { now: c.now } : {}) });
+}
+
+const changeWhy = (e) => (e instanceof Refused ? e.why ?? { jsonc: "broken", block: "broken", off: "off", unsafe: "unsafe", write: "write", busy: "busy" }[e.json?.error]
+  : /^E[A-Z0-9]+$/.test(e?.code) ? "write" : null) ?? "trouble";
+const changeOutcome = (r) => (r.state === "in" ? { is: "in", at: r.at, now: r.now, ...(r.same ? { same: true } : {}) }
+  : r.state === "no" ? { is: "no", why: r.why, ...(r.now == null ? {} : { now: r.now }) }
+  : { is: r.state === "void" ? "never" : "unsure" });
+// The same for one that may still be open: judged first.
+function changeBecame(w, r) {
+  if (r.state === "begun") {
+    try { judgeChange(w, r); } catch (e) { if (changeWhy(e) === "busy") return { is: "running" }; }
+  }
+  return changeOutcome(changedBy().get(r.n));
+}
+function sayChange(o) {
+  PHONE = null;
+  out(o, o.is === "in" ? `It counts: ${o.now}.` : o.is === "no" ? `It doesn't count: ${o.why}.` : { never: "It never came, and can't count any more.", running: "It's still being written.", unsure: "It can't be told: look at the files." }[o.is]);
+}
+
+// Why no phone may change this workspace now, whoever hands the change over: Phone is off, or the workspace is off for phones.
+// What can't be read counts as off. Nothing is written down here, that's the phones' own program's.
+function shutForPhones(w) {
+  try {
+    const b = new Book(PHONES), j = b.on() ? b.kept() : undefined;
+    if (j === undefined) return "stopped";
+    const f = j && b.follow(j.off ?? []);
+    return !f || [...f.off, ...f.unread].some((id) => fold(id) === fold(w.id)) ? "not_there" : null;
+  } catch { return "stopped"; }
+}
+
+function cmdChange(w, flags) {
+  if (flags.did !== undefined) return cmdChangeDid(w, flags);
+  const no = (why) => sayChange({ is: "no", why });
+  let o = null;
+  try { o = JSON.parse(fs.readFileSync(0, "utf8")); } catch {}
+  const text = S.unbase64(o?.text), p = text && C.partsOf(text);
+  if (!p || !CHANGES.includes(p.do)) return no(text && C.otherVersion(text) ? "version" : "text");
+  // Only null is none. Whatever else is there has to be this phone's signature, also while its switch is off.
+  const unsigned = o.sig === null;
+  let phone = null;
+  const theirs = () => { const l = parseList(fs.readFileSync(`${PHONES}/phones.json`, "utf8")).filter((x) => x.id === p.phone); return l.length === 1 && onList(l[0]) ? l[0] : null; };
+  try { phone = theirs(); } catch (e) { if (e?.code !== "ENOENT") return no(unsigned ? "signature" : "trouble"); }
+  if (!phone) return no("phone");
+  if (unsigned ? phone.face !== false : !S.verified(text, S.unbase64(o.sig), phone.signKey)) return no("signature");
+  if (unsigned && agentRuns()) { process.exitCode = 2; return no("agent"); }
+  if (String(read(`${PHONES}/hostkey`) ?? "").trim().split(/\s+/)[1] !== p.mac) return no("mac");
+  if (p.ws !== w.id) return no("text");
+  const off = shutForPhones(w);
+  if (off) return no(off);
+
+  // From here on it's a press of one of the person's phones: whatever becomes of it is kept under its number.
+  const about = { n: p.n, phone: phone.id, name: phone.name, ws: p.ws, do: p.do, for: p.for, was: p.was, to: p.to, text: o.text, sig: o.sig };
+  let begun = false;
+  const press = pressing(w, p, {
+    // The phone may have been taken off the list, or its key or its switch changed, in the middle, or Phone or the workspace
+    // switched off. And the Mac may have slept.
+    may() {
+      let now = null;
+      try { now = theirs(); } catch { return unsigned ? "signature" : "phone"; }
+      if (now?.signKey !== phone.signKey) return "phone";
+      return shutForPhones(w) ?? (unsigned && now.face !== false ? "signature" : Date.now() - p.at > 300000 ? "clock" : null);
+    },
+    begin() {
+      if (begun) return;
+      noteChanged({ ...about, state: "begun", at: Date.now() });
+      begun = true;
+      onDisk();
+      step("begun");
+    },
+  });
+  // Another one is at it, and it may be this very press.
+  const shut = holdNumbers();
+  if (shut) return shut === "busy" ? sayChange({ is: "running" }) : no(shut);
+  const known = () => changedBy().get(p.n) ?? null;
+  const other = (r) => r.state !== "void" && r.text !== o.text;
+  PHONE = press;
+  try {
+    const r = known();
+    if (r) return other(r) ? no("number") : sayChange(changeBecame(w, r));
+    const age = Date.now() - p.at;
+    if (age > 300000 || age < -60000) press.no("clock");
+    lockWorkspace(w);
+    if (p.do === "style") lockSettings();
+    pressChange(w, p, press);
+    step("file");
+    onDisk();
+    noteChanged({ ...(begun ? { n: p.n } : { ...about, at: Date.now(), same: true }), state: "in", now: choiceNow(w, p).now });
+    step("in");
+    return sayChange(changeOutcome(known()));
+  } catch (e) {
+    let why = changeWhy(e);
+    if (why === "lost") why = "busy";
+    if (why === "trouble") process.stderr.write(`herdr-ws-spec change: ${e?.code ?? e?.name}\n`);
+    try {
+      // Taken over: whoever has it now may have settled this number.
+      if (!holds(CHANGED_LOCK) && holdNumbers()) return sayChange({ is: begun ? "running" : "unsure" });
+      const r = known();
+      if (r && r.state !== "begun") return other(r) ? no("number") : sayChange(changeOutcome(r));
+      if (r && press.wrote) return sayChange(changeBecame(w, r));
+      // Nothing of it was written.
+      const now = why === "changed" ? choiceNow(w, p).now : null;
+      const said = { state: "no", why, ...(now === null ? {} : { now }) };
+      noteChanged({ ...(r ? { n: p.n } : { ...about, at: Date.now() }), ...said });
+      return sayChange(changeOutcome(said));
+    } catch { return begun ? sayChange({ is: "unsure" }) : no(why); }
+  }
+}
+// What became of a change, for a phone that lost its line. As cmdSignedDid: a number that never came is used up here.
+function cmdChangeDid(w, flags) {
+  const n = String(flags.did), phone = String(flags.phone);
+  if (!S.NUMBER.test(n) || !/^p[0-9a-f]{10}$/.test(phone)) fail("change --did <n> --phone <id>", 2);
+  const shut = holdNumbers();
+  const r = changedBy().get(n);
+  if (shut && (!r || r.state === "begun")) return sayChange({ is: shut === "busy" ? "running" : "unsure" });
+  if (!r) noteChanged({ n, state: "void", at: Date.now(), phone, ws: w.id });
+  if (!r || r.phone !== phone || r.ws !== w.id) return sayChange({ is: "never" });
+  return sayChange(changeBecame(w, r));
 }
 
 // The agent waiting on a decision: its proposer (or, for reopen, the agent that accepted it).
@@ -5286,7 +5571,7 @@ function cmdSpec(w, pos, flags) {
 // How many words each command takes after its name (none listed: as many as given). One more is
 // refused, never dropped: a value whose flag didn't take it would otherwise vanish. spec start and spec done take any
 // number of slices (one the spec hasn't is refused by name); spec review --batch takes the id and the file.
-const TAKES = { list: 0, signed: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
+const TAKES = { list: 0, signed: 0, change: 0, show: 1, scan: 0, accept: 1, decline: 1, reopen: 1, seen: 1, ask: 1, "send-back": 1, review: 2, status: 0, on: 0, off: 0, set: 4, "agent-block": 0, docs: 1, help: 0 };
 const SPEC_TAKES = { "spec list": 0, "spec show": 1, "spec check": 1, "spec propose": 1, "spec accept": 1, "spec decline": 1, "spec ask": 1, "spec cards": 1, "spec review": 3, "spec sync": 1, "spec withdraw": 1, "spec put-back": 1, "spec delete": 1, "spec settle": 3, "spec code-check": 1, "spec found": 3 };
 function tooMany(cmd, rest, table) {
   if (!cmd || !(cmd in table) || rest.length <= table[cmd]) return;
@@ -5500,6 +5785,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                object on stdin ({ text, sig }, base64). Counts once, and only for the text it was signed
                                for; --at names the file where an id is in more than one
   signed --did <n> --phone <id>   what became of the press with that number. One that never came can't count any more
+  change                       for Herdr's part for phones: a choice under Specs (on, off, Keep new decisions, Who accepts,
+                               Build style) that a phone on this Mac's list changed, as one JSON object on stdin
+                               ({ text, sig }, base64; sig null without a signature, which only counts while that phone's
+                               switch for Face ID is off, and never from an agent). Counts once, and only while the choice is
+                               still what the phone showed
+  change --did <n> --phone <id>   what became of the change with that number, as signed --did
 
 Every command takes --workspace ID and --json. Agents: never pass --me.`;
 
@@ -5517,11 +5808,12 @@ function main() {
   const id = flags.workspace && flags.workspace !== true ? String(flags.workspace) : workspaceOf(process.cwd());
   if (!id || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) { if (silent) process.exit(0); fail("this folder isn't in a Herdr workspace; pass --workspace ID"); }
   const w = loadWorkspace(id);
-  if (!w) { if (silent) process.exit(0); fail(`no workspace ${id}`); }
+  if (!w) { if (silent) process.exit(0); if (cmd === "change" && flags.did === undefined) return sayChange({ is: "no", why: "not_there" }); fail(`no workspace ${id}`); }
   if (cmd === "status") return cmdStatus(w, flags);
   if (cmd === "on") return cmdOn(w, flags);
   if (cmd === "set") return cmdSet(w, pos, flags);
   if (cmd === "off") return cmdOff(w, flags);
+  if (cmd === "change") return cmdChange(w, flags);
   const s = specsOn(w);
   if (cmd === "signed") return cmdSigned(w, flags, s.on);
   if (!s.on) {

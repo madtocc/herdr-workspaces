@@ -3,11 +3,12 @@
 // update is in place.
 //
 //   main.js              run
-//   main.js --selftest   whether these files load and work, touching nothing: "ok"
+//   main.js --selftest   whether these files load and work, touching nothing but a folder of its own: "ok"
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { place, Updates, installedHash } from "./install.js";
 import { parseList } from "./book.js";
@@ -33,8 +34,21 @@ function selftest() {
   is(parseList('{"v":1,"phones":[]}').length === 0 && verdict('{"can":true,"ok":true}').ok && !verdict("").ok, "the list");
   is(isNet("192.168.1.0/24") && !isNet("0.0.0.0/0") && readNetworks("<dictionary> {\n}\n").rows.length === 0, "the home network");
   is(typeof Worker === "function", "the worker");
+  // The reader is a process of its own, so only starting it says whether its files are there. It ends after a millisecond.
+  execFileSync(process.execPath, [fileURLToPath(new URL("./filereader.js", import.meta.url)), "1"], { timeout: 15000, stdio: ["ignore", "ignore", "pipe"] });
   const spec = fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url));
   is(/herdr-ws-spec/.test(execFileSync(process.execPath, [spec, "help"], { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] })), "herdr-ws-spec");
+  // Asked for something it doesn't know, it does nothing and says so.
+  const cli = fileURLToPath(new URL("../connectors/cli.js", import.meta.url));
+  is(/^\{"ok":false,/.test(spawnSync(process.execPath, [cli, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "the connected accounts");
+  // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
+  const reader = fileURLToPath(new URL("../history/scan.js", import.meta.url));
+  if (!fs.existsSync(reader)) return;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-"));
+  try {
+    const out = execFileSync(process.execPath, [reader, "--phone", path.join(home, "history")], { cwd: home, env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }, encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+    is(JSON.parse(out.trim().split("\n").at(-1)).done?.notes.length === 0, "what reads the conversations");
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
 
 const two = (n) => String(n).padStart(2, "0");

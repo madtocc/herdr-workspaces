@@ -15,12 +15,19 @@ import { execFile } from "node:child_process";
 import { write, read } from "./book.js";
 
 export const LABEL = "dev.herdr.ws-phone";
-// What the worker needs beside this folder's own files.
+// What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
-  "arrange.js", "hiddenwsfacts.js", "windowfacts.js", "notif.js", "inboxfacts.js", // what a phone reads
+  "arrange.js", "hiddenwsfacts.js", "windowfacts.js", "notif.js", "inboxfacts.js", "filesfacts.js", // what a phone reads
   "bin/herdr-ws-spec", "signfacts.js", "specfacts.js", "runonfacts.js", "autofacts.js", "knobs.js", "tellfacts.js", "withdrawfacts.js", "slicetable.js", "mapfacts.js", "maps/engine.js",
+  "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
+  "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
+  "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
 ];
+// These too, when they're there: a copy that needs one it didn't get fails its --selftest.
+const MAYBE = ["filesfacts.js"];
+// What reads the agents' conversations, from the package's other mod beside this one: history/<name> in the copy.
+const HISTORY = ["scan.js", "forget.js", "histfacts.js", "treefacts.js", "totalfacts.js", "numfacts.js"];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A file or folder by what it is and not by its name: macOS takes a path in small letters, and one
@@ -68,7 +75,7 @@ function onlyOurs(f, me = process.getuid()) {
 function trusted(mod, names) {
   const seen = new Set(); // each folder once
   // Where each one really is, and every folder above that: a link may lead into a folder that others can write in.
-  for (const n of [...names, "phone", "bin", "maps", "."]) {
+  for (const n of names) {
     for (let at = fs.realpathSync(`${mod}/${n}`); !seen.has(at); at = path.dirname(at)) { onlyOurs(at); seen.add(at); }
   }
 }
@@ -76,8 +83,15 @@ function trusted(mod, names) {
 // The files a copy is made of: [name in the copy, its text].
 function files(mod) {
   const own = fs.readdirSync(`${mod}/phone`).filter((n) => n.endsWith(".js") || n === "line" || n === "serve").sort().map((n) => `phone/${n}`);
-  trusted(mod, [...BESIDE, ...own]);
-  return [...BESIDE, ...own].map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
+  const beside = [...BESIDE, ...MAYBE.filter((n) => fs.existsSync(`${mod}/${n}`))];
+  const all = [...new Set([...beside.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
+  trusted(mod, [...new Set([...all, ...all.map((n) => path.dirname(n))])]);
+  const list = all.map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
+  // Without the History mod a copy is made too, and a phone gets no history.
+  const history = path.join(path.dirname(path.resolve(mod)), "ws-history");
+  if (!fs.existsSync(history)) return list;
+  trusted(history, [...HISTORY, "."]);
+  return [...list, ...HISTORY.map((n) => [`history/${n}`, fs.readFileSync(`${history}/${n}`)])];
 }
 const hashOf = (list) => { const h = crypto.createHash("sha256"); for (const [n, b] of list) h.update(`${n} ${b.length}\n`).update(b); return h.digest("hex").slice(0, 16); };
 // The package's files as one word, or null while they can't be read (gone, or being replaced).
@@ -128,11 +142,24 @@ export async function install(mod, dir, node = process.execPath) {
 }
 
 // Looks at the package each minute. Different in the same way twice: a save is over, so it's copied and tried.
+// The Node it runs on is looked at as well: once an update of Node took that one away, no program can be started with it any
+// more, the reader of files neither. When `serve` finds another one, the worker changes over to that.
 export class Updates {
-  constructor({ dir, node, now = Date.now, log = () => {} }) { Object.assign(this, { dir, node, now, log, seen: null, bad: null, ready: false, since: 0, why: null }); }
-  // True once a new copy is in place: the worker then ends and the new one starts.
+  constructor({ dir, node, now = Date.now, log = () => {} }) { Object.assign(this, { dir, node, now, log, seen: null, bad: null, alone: false, ready: false, since: 0, why: null }); }
+  // True once a new copy is in place, or its Node is gone: the worker then ends and the new one starts.
   async look() {
     if (this.ready) return true;
+    if (!fs.existsSync(this.node)) {
+      const other = (await program("/bin/sh", [`${this.dir}/serve`, "--which"])).out.trim();
+      if (!other) { // what still runs goes on
+        if (!this.alone) this.log("the Node this runs on is gone, and there's no other one: until there is, no files can be read");
+        this.alone = true;
+        return false;
+      }
+      Object.assign(this, { ready: true, since: this.now(), why: null });
+      this.log("the Node this runs on is gone: it changes over to another one");
+      return true;
+    }
     const mod = read(`${this.dir}/source`)?.toString().trim(), hash = mod ? packageHash(mod) : null;
     if (!hash) { this.seen = null; this.why = (mod && packageBad(mod)) || null; return false; }
     if (hash === installedHash(this.dir)) { this.seen = null; this.why = null; return false; }

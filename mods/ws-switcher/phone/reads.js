@@ -3,44 +3,81 @@
 // started from here.
 //
 // Only while a phone is there: the engine's connections, the watch on ~/.herdr/workspaces and the reading of specs all
-// begin with the first line and end a minute after the last. Before that and after it nothing here runs.
+// begin with the first line and end a minute after the last. Before that and after it one thing here runs: once a minute the
+// engine is asked for a moment which session holds which conversation, so that it's written down (holds.js). And the first
+// time Phone is on, all conversations are read (histread.js), so a phone finds them there.
 
 import fs from "node:fs";
 import { Gate } from "./gate.js";
 import { Homes } from "./homes.js";
 import { Engine } from "./engine.js";
 import { Sessions } from "./sessions.js";
+import { Holds } from "./holds.js";
+import { Ties } from "./ties.js";
 import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
+import { Files } from "./files.js";
+import { Strays } from "./strays.js";
+import { HistRead } from "./histread.js";
+import { History } from "./history.js";
+import { Names } from "./names.js";
+import { Chats } from "./chats.js";
+import { ChatLives } from "./chatlive.js";
+import { Settings } from "./settings.js";
+import { briefOf } from "./setfacts.js";
+import { parseJsonc } from "../specfacts.js";
 
 const LINGER = 60000;  // after the last line
 const QUIET = 300;     // ms without a change in a workspace's files before it's read again
+const MINUTE = 60000;  // how often it's looked who holds what, with no phone there
 
 export class Reads {
   // home, appHome (Herdr's folder), options(): what's switched off, socket(): the engine's, bin: herdr-ws-spec, log.
-  // times: { longest (of one command), within (of an answer), pause } in ms, for a test.
-  constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, times = {} }) {
+  // times: { longest (of one command), within (of an answer), pause } in ms, and reading: what histread.js takes, chats: what chats.js hands to chatread.js, for a test.
+  constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {}, chats = {} }) {
     this.homes = new Homes(home);
     this.gate = new Gate({ options, homes: this.homes, log });
-    this.engine = new Engine({ socket, log, onChange: () => this.moved() });
+    this.engine = new Engine({ socket, log, onChange: () => { this.holds.moved(); this.moved(); } });
     this.needs = new Needs({ home, appHome, reads: this });
-    this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs: () => this.needs.runner().runs, log });
-    this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { this.gate.nudge("specs", ws); this.look(); } });
-    Object.assign(this, { log, linger, lines: 0, on: false, was: {}, touched: new Map() });
+    const runs = () => this.needs.runner().runs;
+    this.holds = new Holds({ engine: this.engine, home, stand: () => this.sessions.stand(this.gate.look()), isRead: (c) => this.ties.isRead(c), readTo: (c, f) => this.ties.readTo(c, f), seen: (c) => this.ties.seen(c), root: (c) => this.ties.root(c), began: (c) => this.ties.by.get(c)?.began, onChange: () => this.moved(), log });
+    this.ties = new Ties({ gate: this.gate, homes: this.homes, holds: this.holds, stand: (now) => this.sessions.stand(now), runs });
+    this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs, holds: this.holds, ties: this.ties, log });
+    this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { this.gate.nudge("specs", ws); this.settings.touched(ws); this.look(); } });
+    this.settings = new Settings({ homes: this.homes, gate: this.gate, papers: this.papers, log, onChange: (ws) => this.gate.nudge("settings", ws) });
+    this.histread = new HistRead({ home, node, ties: this.ties, on: () => this.history.on(), followed: () => this.history.followed(), onChange: () => this.history.look(), onDoubt: (codex) => { this.holds.again(codex); setImmediate(() => this.moved()); }, log, ...reading });
+    this.history = new History({ gate: this.gate, homes: this.homes, ties: this.ties, sessions: this.sessions, reading: this.histread, features: () => this.features(), ready: () => this.ready(), mistake: (def) => this.settings.mistake(def), log });
+    this.names = new Names({ sessions: this.sessions, papers: this.papers });
+    this.chats = new Chats({ gate: this.gate, homes: this.homes, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, history: this.history, ready: () => this.ready(), home, node, log, reading: chats });
+    this.chatlive = this.chats.lives = new ChatLives({ gate: this.gate, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, chats: this.chats, home, log });
+    this.ties.unread = (conv) => this.histread.want(conv);
+    this.ties.onAsked = () => this.moved();
+    Object.assign(this, { home, log, linger, minute, minuteAt: 0, lines: 0, on: false, was: {}, touched: new Map() });
     this.gate.sessionAt = (id, made, was) => this.sessions.at(id, made, was);
     this.gate.settle = () => this.ready();
     this.gate.running = () => this.engine.state === "running";
     this.gate.paper = (id) => this.papers.elsewhere(id);
     this.gate.onOff(() => { this.papers.look(); this.moved(); });
+    this.files = new Files({ home, appHome, homes: this.homes, gate: this.gate, engine: this.engine, sessions: this.sessions, papers: this.papers, chats: this.chats, mistake: (def) => this.settings.mistake(def), log });
+    this.files.bytes.from("chat", (args, on, phone) => this.chats.picture(args, on, phone));
+    this.homes.strays = new Strays({ homes: this.homes, fence: this.files.fence, onOther: () => setImmediate(() => this.moved()) });
+    this.gate.kind("conv", { find: async (a) => (await this.chats.find({ conv: a.conv }))?.c ?? null, may: (a, now, found) => { const c = this.ties.may(a.conv, now); return c === undefined || (!c && !found && this.chats.doubted(a.conv, now)) ? undefined : Boolean(c); } });
     // A call's own `id` is its number on the line, so a spec or decision is asked for as `item`.
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
-      .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return this.homes.brief(w, (at) => this.homes.mayRead(at, w, now.all, now.isOff)); })
-      .add("sessions", "one", async (_p, a, _l, [w]) => { await this.ready(); this.tellSessions(); return this.sessions.answer(w.id, a.since); })
+      .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return briefOf(w, { gate: this.gate, homes: this.homes, now }); })
+      .add("sessions", "one", async (_p, a, _l, [w]) => { await this.sessionsNow(); return this.sessions.answer(w.id, a.since); })
       .add("needs", "all", async (_p, _a, _l, on) => { await this.ready(); return this.needs.answer(on); })
       .add("specs", "one", async (_p, _a, _l, [w], now) => { await this.ready(); return this.papers.list(w, now); })
       .add("spec", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.spec(w, a.item, since); })
       .add("decision", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.decision(w, a.item, since); })
-      .add("watch", "none", (_p, _a, line) => { this.gate.watch(line); return true; });
+      .add("history", "all", async (_p, a, _l, on) => { await this.ready(); return this.history.list(a, on); }, null, false, { what: "history" })
+      .add("history_find", "all", async (_p, a, _l, on) => { await this.ready(); return this.history.find(a, on); })
+      .add("history_under", "conv", (_p, a, _l, c) => this.history.under(a, c))
+      .add("history_one", "conv", (_p, _a, _l, c) => this.history.details(c))
+      .add("history_still", "all", async (_p, a) => { await this.ready(); return this.history.still(a); })
+      .add("names", "all", async (_p, a) => { await this.sessionsNow(); return this.names.answer(this.gate.look(), a.since); })
+      .add("settings", "one", (p, a, _l, [w]) => this.settings.answer(w, a.since, p))
+      .add("watch", "none", (_p, a, line) => { this.gate.watch(line, a.also); return true; });
   }
 
   // A phone's line began, or ended.
@@ -48,6 +85,7 @@ export class Reads {
     this.lines++;
     clearTimeout(this.leaving);
     line.onEnd(() => { this.lines--; if (!this.lines) { clearTimeout(this.leaving); this.leaving = setTimeout(() => this.stop(), this.linger); } });
+    this.histread.come();
     if (this.on) return;
     this.on = true;
     this.engine.start();
@@ -58,6 +96,7 @@ export class Reads {
   stop() {
     clearTimeout(this.leaving);
     this.on = false;
+    this.minuteAt = Date.now();
     this.engine.stop();
     this.watcher?.close();
     this.watcher = null;
@@ -65,18 +104,33 @@ export class Reads {
     this.touched.clear();
     clearTimeout(this.later);
     this.papers.stop();
+    this.files.stop();
     this.sessions.forget();
     this.needs.forget();
+    this.histread.stop();
+    this.history.forget();
+    this.chats.stop();
+    this.names.forget();
+    this.settings.forget();
     this.was = {};
   }
-  async ready() { await Promise.all([this.homes.settle(() => this.gate.look().all), this.engine.known()]); }
-  // Whether every workspace's folders are read as they're written now. While they aren't, nothing is compared, so a phone
+  async ready() { await Promise.all([this.homes.settle(() => this.gate.look().all), this.engine.known(), this.histread.looked()]); await this.sessions.see(); await this.holds.ready(); await this.ties.asked(); }
+  // With no phone there: the engine is asked once, what's known of its sessions is written down, and it's let go. A phone
+  // that comes meanwhile keeps the connection.
+  async glance() {
+    this.minuteAt = Date.now();
+    this.engine.start();
+    try { if (await this.engine.known() === "running") { if (!this.homes.known(this.gate.look().all)) await this.homes.settle(() => this.gate.look().all); await this.sessions.see(); await this.holds.ready(); } }
+    finally { if (!this.on) this.engine.stop(); }
+  }
+  // Whether every workspace's folders are read as they're written now, and it's known whose the sessions' folders are. While they aren't, nothing is compared, so a phone
   // hears nothing of a change that's only being read; once they are, it's looked at again.
   settled() {
-    if (this.homes.known(this.gate.look().all)) return true;
-    this.waiting ??= this.homes.look().then(() => {
+    const known = () => this.homes.known(this.gate.look().all) && this.sessions.seen();
+    if (known()) return true;
+    this.waiting ??= Promise.all([this.homes.look(), this.sessions.see()]).then(() => {
       this.waiting = null;
-      if (this.homes.known(this.gate.look().all)) this.moved();
+      if (known()) this.moved();
     });
     return false;
   }
@@ -84,6 +138,7 @@ export class Reads {
   // A file of a workspace changed. herdr-ws-spec writes some of its own there, also when it only reads: those say nothing new.
   touch(f) {
     if (!f || /(^|\/)(\.(seen|specs)\.json(\.\d+\.tmp)?|\.answers\.lock[^/]*|signed\.jsonl)$/.test(f)) return;
+    this.settings.file(f);
     const ws = f.split("/")[0];
     clearTimeout(this.touched.get(ws));
     this.touched.set(ws, setTimeout(() => {
@@ -102,14 +157,30 @@ export class Reads {
     this.tellSessions();
     this.look();
   }
-  tellSessions() { for (const ws of this.sessions.make()) this.gate.nudge("sessions", ws); }
+  // Whether it's known which conversations a phone may see. For a moment it isn't while a folder is looked up or whether
+  // something went on. Compared then, a session's conversation would be unknown and be back right after, and phones would hear
+  // of what only a workspace that's off did. So nothing is, and moved() comes once it's known (onAsked, onDoubt).
+  knows() { return this.ties.all() !== undefined; }
+  tellSessions(all = this.knows()) { if (all) for (const ws of this.sessions.make()) this.gate.nudge("sessions", ws); }
+  // For a call: the sessions as they are now.
+  async sessionsNow() { let i = 0; do await this.ready(); while (!(this.knows() && this.sessions.seen()) && ++i < 20); this.tellSessions(true); }
 
   // Each second, from the worker's own look: whoever changed a file or a switch, the phones hear within a second or two.
   look() {
-    if (!this.on) return;
+    this.histread.look();
+    if (!this.on) {
+      this.settled(); // the page Phone says how many belong to no workspace
+      if (Math.abs(Date.now() - this.minuteAt) >= this.minute) this.glance().catch((e) => this.log("who holds what:", String(e?.stack ?? e)));
+      return;
+    }
     this.gate.check();
+    this.ties.freshen();
+    this.sessions.see();
+    this.holds.look();
     if (!this.settled()) return;
-    if (this.sessions.held) this.tellSessions();
+    if (this.sessions.held || this.sessions.news()) this.tellSessions();
+    this.history.look();
+    this.chats.look();
     const { on } = this.gate.look();
     for (const [what, make] of [["workspaces", () => this.workspaces(on)], ["needs", () => this.needs.answer(on)]]) {
       let text;
@@ -119,15 +190,20 @@ export class Reads {
     }
     if (!this.homes.looking) this.homes.look();
     this.papers.look();
+    this.settings.look();
   }
 
+  // What's switched off in the Mac's Settings, Features.
+  features() { return this.needs.file(`${this.home}/.herdr/settings.jsonc`, (t) => parseJsonc(t)?.features, {}); }
   workspaces(on) {
+    const features = this.features();
     const n = this.needs.answer(on), count = (list, ws, f = () => true) => (list ?? []).filter((x) => x.ws === ws && f(x)).length;
     return {
-      herdr: this.engine.state ?? "not-running",
+      herdr: this.engine.state ?? "not-running", history: features.history !== false, numbers: features.numbers !== false, loose: this.gate.look().loose,
       list: this.homes.listed(on).map((w) => ({
         ...w, read: this.papers.isRead(w.id), needs: count(n.waits, w.id), finished: count(n.finished, w.id),
         working: (this.sessions.by.get(w.id) ?? []).filter((s) => s.state === "works" && !s.parent).length,
+        asks: count(n.waits, w.id, (x) => x.kind === "agent"), ...(this.papers.isRead(w.id) && { specs: this.papers.kept.get(w.id).on }),
       })),
     };
   }

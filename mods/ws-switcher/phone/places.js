@@ -16,9 +16,16 @@ const STEPS = 20;
 // workspaces; one that's off counts as named even when its file is gone. runs: the runner's. open: whether a window is
 // open. born: Map space id -> when it was first seen here (it's kept up to date). ownerOf(folder): the workspace of a
 // folder. barred(folder): the id of an off workspace without a file whose folder that was, or null: a session that stands
-// there is that one's, whatever an assignment or a label says. Answers { of(id), space(space id): workspace id or null, held: a space still waits,
-// by(id): what its place goes by, as a word, lost(id): that is gone, so nobody can say its place any more }.
-export function places({ terminals, spaces, maps = [], byFolder = true, defs, isOff, runs = [], open = false, born = new Map(), now = Date.now(), ownerOf, barred = () => null }) {
+// there is that one's, whatever an assignment or a label says. broken: the ids of those without a file. stood: { spaces,
+// sessions }: id -> where each stood last, { ws, broken (whose files weren't there then), made, by }: what stood in a workspace while
+// a file was whole still does when it isn't, if it wasn't moved. So nobody hears that somebody's file has a typo.
+// last(id, made), lastIn(space id): the one that's off and has no file now in which a session was written down last, or a space
+// was seen last, or null: `stood` is only from while a phone was there. They say undefined while what's written down can't be
+// read: then it's in none that's on. Answers { of(id), space(space id): workspace id or null, held: a space still waits,
+// by(id): what its place goes by, as a word, lost(id): that is gone, so nobody can say its place any more, given(space id):
+// the one that's off to which the assignments give it, or null, none(space id): whether they keep it out of all, which only a
+// person does }.
+export function places({ terminals, spaces, maps = [], byFolder = true, defs, isOff, runs = [], open = false, born = new Map(), now = Date.now(), ownerOf, barred = () => null, broken = new Set(), stood = { spaces: new Map(), sessions: new Map() }, last = () => null, lastIn = () => null }) {
   const ids = new Set(defs.map((d) => d.id)), scratch = defs.find((d) => d.scratch)?.id ?? null;
   const named = (id) => ids.has(id) || (typeof id === "string" && id !== "" && isOff(id));
   const bySpace = new Map((spaces ?? []).map((s) => [s.id, s])), found = new Map(), placed = new Map();
@@ -30,15 +37,24 @@ export function places({ terminals, spaces, maps = [], byFolder = true, defs, is
   const run = new Map();
   for (const r of runs) if (r && r.terminal && r.status === "started" && !r.closed && named(r.ws)) run.set(String(r.terminal), r);
 
+  // Where something is: `ws` by its labels and the assignments, unless its folder is barred. had: where it stood. It was in one
+  // that's off: there it stays, because the window may have given it to another one since.
+  function stays(had, ws, of) {
+    if (!had || ![...broken].some((id) => !had.broken.has(id))) return of ?? ws;
+    if (had.ws && isOff(had.ws)) return had.ws;
+    return of && (!ws || had.ws !== ws || had.broken.has(of)) ? of : ws;
+  }
+  const noted = (was, ws) => (was === undefined ? (ws && isOff(ws) ? ws : null) : was ?? ws);
+  const saidOf = (id) => (maps ?? []).map((m) => m?.[id]).filter((w) => w === false || named(w)), given = (id) => saidOf(id).find((w) => w && isOff(w)) ?? null;
   function spaceIn(id) {
     if (found.has(id)) return found.get(id);
-    const said = (maps ?? []).map((m) => m?.[id]).filter((w) => w === false || named(w));
-    const s = bySpace.get(id), stood = s ? barred(first.get(id) || s.folder) : null;
-    let ws = stood ?? said.find((w) => w && isOff(w)) ?? said[0] ?? null;
-    if (maps && !said.length && !stood) { // one that's gone can't be placed any more
-      if (s && open && now - born.get(id) < HOLD) held = true;
-      else if (s && byFolder) ws = ownerOf(first.get(id) || s.folder);
-    }
+    const said = saidOf(id);
+    const s = bySpace.get(id), waits = Boolean(maps && !said.length && s && open && now - born.get(id) < HOLD);
+    let ws = given(id) ?? said[0] ?? null;
+    if (maps && !said.length && s && !waits && byFolder) ws = ownerOf(first.get(id) || s.folder); // one that's gone can't be placed any more
+    ws = stays(stood.spaces.get(id), ws, s ? barred(first.get(id) || s.folder) : null);
+    ws = noted(lastIn(id), ws);
+    if (waits && !ws) held = true;
     found.set(id, ws || null);
     return ws || null;
   }
@@ -53,7 +69,9 @@ export function places({ terminals, spaces, maps = [], byFolder = true, defs, is
     else if (l["herdr.space"]) ws = spaceIn(l["herdr.space"]);
     else if (t.parent) ws = of(t.parent, steps + 1);
     else ws = mine[0] ?? null;
-    ws = barred(t.folder) ?? mine.find(isOff) ?? ws;
+    const had = stood.sessions.get(id), known = had?.made === t.made, moved = known && had.by !== by(id);
+    ws = stays(known && !moved ? had : null, mine.find(isOff) ?? ws, barred(t.folder));
+    ws = noted(moved ? null : last(id, t.made), ws); // by hand it may have left
     placed.set(id, ws);
     return ws;
   }
@@ -66,5 +84,5 @@ export function places({ terminals, spaces, maps = [], byFolder = true, defs, is
     if (l["herdr.space"]) return Boolean(spaces) && !bySpace.has(l["herdr.space"]);
     return t.parent ? lost(t.parent, steps + 1) : true; // else it was a run, and that's over
   }
-  return { of: (id) => of(id), space: spaceIn, by: (id) => by(id), lost: (id) => lost(id), get held() { return held; } };
+  return { of: (id) => of(id), space: spaceIn, by: (id) => by(id), lost: (id) => lost(id), given, none: (id) => saidOf(id)[0] === false, get held() { return held; } };
 }

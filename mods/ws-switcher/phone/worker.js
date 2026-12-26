@@ -28,6 +28,8 @@ import { Fits } from "./fit.js";
 import { Trial, isTrial } from "./trial.js";
 import { Decides } from "./decide.js";
 import { Did } from "./did.js";
+import { Looked } from "./looked.js";
+import { SetCalls } from "./setcalls.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
@@ -74,13 +76,17 @@ export class Worker {
     this.unread = 0;
     this.things = { tailscale: { state: "off", ends: null, address: null }, remoteLogin: { on: false, allowed: true }, plugged: false };
     this.reads = new Reads({ home: path.resolve(d.dir, "../.."), appHome: path.resolve(d.dir, "../../.config/herdr-app"), socket: () => null, node: process.execPath, bin: fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url)), ...d, options: () => this.book.options(), log: this.d.log });
+    this.reads.homes.keep = (found) => { try { this.book.keep(found); } catch {} }; // what one that's off was seen to have, tried again
     this.gate = this.reads.gate.add("hello", "none", (phone) => this.hello(phone)); // the only way to an answer
     const socket = () => this.reads.engine.socket(), typing = () => this.trial.typing();
     this.trial = new Trial({ socket, file: this.book.file("engine.json"), left: () => [...this.reads.engine.terminals.values()].filter(isTrial).map((t) => t.id), log: this.d.log });
     const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
-    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), did: (x) => { this.did.session(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), chat: this.reads.chatlive, did: (x) => { this.did.session(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.reads.chatlive.lives = this.lives;
     this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
+    this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
+    this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -98,8 +104,10 @@ export class Worker {
     // A phone that was being added when the last worker ended never came in with its own key: it isn't one.
     try { if (this.book.phones().some((p) => !p.confirmed && !p.removed)) this.book.change((l) => l.filter((p) => p.confirmed || p.removed)); } catch {}
     this.did.start();
+    this.looked.start();
     this.decides.look();
     this.nameMac();
+    await this.settings.start();
     await this.listen("control", (s) => this.command(s));
     if (this.d.network) { // before see(), which may wait for Tailscale: a phone at home would hear meanwhile that it's shut
       await this.seeNetwork();
@@ -133,6 +141,8 @@ export class Worker {
     this.noteLast(); // what a phone was told a moment ago would go with this process
     this.closeSocket("control");
     this.did.stop();
+    this.looked.stop();
+    this.settings.stop();
     this.reads.stop();
     this.left.stop();
     this.d.awake?.set(false);
@@ -388,6 +398,7 @@ export class Worker {
     if (this.stopped) return;
     this.nameMac();
     this.decides.look();
+    this.settings.look();
     const r = await this.d.around();
     if (this.stopped) return;
     for (const k of ["tailscale", "remoteLogin", "plugged"]) if (r[k] !== null && r[k] !== undefined) this.things[k] = r[k];
@@ -411,6 +422,7 @@ export class Worker {
       code: c ? { id: c.id, by: c.by, state: c.state, end: c.end ?? null, kind: c.kind ?? null, why: c.why ?? null, phone: c.phone ?? null } : null,
       online: [...this.lines].filter(([, set]) => [...set].some((l) => l.hello && !l.over)).map(([id]) => id),
       emptied: this.emptied, typing: this.trial.typing(), trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {}, home: this.homeState(),
+      history: this.reads.history.state(),
     };
   }
   writeState() {

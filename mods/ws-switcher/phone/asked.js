@@ -86,9 +86,11 @@ export class Shares {
 }
 
 export class Asked {
-  // live: live.js. is: the reading that counts, for the next mark.
+  // live: live.js. is: the reading that counts, for the next mark. A live may bring a reader of its own (live.reads, of a
+  // chat: chatlive.js), which knows more questions than asks(). It counts only with its like: else a phone in the terminal
+  // and one in the chat would make each other's marks old.
   constructor(live) {
-    this.key = `${live.key} ${live.pid} ${live.agent}`;
+    this.key = `${live.key} ${live.pid} ${live.agent}${live.reads ? " chat" : ""}`;
     Object.assign(this, { live, is: null, before: null, began: 0, stirred: 0, timer: null, over: false, all: live.all.shares.take(this.key) });
   }
   stop() { if (!this.over) this.live.all.shares.leave(this.key); this.over = true; clearTimeout(this.timer); }
@@ -103,11 +105,16 @@ export class Asked {
   async read() {
     const { live, all } = this, taken = {};
     for (let tries = 0; ; tries++) {
-      const at = Date.now(), [is, text] = await Promise.all([live.wire.get(live.session), live.wire.read(live.session)]);
+      // What comes in the middle of a reading is news for the next one, too.
+      const at = Date.now(), before = this.told(), [is, text] = await Promise.all([live.wire.get(live.session), live.wire.read(live.session)]);
       const rows = text.split("\n"), key = `${is.size} ${is.report?.state} ${text}`;
+      if (live.reads) {
+        const r = await this.readMore(rows, `${key} ${is.report?.msg}`, is, tries, taken);
+        if (r) return this.counted(r, { at, is, text, rows, before });
+        continue;
+      }
       let q = asks(live.agent, { rows, cols: is.size[0] }, is.report);
-      // The text doesn't tell everything: then a picture does, if the text is the same before and after it. One that was taken
-      // of another screen is kept for none, or it would be read for this one when it comes again.
+      // The text doesn't tell everything: then a picture does, as in readMore().
       if (q?.look) {
         const now = `${key} ${live.all.reports(live.session)}`;
         if (taken.now === now) all.seen = { key, q: taken.q };
@@ -118,14 +125,38 @@ export class Asked {
           continue;
         }
       }
-      const name = nameOf(q), size = is.size.join();
-      if (all.size !== size) { all.sizeAt = all.size === null ? 0 : at; all.size = size; }
-      const words = at - all.sizeAt < RESIZED ? null : wordsOf(q), now = { name, words, is };
-      if (all.last !== null && (all.last.name !== name || apart(all.last, now))) all.count++;
-      all.last = now;
-      const n = (went) => (went.drawn(live.key, text) ? went.count(live.key) : -1);
-      return { q, name, words, face: faceOf(q), count: all.count, reports: live.all.reports(live.session), came: live.all.questions(live.session), keys: n(live.all.pressed), turns: n(live.all.turned), at, is, text, rows };
+      return this.counted({ q }, { at, is, text, rows, before });
     }
+  }
+  // With the live's own reader: { q, raw, tall, form, pic }. While something is asked a picture is read too, if the text is
+  // the same before and after it: the colours tell some of it. A picture that was taken of another screen is kept for none, or a
+  // question that closed just then would read as nothing asked when it comes again. taken: this reading's. null: look again.
+  async readMore(rows, key, is, tries, taken) {
+    const { live, all } = this, first = live.reads(live.agent, { rows, cols: is.size[0] }, is.report);
+    if (first.raw === null && first.form === null) return { ...first, pic: null };
+    if (all.seen?.key === key) return all.seen.more;
+    const now = `${key} ${live.all.reports(live.session)}`;
+    if (taken.now === now) { all.seen = { key, more: taken.more }; return taken.more; }
+    if (tries >= 3) return { ...first, pic: null };
+    const pic = readPicture(await live.snapshot(is.size), is.size);
+    Object.assign(taken, { now, more: pic ? { ...live.reads(live.agent, pic, is.report), pic } : { ...first, pic: null } });
+    return null;
+  }
+  // How often its agent said that it asks, and anything at all.
+  told() { const { all, session } = this.live; return { came: all.questions(session), told: Number(all.reports(session).split(" ")[1]) || 0 }; }
+  // The reading, with the numbers that all who read this session share.
+  counted({ q, ...more }, { at, is, text, rows, before }) {
+    const { live, all } = this, name = q === null ? more.form ?? "none" : nameOf(q), size = is.size.join();
+    if (all.size !== size) { all.sizeAt = all.size === null ? 0 : at; all.size = size; }
+    const words = at - all.sizeAt < RESIZED ? null : wordsOf(q), reports = live.all.reports(live.session), { came, told } = this.told();
+    const now = { name, words, is, ...before }, { last } = all;
+    // A chat has no picture that shows it: the same question may be asked again before anybody looked. Then the agent said that
+    // it asks, and something else in between; one that only says twice that it asks said nothing else.
+    const again = Boolean(live.reads) && last !== null && name !== "none" && last.name === name && came > last.came && told - last.told > came - last.came;
+    if (last !== null && (last.name !== name || apart(last, now) || again)) all.count++;
+    all.last = now;
+    const n = (went) => (went.drawn(live.key, text) ? went.count(live.key) : -1);
+    return { ...more, q, name, words, face: faceOf(q), count: all.count, reports, came, keys: n(live.all.pressed), turns: n(live.all.turned), at, is, text, rows };
   }
 
   // Two readings in a row that agree, with the picture as far as the first of them. That one is given, and it's the one

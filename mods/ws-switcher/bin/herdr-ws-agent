@@ -157,7 +157,8 @@
 #
 # Started from another agent's terminal (an hc helper), it also has herdr-ws-resume
 # --parent note which terminal started it, in the background, so the History screen
-# can fold the helper's conversation under the one that started it.
+# can fold the helper's conversation under the one that started it. The same call notes
+# for good whether another agent, a person or neither (--remote) began it.
 #
 # Claude, Codex and Antigravity start on an account: the one --account names, else the
 # agent's default in ~/.herdr/accounts.json (Settings > Accounts; herdr-ws-account, beside
@@ -534,14 +535,15 @@ cwd=$(pwd -P)
 # (following its symlink, $self above), else on PATH.
 resume=$(dirname "$self")/herdr-ws-resume
 [ -x "$resume" ] || resume=$(command -v herdr-ws-resume 2>/dev/null) || resume=
-# Started under another agent (hc run from its terminal): herdr-ws-resume --parent notes
-# who started it, for the History screen, in the background so the agent never waits
+# herdr-ws-resume --parent notes who started it (another agent, with hc run from its
+# terminal, or a person), for the History screen, in the background so the agent never waits
 # for it. $1: the agent's program, $2: its preset, $3: "hooked" when it got the hook that
 # notes its session (Claude, Antigravity), which then says exactly which conversation it
-# is. Not for a conversation it continues.
+# is. It's also told whether --remote was given: then nobody was there, as for an
+# automation's run. Not for a conversation it continues.
 noteparent() {
   [ -z "${HERDR_WS_AGENT_DRY:-}" ] && [ -z "$resumed" ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKET:-}" ] && [ -n "$resume" ] || return 0
-  "$resume" --parent "${1##*/}" "$cwd" "$2" "${3:-}" </dev/null >/dev/null 2>&1 &
+  "$resume" --parent "${1##*/}" "$cwd" "$2" "${3:-}" "${remote:+remote}" </dev/null >/dev/null 2>&1 &
 }
 
 # The folder as the file system sees it (a root may be a symlink).

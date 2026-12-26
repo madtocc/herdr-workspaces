@@ -242,6 +242,11 @@ export function ledgerOf(text) {
   }
   return { sessions, starts };
 }
+// Two such files as one text: a line that's in both counts once, and the oldest comes first.
+export function ledgersAsOne(...texts) {
+  const at = (l) => Number(l.slice(0, l.indexOf("\t"))) || 0;
+  return [...new Set(texts.flatMap((t) => String(t ?? "").split("\n")))].filter(Boolean).sort((a, b) => at(a) - at(b)).join("\n");
+}
 
 // --- Linking ---
 // How long after an `hc run` (or the launcher's start) the helper's conversation may
@@ -296,7 +301,16 @@ export function link(rows, ledger = { sessions: [], starts: [] }, same = (a, b) 
     set(s, parentKey(e.parent), e.name, e.preset);
   }
   const closest = (list, at) => { let best = null; for (const s of list) if (!best || Math.abs(s.started - at) < Math.abs(best.started - at)) best = s; return best; };
-  const fits = (s, at, window) => { const d = (s.started ?? 0) - at; return d >= -EARLY && d <= window; };
+  // The conversations that started from EARLY before `at` to `window` after it, in the rows' own order. Found by their
+  // time: there can be thousands of rows and, over the years, of starts.
+  const byStart = rows.map((s, i) => ({ s, i, at: s.started ?? 0 })).filter((x) => !x.s.readonly && Number.isFinite(x.at)).sort((a, b) => a.at - b.at);
+  const near = (at, window) => {
+    let lo = 0;
+    for (let hi = byStart.length; lo < hi;) { const mid = (lo + hi) >> 1; if (byStart[mid].at < at - EARLY) lo = mid + 1; else hi = mid; }
+    const out = [];
+    for (; lo < byStart.length && byStart[lo].at <= at + window; lo++) out.push(byStart[lo]);
+    return out.sort((a, b) => a.i - b.i).map((x) => x.s);
+  };
   // 2. hc run calls in the parents' transcripts: where the helper started (its --cwd, a cd
   // before it, else the parent's folder) and what it was asked first.
   const calls = [];
@@ -304,7 +318,7 @@ export function link(rows, ledger = { sessions: [], starts: [] }, same = (a, b) 
   calls.sort((a, b) => a.at - b.at);
   for (const c of calls) {
     const where = !c.cwd ? c.from : c.cwd === "?" || c.cwd.startsWith("~") ? null : normal(c.cwd.startsWith("/") ? c.cwd : `${c.from}/${c.cwd}`);
-    const best = closest(rows.filter((s) => !s.readonly && s.id !== c.parentId && fits(s, c.at, WINDOW) && askedFirst(s, c) && (!where || same(s.cwd, where))), c.at);
+    const best = closest(near(c.at, WINDOW).filter((s) => s.id !== c.parentId && askedFirst(s, c) && (!where || same(s.cwd, where))), c.at);
     if (best && !best.parent) set(best, c.parent, c.name, c.preset);
   }
   // 3. The launcher's start lines (the fallback when it couldn't learn the session): that
@@ -313,9 +327,11 @@ export function link(rows, ledger = { sessions: [], starts: [] }, same = (a, b) 
   // has a helper of that hc name is that helper's. The rest are matched one to one, the
   // smallest time gap first, so helpers started together don't take each other's line.
   const starts = [...ledger.starts].sort((a, b) => a.at - b.at);
+  const timesOf = (list) => { const m = new Map(); for (const x of list) { if (!m.has(x.terminal)) m.set(x.terminal, []); m.get(x.terminal).push(x.at); } return m; };
+  const startsAt = timesOf(starts), sessionsAt = timesOf(ledger.sessions);
   const known = (e) => {
-    const next = starts.find((x) => x.terminal === e.terminal && x.at > e.at)?.at ?? Infinity;
-    return ledger.sessions.some((x) => x.terminal === e.terminal && x.at >= e.at && x.at < next);
+    const next = startsAt.get(e.terminal).find((at) => at > e.at) ?? Infinity;
+    return (sessionsAt.get(e.terminal) ?? []).some((at) => at >= e.at && at < next);
   };
   const named = new Set(rows.filter((s) => s.parent && s.helper?.name).map((s) => `${s.parent}\t${s.helper.name}`));
   const pairs = [];
@@ -324,8 +340,8 @@ export function link(rows, ledger = { sessions: [], starts: [] }, same = (a, b) 
     const parent = parentKey(e.parent);
     if (e.name && named.has(`${parent}\t${e.name}`)) return;
     const window = e.provider === "pi" ? PI_WINDOW : WINDOW;
-    for (const s of rows) {
-      if (s.readonly || s.parent || s.provider !== e.provider || s.id === e.parent || !same(s.cwd, e.cwd) || !fits(s, e.at, window)) continue;
+    for (const s of near(e.at, window)) {
+      if (s.parent || s.provider !== e.provider || s.id === e.parent || !same(s.cwd, e.cwd)) continue;
       pairs.push({ i, e, s, parent, gap: Math.abs((s.started ?? 0) - e.at) });
     }
   });

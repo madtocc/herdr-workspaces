@@ -82,7 +82,9 @@ const CLOCK = / \(\d+s\)$/;
 export const wordsOf = (q) => (q === null ? "" : JSON.stringify([q.title.replace(CLOCK, ""), q.text, q.options.map((o) => (o.own ? "" : [o.label, o.about]))]));
 // The same question has the same name at every width, whatever is picked, ticked or typed.
 const nameOf = (q) => createHash("sha256").update(JSON.stringify([q.kind, bare(q.title.replace(CLOCK, "")), bare(q.text), q.options.map((o) => (o.own ? "own" : bare(o.label + o.about))), q.submit?.label ?? ""])).digest("base64url").slice(0, 16);
-// program: a list whose words are a program's own and not the agent's.
+// program: a list whose words are a program's own and not the agent's. Two more, only where they count: `more` in a question
+// that's cut (what shows the rest in the terminal: "arrows", "ctrl+g", or null when it's another key), and `helper`, the name
+// of the agent it started that asks here.
 function question(kind, title, text, options, { program = false, ...more } = {}) {
   const q = { id: "", kind, title, text, options, submit: null, line: null, held: false, cut: false, ...more };
   if (options.length && options.filter((o) => o.picked).length !== (q.held || q.submit?.picked === true && options.every((o) => !o.picked) ? 0 : 1)) return UNKNOWN;
@@ -98,7 +100,7 @@ const inside = (cursor, from, to) => !cursor || (cursor.shown && cursor.row >= f
 // ---- Claude Code
 // A rule over the whole width, which may carry the session's name at its end, is Claude's own: what it writes stands
 // further in. The row for messages has one above and one below.
-const CLAUDE = ["↑/↓ to navigate", "←/→ to switch", "enter to select", "enter to submit", "enter to confirm", "space to toggle", "esc to cancel", "tab to amend", "ctrl+x r to report unwanted prompt", /^ctrl\+g to edit in \S.*$/, /^[~/…]\S*\.\w+$/];
+const CLAUDE = ["↑/↓ to navigate", "←/→ to switch", "enter to select", "enter to submit", "enter to confirm", "space to toggle", "esc to cancel", "tab to amend", "ctrl+x r to report unwanted prompt", "ctrl+x ctrl+k twice to stop background agents", /^ctrl\+g to edit in \S.*$/, /^[~/…]\S*\.\w+$/];
 const HELD = ["Send or clear your message to answer", "Send or clear your message to answer · ctrl+s to stash"], OWN = "Type something else", CHANGE = "Tell Claude what to change";
 function claude({ rows, cols, cursor }) {
   const full = (r) => /^[─▔]{10}/.test(r) && /^[─▔]+( .+ ─+)?$/.test(r) && wide(r) === cols;
@@ -126,9 +128,10 @@ function claudeAsks(rows, cols, top, foot, keys, held) {
   const place = permission ? { at: 3, deep: 6 } : plan ? { at: 5, deep: 8 } : { at: 4, deep: 7 };
   let to = last, submit = null;
   if (has("space to toggle") || has("enter to confirm")) {
-    const m = /^ {2}([ ❯]) {4}Submit$/.exec(rows[last]);
+    // Among several questions it says "Next": Tab goes on to the next one. How that row looks when it's picked wasn't seen.
+    const m = /^ {2}(?:([ ❯]) {4}Submit| {5}(Next))$/.exec(rows[last]);
     if (!m) return UNKNOWN;
-    submit = { label: "Submit", picked: m[1] === "❯" }; to--;
+    submit = { label: m[2] ?? "Submit", picked: m[1] === "❯" }; to--;
   }
   let from = to; while (from > first && optionAt(rows[from], place.at, "❯")?.n !== 1) from--;
   const list = numbered(rows, from, to, { ...place, mark: "❯" });
@@ -139,7 +142,9 @@ function claudeAsks(rows, cols, top, foot, keys, held) {
     const part = (a, b) => asItStands(rows.slice(a, b).map((r) => r.replace(/^ │ ?/, "")));
     const body = boxes.length ? [part(first + 1, boxes[0]), part(boxes[0] + 1, boxes[1]), part(boxes[1] + 1, ask)] : [part(first + 1, ask)];
     if (!/^No\b/.test(list.at(-1).label)) return UNKNOWN;
-    return question("permission", rows[first].trim(), [...body, prose(rows.slice(ask, from), cols)].filter(Boolean).join("\n\n"), list.map((o) => single(o, cols)), { held });
+    // One of an agent it started has that agent's name in its title, and a key at the edge that's else among the others.
+    const title = rows[first].trim(), its = / · from the (\S.*) agent(?: {2,}ctrl\+x r to report unwanted prompt)?$/.exec(title);
+    return question("permission", its ? title.replace(/ {2,}ctrl\+x r to report unwanted prompt$/, "") : title, [...body, prose(rows.slice(ask, from), cols)].filter(Boolean).join("\n\n"), list.map((o) => single(o, cols)), { held, ...(its && { helper: its[1] }) });
   }
   // A description stands under its label, in the same column. Where the break may be the screen's, both are the label.
   const parted = (o) => { let k = 1; while (o.label !== CHANGE && k < o.rows.length && !broke(o.rows[k - 1], o.rows[k], cols, 5)) k++; const label = join([head(o), ...o.rows.slice(1, k)], cols); return option(o, { label, about: join(o.rows.slice(k), cols), ticked: o.ticked ?? null, lasting: lasts(label) }); };
@@ -153,12 +158,12 @@ function claudeAsks(rows, cols, top, foot, keys, held) {
     const options = list.map(parted);
     if (options.at(-1).label !== CHANGE) return UNKNOWN;
     options.at(-1).own = true;
-    return question("plan", "Ready to code?", `${asItStands(body.map((r) => r.replace(/\s+[↑↓]$/, "")))}\n\n${asked}`, options, { cut });
+    return question("plan", "Ready to code?", `${asItStands(body.map((r) => r.replace(/\s+[↑↓]$/, "")))}\n\n${asked}`, options, { cut, ...(cut && { more: null }) });
   }
   const tabs = /^ {2}Ask(?: · (.+)| {2,}(.+))$/.exec(rows[first]);
   if (!tabs || rows[first + 1]?.trim() || !(has("enter to select") || has("enter to submit") || submit)) return UNKNOWN;
   const names = tabs[2]?.split(/\s{2,}/).map((t) => t.replace(/ ✔$/, "")), title = tabs[1] ?? names.slice(0, -1).join(" · ");
-  if (names && names.at(-1) !== "Submit") return UNKNOWN;
+  if (names ? names.at(-1) !== "Submit" : submit?.label === "Next") return UNKNOWN;
   let words = rows.slice(first + 2, from);
   if (!words.some((r) => r.trim()) || words.some((r) => r.trim() && (indent(r) < 2 || optionAt(r, place.at, "❯")))) return UNKNOWN;
   if (words.filter((r) => r.trim()).every((r) => /^ {2}│( |$)/.test(r))) words = words.map((r) => r.replace(/^ {2}│ ?/, ""));
@@ -180,14 +185,17 @@ function claudeAsks(rows, cols, top, foot, keys, held) {
 // Its dialogs take the place of the row for messages and start two columns in, so a row that starts at the edge is the
 // conversation's, but for the picked option of a permission.
 const CODEX = ["tab to add notes", "enter to submit answer", "enter to submit all", "←/→ to navigate questions", "esc to interrupt", "tab or esc to clear notes"];
-const NOTHING = "None of the above";
+const NOTHING = "None of the above", PRESS = /^Press enter to confirm or esc to cancel( or o to open thread)?$/;
 function codex({ rows, cols, cursor, at }) {
   const end = lastRow(rows);
   if (end < 0) return UNKNOWN;
-  const foot = blockUp(rows, end), said = rows.slice(foot, end + 1).map((r) => r.trim());
+  let foot = blockUp(rows, end);
+  // On a tight screen a permission's keys stand right under its answers.
+  if (optionAt(rows[foot], 2, "›")?.n === 1) for (let i = foot + 1; i <= end; i++) if (/^ {2}Press enter to confirm\b/.test(rows[i])) { foot = i; break; }
+  const said = rows.slice(foot, end + 1).map((r) => r.trim());
   const keys = end - foot < 4 ? keysOf(said.join(" | "), "|", CODEX) : null, one = said.join(" ");
   if (keys) return codexAsks(rows, cols, at, foot, 4, keys.includes("tab or esc to clear notes"));
-  if (one === "Press enter to confirm or esc to cancel") return codexAsks(rows, cols, at, foot, 2, false, /^ {2}Would you like to \S/);
+  if (PRESS.test(one)) return codexAsks(rows, cols, at, foot, 2, false, /^ {2}Would you like to \S/, PRESS.exec(one)[1] !== undefined);
   if (one === "enter select · esc back") return codexAsks(rows, cols, at, foot, 2, false, /^ {2}Implement this plan\?$/);
   if (/^enter submit\s+⌃\] skip\s+⇧→ main prompt$/.test(one)) return codexAsks(rows, cols, at, foot, 4, false, /^• Queued follow-up inputs$/);
   // The row for messages: its words, an empty row, and up to three rows of its own below.
@@ -195,12 +203,14 @@ function codex({ rows, cols, cursor, at }) {
   if (k < 0 || rows.slice(k + 1, end + 1).some((r) => r.trim() && indent(r) < 2)) return UNKNOWN;
   const below = foot > k ? end - foot + 1 : 0, words = foot > k ? lastRow(rows, foot - 1) : end;
   if (below > 3 || (below && /\besc (close|back|to cancel)/.test(one))) return UNKNOWN;
+  // An agent it started was opened: its line takes no words.
+  if (bare(rows.slice(k, words + 1).join("")).startsWith("›Viewingsub-agent—directinputisdisabled")) return UNKNOWN;
   // With an empty row in it, it may be an older message with something else below: that's not told apart.
   if (blockUp(rows, words) !== k) return cursor ? UNKNOWN : LOOK;
   if (cursor) return inside(cursor, k, words) ? null : UNKNOWN;
   return words === k && rows[k] === "› Ask Codex to do anything" ? null : LOOK;
 }
-function codexAsks(rows, cols, at, foot, col, notes, head = /^ {2}(Question \d+\/\d+) \(\d+ unanswered\)$/) {
+function codexAsks(rows, cols, at, foot, col, notes, head = /^ {2}(Question \d+\/\d+) \(\d+ unanswered\)$/, thread = false) {
   const place = { at: col, mark: "›", deep: col + 3 };
   let last = lastRow(rows, foot - 1), line = null;
   if (notes) {
@@ -217,10 +227,12 @@ function codexAsks(rows, cols, at, foot, col, notes, head = /^ {2}(Question \d+\
   let start = from - 1; while (start >= 0 && !(rows[start].trim() && indent(rows[start]) === 0)) start--;
   let tops = queued ? (head.test(rows[start] ?? "") ? [start] : []) : rows.map((r, i) => (i > start && i < from && head.test(r) ? i : -1)).filter((i) => i >= 0);
   if (!queued && (tops.length !== 1 || start < 0)) {
-    const ground = at?.(foot, 0).bg;
+    // A permission's keys stand below that background, and its picked answer has another one.
+    let g = head.source.includes("Would") ? from - 1 : foot;
+    const ground = at?.(g, 0).bg;
     if (!tops.length || !at || ground === null) return at ? UNKNOWN : LOOK;
-    let g = foot; while (g > 0 && at(g - 1, 0).bg === ground) g--;
-    while (g < foot && !rows[g].trim()) g++;
+    while (g > 0 && at(g - 1, 0).bg === ground) g--;
+    while (g < from && !rows[g].trim()) g++;
     if (!tops.includes(g) || g === 0) return UNKNOWN;
     tops = [g];
   }
@@ -236,8 +248,10 @@ function codexAsks(rows, cols, at, foot, col, notes, head = /^ {2}(Question \d+\
   const first = tops[0], heads = [first]; if (head.source.includes("Would")) while (!rows[heads.at(-1)].endsWith("?") && rows[heads.at(-1) + 1]?.trim()) heads.push(heads.at(-1) + 1);
   const title = join(rows.slice(first, heads.at(-1) + 1), cols), body = rows.slice(heads.at(-1) + 1, from), text = prose(body, cols);
   if (head.source.includes("Would")) {
-    const options = list.map((o) => single(o, cols));
-    return title.endsWith("?") && options[0].label === "Yes, proceed (y)" && options.at(-1).label === "No, and tell Codex what to do differently (esc)" ? question("permission", title, asItStands(body), options) : UNKNOWN;
+    // An agent it started: the first words name its thread, and only then a key opens that.
+    const its = /^Thread: \S*?([^/\s]+)$/.exec(text.split("\n")[0])?.[1] ?? null, options = list.map((o) => single(o, cols));
+    if (thread && its === null) return UNKNOWN;
+    return title.endsWith("?") && options[0].label === "Yes, proceed (y)" && options.at(-1).label === "No, and tell Codex what to do differently (esc)" ? question("permission", title, asItStands(body), options, thread ? { helper: its } : {}) : UNKNOWN;
   }
   const options = columns(list, cols);
   if (!options) return UNKNOWN;
@@ -276,9 +290,11 @@ function agy({ rows, cols, cursor, at }) {
 }
 function agyAsks(rows, cols, at, foot, keys, full) {
   const has = (k) => keys.includes(k), tops = rows.map((r, i) => (i < foot && (r === "Question" || r === "Command") && full(rows[i + 1] ?? "") && !rows[i + 2]?.trim() ? i : -1)).filter((i) => i >= 0);
-  const top = tops[0], before = lastRow(rows, top - 1);
-  if (tops.length !== 1 || before < 0) return UNKNOWN;
-  const asks = rows[top] === "Question", body = top + 3, coloured = at && at(top, 0).fg !== null;
+  const top = tops[0], asks = rows[top] === "Question";
+  if (tops.length !== 1) return UNKNOWN;
+  // With nothing above it, these may be words of a longer command: its title is bold, they aren't.
+  if (lastRow(rows, top - 1) < 0) { if (asks) return UNKNOWN; if (!at) return LOOK; }
+  const body = top + 3, coloured = at && at(top, 0).fg !== null;
   let last = lastRow(rows, foot - 1), line = null;
   if (has("esc Back")) {
     const open = rows.map((r, i) => (i > body && i < foot && r === ANSWER ? i : -1)).filter((i) => i >= 0);
@@ -297,7 +313,11 @@ function agyAsks(rows, cols, at, foot, keys, full) {
   if (!asks) {
     const ask = from - 1, said = rows[ask] === "Run this command?" && rows[body] === "Requesting permission for:";
     if (!said || list.at(-1).label !== "No, cancel" || (at && !at(top, 0).bold)) return UNKNOWN;
-    return question("permission", "Command", asItStands(rows.slice(body, ask)) + "\n\n" + rows[ask], list.map((o) => single(o, cols)));
+    // Tab opens a line inside an answer: then a digit is a letter in it.
+    if (has("enter Submit") || list.some((o) => /^(Yes|No), and tell Antigravity CLI what to do\b/.test(o.label))) return UNKNOWN;
+    // Of a longer command it shows four rows and says how many are hidden, or on a small screen only "..." behind the last one.
+    const words = rows.slice(body + 1, ask), cut = words.some((r) => /^ *⋯ \(\d+ lines? hidden\)$/.test(r)) || /\.\.\.$/.test(rows[lastRow(rows, ask - 1)]);
+    return question("permission", "Command", asItStands(rows.slice(body, ask)) + "\n\n" + rows[ask], list.map((o) => single(o, cols)), cut ? { cut, more: "ctrl+g" } : {});
   }
   const words = lastRow(rows, from - 1), m = /^(Question \d+\/\d+): (.*)$/.exec(rows[body]);
   if (!m || words === from - 1) return UNKNOWN;
@@ -373,7 +393,7 @@ function piAsks(inner, foot, cols, open) {
 
 // ---- What the worker calls
 const READ = new Map(Object.entries({ claude, "claude-code": claude, codex, agy, antigravity: agy, pi }));
-const unsure = (look, cut = false) => ({ id: "", kind: "unknown", title: "", text: "", options: [], submit: null, line: null, held: false, cut, look });
+const unsure = (look, cut = false) => ({ id: "", kind: "unknown", title: "", text: "", options: [], submit: null, line: null, held: false, cut, ...(cut && { more: "arrows" }), look });
 // Whether an agent is known here at all, by the name of its table, or null.
 export const knows = (agent) => READ.get(agent)?.name ?? null;
 // Whether this question loses words when the window gets narrower (Pi's two tools, which wrap nothing again).

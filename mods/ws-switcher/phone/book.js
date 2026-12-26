@@ -2,10 +2,12 @@
 // (bin/herdr-ws-phone) both write them, so every change is made under one lock, on what the file says at that moment.
 //
 //   phones.json   { v: 1, phones: [{ id, name, kind, lineKey, signKey, added, confirmed, last, removed, how, told, seen, home }] }
-//   options.json  { v: 1, awake, off: [workspace id] }
+//   options.json  { v: 1, awake, off: [workspace id], loose } (loose: also conversations that belong to no workspace)
 //   switched.json { off, marks }: there once a switch was written, so that options.json gone missing later isn't taken for
 //                 never having been written. off: what it last said, for repairing it. marks: of each one that's off, what
-//                 its workspace.jsonc last said of its folders, so that it stays off under another folder name.
+//                 its workspace.jsonc last said of its folders, so that it stays off under another folder name, and `had`:
+//                 every folder it had since it was switched off and doesn't name any more, or by where it really was, and
+//                 the names of those in its root. All of it is gone once it's switched on.
 //   switch        on | off
 //   home.json     { v: 1, on: true, router, hw, net, at, name }: the home network a phone may come in from without Tailscale.
 //                 Not there, or not to be read: none
@@ -39,6 +41,21 @@ export function write(file, text, mode = 0o600) {
     fs.writeFileSync(tmp, text, { mode, flag: "wx" });
     fs.renameSync(tmp, file);
   } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+// What a write() that was cut left in a folder: nobody reads it, and what somebody typed may stand in it. One whose writer
+// lives is left alone, unless it's too old to be its.
+export function sweepDir(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const n of names) {
+    const pid = Number(/\.(\d+)-[0-9a-f]{6}$/.exec(n)?.[1]), f = `${dir}/${n}`;
+    if (!pid) continue;
+    try {
+      let lives = pid !== process.pid;
+      if (lives) try { process.kill(pid, 0); } catch (e) { lives = e.code !== "ESRCH"; }
+      if (!lives || Date.now() - fs.lstatSync(f).mtimeMs > 60000) fs.unlinkSync(f);
+    } catch {}
+  }
 }
 
 // Whether the process that wrote this lock is gone: no such process, or one that started after the lock was made (its
@@ -95,11 +112,16 @@ function there(file) {
   try { return { text: read(file)?.toString() ?? null }; } catch { return { text: null }; }
 }
 const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
-const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name === "string" && typeof m.root === "string" && texts(m.listed) && texts(m.also) && (m.seen === undefined || texts(m.seen));
+const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name === "string" && typeof m.root === "string" && texts(m.listed) && texts(m.also) && (m.seen === undefined || texts(m.seen)) && (m.had === undefined || (texts(m.had?.at) && texts(m.had.names)));
 // Whether two may be the same workspace under another folder name: the same root, or the same name. Either is enough, so
 // that one whose code moved along with the rename is still found. A root that's the workspace's own folder says
 // nothing: every one of that kind has it.
 const alike = (a, b) => Boolean(a && b) && ((a.root !== "" && a.mark !== "root ." && a.mark === b.mark) || fold(a.name) === fold(b.name));
+// What one that's off had before, beside what its file says now: { had }, or nothing.
+function hadBy(rec, was) {
+  const at = [...new Set([...(was?.had?.at ?? []), ...(was ? [was.root, ...was.listed] : [])])].filter((p) => p.startsWith("/") && p !== rec.root && !rec.listed.includes(p)), names = was?.had?.names ?? [];
+  return at.length || names.length ? { had: { at: at.sort(), names } } : {};
+}
 const stampOf = (file, stat) => { try { const s = stat(file, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}`; } catch (e) { return e.code; } };
 const isFolder = (file) => { try { return fs.lstatSync(file).isDirectory(); } catch { return false; } };
 const aside = (file) => { if (isFolder(file)) fs.renameSync(file, `${file}.was-a-folder-${crypto.randomBytes(3).toString("hex")}`); };
@@ -161,15 +183,16 @@ export class Book {
   }
 
   on() { return (read(this.file("switch"))?.toString() ?? "").trim() === "on"; }
-  // { awake, off, was }: off is a Set of ids, or null when the files don't say which are off. Then none is on: a file that
-  // can't be read never opens a workspace. was: marks, as above. What it finds renamed or newer is written down here.
+  // { awake, off, was, loose }: off is a Set of ids, or null when the files don't say which are off. Then none is on: a file that
+  // can't be read never opens a workspace. was: marks, as above. loose: there
+  // only when the file says true, so a file that can't be read never opens those either. What it finds renamed or newer is written down here.
   options() {
     // Asked at every look of the gate, so it's worked out again only when a file it comes from changed.
     const present = this.present(), of = (file) => stampOf(file, fs.lstatSync) + stampOf(file, fs.statSync);
     const key = [of(this.file("options.json")), of(this.file("switched.json")), ...present.map((p) => `${p.k} ${p.stamp}`)].join("\n");
     if (key !== this.worked?.key || this.worked.unwritten) this.worked = { key, ...this.work(present) };
-    const { awake, off, was } = this.worked;
-    return { awake, off: off && new Set(off), ...(was && { was }) };
+    const { awake, off, was, loose } = this.worked;
+    return { awake, off: off && new Set(off), ...(was && { was }), ...(loose && { loose }) };
   }
   work(present) {
     const j = this.kept();
@@ -177,7 +200,7 @@ export class Book {
     let f = this.follow(j.off ?? [], present), unwritten = false;
     // It counts all the same. A look doesn't wait for the lock: the next one tries again.
     if (this.differs(f)) { try { f = locked(this.lock, () => this.writeDown(), 0) ?? f; } catch { unwritten = true; } }
-    return { awake: j.awake === true, off: [...f.off, ...f.unread], was: Object.keys(f.marks).length ? f.marks : null, unwritten };
+    return { awake: j.awake === true, off: [...f.off, ...f.unread], was: Object.keys(f.marks).length ? f.marks : null, loose: j.loose === true, unwritten };
   }
   // options.json as an object that says which are off, or null. One rule: what's there and can't be read counts as "some
   // were off". So without the file, or without `off` in it, every workspace is on only while switched.json isn't there
@@ -230,6 +253,22 @@ export class Book {
     if (!later) options();
   }
 
+  // What homes.js saw of those that are off, by their marks' names: { at: folders, names }. It's added to their marks. Only
+  // when nobody else holds the lock, and never where no mark is.
+  keep(found) {
+    locked(this.lock, () => {
+      const s = this.switchedNow();
+      let more = false;
+      for (const [k, { at, names }] of s?.off ? found : []) {
+        const m = s.marks[k], had = m?.had ?? { at: [], names: [] }, next = { at: [...new Set([...had.at, ...at])].sort(), names: [...new Set([...had.names, ...names])].sort() };
+        if (!m || (next.at.length === had.at.length && next.names.length === had.names.length)) continue;
+        m.had = next;
+        more = true;
+      }
+      if (more) write(this.file("switched.json"), Book.switchedText(s.off, s.marks));
+    }, 0);
+  }
+
   // Every workspace now: { id, k (its id as it's compared), stamp (of its file), rec: what says which one it is, or null while that can't be
   // read }. A root in the workspace's own folder goes by where it is in there, so that a rename keeps it.
   present() {
@@ -248,7 +287,7 @@ export class Book {
           const at = expand(c.root), name = String(c.name || id), own = `${root}/${id}`;
           const listed = (Array.isArray(c.folders) ? c.folders : []).map((f) => { const e = expand(f); return e.startsWith("/") ? e : e === "." ? at : `${at}/${e}`; });
           const rel = at === own || at.startsWith(`${own}/`) ? `.${at.slice(own.length)}` : at;
-          rec = { mark: at ? `root ${fold(rel)}` : "no root", root: at, listed, name };
+          rec = { mark: at ? `root ${fold(rel)}` : "no root", root: at, listed, name, ...(c.scratch === true && { scratch: true }) };
         }
       } catch {}
       this.recs.set(file, { stamp, rec });
@@ -272,12 +311,12 @@ export class Book {
       // also: who was alike, or couldn't be read, while it was there. Those aren't it under another name. seen: everyone
       // who was there then: one of them whose file breaks later isn't taken for it.
       const others = present.filter((p) => p.k !== k), seen = others.map((p) => p.k).sort();
-      if (cur?.rec) marks[k] = { ...cur.rec, also: others.filter((p) => !p.rec || alike(p.rec, cur.rec)).map((p) => p.k).sort(), seen };
+      if (cur?.rec) marks[k] = { ...cur.rec, ...hadBy(cur.rec, was), also: others.filter((p) => !p.rec || alike(p.rec, cur.rec)).map((p) => p.k).sort(), seen };
       else if (was) marks[k] = cur ? { ...was, seen } : was;
     }
     return { off: out, unread, marks, added: out.length > off.length };
   }
-  // next: { awake } or { ws, on } (one workspace's switch). all(): every workspace folder there is. A file that can't be
+  // next: { awake }, { loose } or { ws, on } (one workspace's switch). all(): every workspace folder there is. A file that can't be
   // read gets them all as off first, and what was off before, so no write switches one on that nobody pressed.
   setOptions({ ws, on, ...next }, all = () => []) {
     locked(this.lock, () => {

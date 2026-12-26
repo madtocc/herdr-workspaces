@@ -27,6 +27,7 @@ export class Did {
   constructor({ file, homes, sessionOf = () => null, now = Date.now, log = () => {}, later = LATER }) { Object.assign(this, { file, homes, sessionOf, now, log, later, list: [], timer: null }); }
 
   start() {
+    fs.rmSync(`${this.file}.broken`, { force: true });
     try {
       const b = read(this.file);
       if (b !== null) {

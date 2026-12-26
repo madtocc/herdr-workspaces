@@ -82,8 +82,15 @@ settingsfacts.js ws-settings ws-agents ws-switcher ws-status ws-files ws-automat
 # A theme colour at an alpha (withAlpha): the same file in every mod that tints one.
 alphafacts.js ws-agents ws-pane ws-changes ws-settings ws-vault
 
-# Specs' Agent picker keeps its pick in settings.jsonc by the pull request picker's rules.
-prdrafter.js ws-changes ws-specs
+# Specs' Agent picker keeps its pick in settings.jsonc by the pull request picker's rules. The switcher's part for phones
+# tells by them whether a workspace's PR rules, instructions or brief say anything.
+prdrafter.js ws-changes ws-specs ws-switcher
+
+# A workspace's settings on a phone: the switcher's part for phones runs from a copy of ws-switcher alone, and reads the
+# projects and says Specs' choices by the same rules as the Mac.
+projfacts.js ws-spaces ws-switcher
+viewfacts.js ws-specs ws-switcher
+checkfacts.js ws-specs ws-switcher
 
 # Specs starts its own copy of the decision and spec presets when none of that name is installed.
 = mods/ws-specs/decision.md examples/presets/decision.md
@@ -142,7 +149,7 @@ floatfile.js ws-switcher ws-files ws-settings ws-specs ws-changes ws-tabs ws-spa
 gitscan.js ws-changes ws-files ws-open
 
 # Open file lists, matches and opens files by Files' rules (the matcher lives in filesfacts.js).
-filesfacts.js ws-files ws-open
+filesfacts.js ws-files ws-open ws-switcher
 
 # The bell's rules: the switcher keeps its log and count, ws-notifications draws its list, ws-inbox (Needs you)
 # sorts its Needs you rows into sections.

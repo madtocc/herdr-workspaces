@@ -852,19 +852,44 @@ ours at the end, after Privacy:
   a session uses it). Nothing here is in `~/.herdr/settings.jsonc`.
 - **Phone** (macOS, experimental, off until you turn it on): Herdr on your phone,
   the Mac's part. The app isn't public yet, so without it the page does nothing for
-  you. With it, a phone shows what waits for you and your workspaces' briefs, specs
-  and decisions, opens a session live, types into it, answers its agent, and accepts,
-  declines or asks for changes to a spec or decision, also with Herdr's window
-  closed. What your always-on agents found and your assistant's tasks stay on the Mac
-  for now.
+  you. With it, a phone shows what waits for you and your workspaces' briefs, specs,
+  decisions and files, finds every agent's conversations and what they cost, reads one
+  of Claude Code, Codex, Antigravity or Pi back as a chat with its steps and changes and
+  follows it while its agent works, answers that agent or writes to it from the chat,
+  opens a session live, types into it, and accepts, declines or asks for changes to a
+  spec or decision, also with Herdr's window closed.
+  It also shows a workspace's settings, and changes its name, color, group, place in the
+  list, whether it's hidden and which projects show in the sidebar. With Face ID it also
+  changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
+  for all), which folders are its projects, and its choices under Specs. What you change on
+  the Mac at the same moment stays. What your always-on agents found and your
+  assistant's tasks stay on the Mac for now.
   - **Add a phone** shows a code after Touch ID or your password. It works once and
     ends after 5 minutes. Your phones are listed, to rename or remove; a removed one
     is cut off at once.
   - **You pick what it sees**: Workspaces on the phone has a switch for each. Of one
-    that's off a phone gets nothing, not even its name.
+    that's off a phone gets nothing, not even its name, and no conversation that ever
+    worked in its folders or was started from one that did. Conversations in folders of
+    no workspace stay on the Mac until you switch them on there.
+  - **Files, to read**: the root folder, the projects and their worktrees, a search in
+    Open file's order, texts of any size, pictures and PDFs, with Herdr's window closed
+    too. Nothing outside those folders opens, whichever link leads there. A file whose
+    name says that it holds secrets (`.env`, a key) comes only after Show, and can't be
+    shared. Reading changes nothing in a repo.
+  - **Keys stay hidden**: in a chat, what looks like a key is dots, and what an agent
+    did with a file like `.env` is locked, until you tap Show on the phone. That goes by
+    the file's name and the key's form: a password in a plain sentence isn't known as one.
+  - **An answer from a chat counts only for what the phone showed**: if the agent asks
+    something else by then, or its session went on in another conversation, nothing goes
+    in. A question that can't be shown whole is answered in the terminal.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things, never what was typed.
+  - **Changing what agents are told takes Face ID**, and counts only while the text the
+    phone showed still stands there. What stood there before is kept for 30 days, so the
+    phone can put it back. Each phone has a switch to stop asking for Face ID; turning
+    it off takes Face ID. With it off, whoever holds that phone unlocked, or a program
+    running as you on this Mac, can make those changes in the phone's name.
   - **At home without Tailscale too**, if you switch on Also on my home network: the phones
     you've added get in from that one network, only while this Mac is in it. Adding one still
     needs Tailscale, and a lost phone then has to be removed on this Mac.
@@ -1308,11 +1333,14 @@ Ctrl held it runs `open`, `explorer` or `xdg-open` on it instead). With restart 
 in `~/.herdr/resume/started`. For which conversation started which, it reads Claude's sub-agent
 files (`<session>/subagents/*.meta.json`) and finds the `hc run` calls in Claude transcripts in
 that same reading; and the launcher, starting an agent in an hc terminal, asks `hc ls` in the
-background which terminal started it (and for up to 30 seconds which session the agent opened, from
+background which terminal started it and runs `ps` to see whether you or another agent did (and for up to 30 seconds which session the agent opened, from
 `~/.claude/sessions/<pid>.json` or Pi's stats note) and appends a line to `~/.herdr/resume/parents` (with
 `~/.herdr/resume/<core>/<terminal>.parent` while it runs; the hook adds one when Claude or
-Antigravity opens a session). Its right-click Wipe moves a Claude Code or Pi conversation's files
-to the Trash as the Agents list's does (after `terminal.kill` on the terminal it's open in; to tell
+Antigravity opens a session). Who began each conversation (you, another agent, an automation), in
+which terminal and folder, stays in `~/.herdr/resume/origins`, a few lines each and never a word of
+what was said (for the terminal's space it asks `hc get` once). Nothing cuts that file; delete it to
+forget. Its right-click Wipe moves a Claude Code or Pi conversation's files
+to the Trash as the Agents list's does, and takes it out of what the Mac's part for phones kept of it in `~/.herdr/phone/history` (after `terminal.kill` on the terminal it's open in; to tell
 which, it asks `hc get` for each agent terminal's program and reads Claude's `~/.claude/sessions/`,
 the launcher's notes and `ps`, and `stat` to see whether its transcript was just written; for an
 Antigravity one also `lsof` on its presence lock, to find the terminal that has it open), puts a conversation id, a resume command or a run's report on the
@@ -1394,15 +1422,26 @@ Uninstall unloads it and removes the plist. `herdr-ws-secret run` makes a `0700`
 folder under `$TMPDIR` for `--file` secrets and removes it when the command ends.
 **Herdr on your phone** (Settings > Phone; macOS, off until you turn it on, and nothing
 below happens before) keeps `~/.herdr/phone/` (`0700`): the switch, `phones.json` (your phones'
-names and public keys, the removed ones too), `options.json` (Keep this Mac awake, and which workspaces are off for phones), `switched.json` (that a switch was written, what was off, and the folders each of those had), `state.json`, `worker.log`, a
+names and public keys, the removed ones too), `options.json` (Keep this Mac awake, and which workspaces are off for phones), `switched.json` (that a switch was written, what was off, and the folders each of those had), `spaces.json` (which workspace each space was in last), `state.json`, `worker.log`, a
 note of keys it had to leave in the file below, that may be missing from it, or that another program's change to it was lost (`keys-kept.json`, with the times, until the page has said it), a copy
 of the program that answers phones (`app/`, `line`, `serve`), its sockets (`run/`), where that copy
 is updated from (`source`), the Node it last ran with (`node`), the sizes it has to give back to sessions (`fitted.json`),
 Herdr's colors (`colors.json`), the version of Herdr's core it last tried out (`engine.json`), the last 100
 things phones did (`did.json`: which phone, when, where and what kind, with a session's name or a spec's title,
-never what was typed or written), this Mac's public SSH key (`hostkey`), your `PATH` for the commit hooks of an
-accepted spec (`path`), and two
-locks (`lock`, `one`). Turning it
+never what was typed or written), which files with a lock phones opened, what they shared, which settings they
+changed and to what (a choice, a new name, a project's name), and from when to when they looked at a workspace's files (`looked.json`: names and times, never what's in a file; 30 days), this Mac's public SSH key (`hostkey`), your `PATH` for the commit hooks of an
+accepted spec and for Check again (`path`), what it read of your conversations (`history/`:
+of every agent's on this Mac the title,
+the first and the last question, the start of the last answer, the folders, tokens and costs, readable by
+your account only; a conversation you wipe goes from there at once: only its id stays, in `wiped.ndjson`, and, while a conversation
+it started, or may have started, is still there, when it was and in which folders, never a word of it), which settings phones changed, for 30 days (`sets.jsonl`: so that a press counts
+once when the line drops; of the values, before and after, only fingerprints, so nothing you typed, but for a change made with
+Face ID, or without it while that phone's switch is off: of that the whole signed message, in which a rule's sentence stands,
+and never a text), the same message of a choice under Specs for good (`changed.jsonl`), what stood in a text before a phone
+changed it, for 30 days (`before/`), whether a phone stopped asking for Face ID (in `phones.json`), a group that only
+workspaces use which are off for phones, as it was typed (`spelled.json`), the checks of connected accounts that phones asked for (`checks.json`, and
+`check-….out` while one runs), and its
+locks (`lock`, `one`, `order.lock`, `texts.lock`, `changed.lock`). Turning it
 on writes `~/Library/LaunchAgents/dev.herdr.ws-phone.plist` and loads it with `launchctl`, so that
 program (Node) runs from then on **also with Herdr closed**, and at each login; it turns on Keep
 running too. **Ports**: Herdr opens none. A phone comes in through macOS's Remote Login (SSH, port
@@ -1423,11 +1462,31 @@ adds to it goes into the new file while Herdr has watched it all the time. After
 saved a file of its own there in the same microseconds, Settings > Phone says that a key may be missing, or that that change was lost. While on, every 3 seconds (every 30 while your home network is switched off) it asks `scutil` which networks this Mac is in, and every 10 seconds
 it runs `tailscale status`, `netstat`, `dseditgroup` (whether Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
 while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
-cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`), Herdr's own files
-about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
+cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`; `workspace.jsonc`, `PR.md`, the
+instructions and the names in the root folder; the connected accounts' names and states in `~/.herdr/connectors`),
+Herdr's own files about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
+While a phone looks at files, a second program (Node) lists the folders and reads the files it opens, with `git` and
+`find` in macOS's `sandbox-exec`, only in the folders of workspaces that are on, their projects and those repos'
+worktrees; it writes nothing there, keeps the names in memory alone and ends 10 minutes after the last look. For the
+files opened last it reads your windows' own lists (`~/.config/herdr-app`, `~/.herdr/windows`).
+It also reads every agent's conversations on this Mac, as History does: once right after you turn it on, also
+with no phone, and then while one is connected, in a program of its own that ends
+(older Codex conversations are unpacked for it, at the lowest priority, over some minutes the first time).
+A conversation you open on a phone is read from its agent's own files each time (`~/.claude/projects`, `~/.codex`,
+`~/.gemini/antigravity-cli/brain`, `~/.pi/agent/sessions`), in another program of its own that changes nothing, may hold up to
+700 MB of memory (270 to 360 with ten conversations of over 200 MB) and ends a minute after the last question. Nothing of it, and no word you look for in it, is written down on
+this Mac; `worker.log` has only its size and how long the reading took.
+Once a minute, also with no phone, it asks Herdr's core which session holds which conversation (with `ps`, and
+`lsof` for Codex) and notes in `~/.herdr/resume/origins` when that begins and ends, and in which workspace.
 A session you open on a phone is shown there live, what you type or paste into it goes in as if typed
-here, and Fit changes its size until the phone leaves. Nothing you type is written down, and of Fit only
-the sizes. An answer to a spec or decision from a phone writes what the same press in Specs writes, and is kept with
+here, and Fit changes its size until the phone leaves. Nothing you type into a session is written down, and of Fit only
+the sizes; what you ask an agent stands in its own conversation, as when you type it here, and so it can be the
+last question kept in `history/`. A setting changed on a phone changes that one value in the workspace's `workspace.jsonc`, or in
+`~/.herdr/workspaces/.order.json`. With Face ID a phone also writes a workspace's instructions, `BRIEF.md` and `PR.md`,
+a rule into those instructions or into the guide every agent gets (`~/.herdr/AGENTS.md`), the projects and the choices under
+Specs in `workspace.jsonc`, and the build style for every workspace in `~/.herdr/settings.jsonc`. No phone is ever sent the
+guide's text. Check again on a phone runs the same check as on the Mac, with `claude` on that
+account (it uses a little of its plan) or `gh`, and never by itself. An answer to a spec or decision from a phone writes what the same press in Specs writes, and is kept with
 its signature, a sentence or note in it included, in `~/.herdr/workspaces/<id>/decisions/signed.jsonl`. Before a key goes in it runs `ps` on that terminal, to see which program
 is in front, and while an agent's session is open on a phone, and for 8 seconds after a phone asked about one, it
 reads that session's screen, to see what's asked; none of that is kept either. After a crash it runs `stty`, to read the size a session really has. After
@@ -1437,9 +1496,13 @@ the screen is locked, and since when nobody touched the Mac). When a phone's con
 what that connection left running here: its own script and that SSH session, by their numbers.
 Adding a phone runs `osascript` for the Touch ID window and reads this Mac's public SSH key (or
 asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. Nothing is sent
-anywhere but to your phones, and nothing at all of a workspace you switched off. Turning it off unloads the job and removes the plist; `herdr-ws-phone
+anywhere but to your phones, and nothing at all of a workspace you switched off,
+but for this: a workspace's root folder is shown whole, as its own settings write it, so a root that lies inside a switched-off
+workspace's folder names that folder. Turning it off unloads the job and removes the plist; `herdr-ws-phone
 --uninstall`, which `install.sh --uninstall` runs, also takes all its lines out of
-`authorized_keys`. What's left is `~/.herdr/phone`. **Before you take the mods out by hand, run
+`authorized_keys` and deletes what it read of your conversations (`~/.herdr/phone/history`). What's left is
+the rest of `~/.herdr/phone`, also what stood in your texts before a phone changed them (`before/`) and the signed
+messages (`sets.jsonl`, `changed.jsonl`): move it to the Trash yourself. **Before you take the mods out by hand, run
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on
 getting in with no page to see or remove them. **Before you go back to an older version, run
 `herdr-ws-phone home off`**: an older one doesn't know your home network's range in those lines and leaves it open.

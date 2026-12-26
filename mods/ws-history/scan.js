@@ -18,6 +18,18 @@
 //                                { costs: { "<agent>/<id>": { cost, kind, own, helpers } }, notes }.
 //                                cost: US dollars, null when nothing of it has a price; own: whether its own is
 //                                in that; helpers: how many under it aren't. One that isn't there has no entry
+//   node scan.js --phone <folder> [--days 90] [--all]   for the Mac's part for phones (ws-switcher/phone): every
+//                                conversation it knows, one JSON per line. First { gone: [conv...] }, then each row
+//                                that's new or different since the last such run (--all: every row), then
+//                                { done: { at, days, notes: [{ agent, why: "node" | "unreadable" }], later } }.
+//                                --days is how far back it looks for ones it doesn't know yet; the others stay.
+//                                <folder> keeps what it needs: index.json (its own cache, saved while it reads, so one
+//                                that's ended goes on there the next time), rows.ndjson (the rows it told last) and
+//                                lock. Ends with code 75 while another one reads for that folder. What's wiped
+//                                meanwhile (forget.js) is left out. One that's gone while one it started is there stays
+//                                as a row without a word (`removed`: its id, times and folders)
+//   node scan.js --packed <folder>   counts the packed Codex conversations that --phone said "later" of (`later`: how
+//                                many), and prints nothing: the next --phone tells them. It may be ended at any moment
 //
 // It only reads. Where it looks, each agent's own store:
 //   Claude Code  ~/.claude/projects/<folder>/<session>.jsonl
@@ -54,11 +66,15 @@
 // listed with it, whatever folder they ran in.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
+import { pipeline } from "node:stream/promises";
 import { execFileSync } from "node:child_process";
-import { claudeHead, claudeTail, piFacts, codexRow, opencodeRow, grokFacts, agyFacts, agyCwd, agyRow, clean, samePrompt, inside, PROVIDERS, titleOf, ago, COMPACTION, compactionOf, contextAtEnd } from "./histfacts.js";
-import { hcRunCalls, ledgerOf, link, WINDOW, EARLY, promptEnd, subRow, codexParentOf } from "./treefacts.js";
-import { fresh, rateOf, claudeKind, claudeHeadFacts, claudeAssistant, claudeUser, claudeCost, piLine, codexLine, agyLine, agyHead, totalsOf, treeTotals, turnsOf } from "./totalfacts.js";
+import { claudeHead, claudeTail, piFacts, codexRow, opencodeRow, grokFacts, agyFacts, agyCwd, agyFolders, agyRow, clean, samePrompt, inside, PROVIDERS, titleOf, ago, COMPACTION, compactionOf, contextAtEnd } from "./histfacts.js";
+import { hcRunCalls, ledgerOf, ledgersAsOne, link, WINDOW, EARLY, promptEnd, subRow, codexParentOf } from "./treefacts.js";
+import { wipedSince, isOf, fileOf, sweep, keepStarters, LEFT } from "./forget.js";
+import { fresh, rateOf, claudeKind, claudeHeadFacts, claudeAssistant, claudeUser, claudeCost, piLine, codexLine, agyLine, agyHead, totalsOf, treeTotals, turnsOf, joined } from "./totalfacts.js";
 
 // node:sqlite says it's experimental on every import; nobody reads that here.
 process.removeAllListeners("warning");
@@ -92,18 +108,41 @@ function piece(fd, pos, len) {
 }
 const readdir = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
 const stat = (file) => { try { return fs.statSync(file); } catch { return null; } };
+// --phone <folder>: what it told last (`before`: conv -> its line), the agents that couldn't be read this time (`bad`: agent -> why),
+// the packed files that wait to be counted, and the bytes read.
+const phone = flag("--phone") ? { dir: path.resolve(value("--phone", "")), before: new Map(), bad: new Map(), waiting: [], bytes: 0, held: () => true, wiped: agyWiped(), saved: { at: Date.now(), took: 0 } } : null;
+if (phone) {
+  if (!value("--phone", "") || value("--phone", "").startsWith("-")) { process.stderr.write("--phone needs a folder\n"); process.exit(64); }
+  fs.mkdirSync(phone.dir, { recursive: true, mode: 0o700 });
+  phone.held = lockIn(phone.dir);
+  for (const n of LEFT) fs.rmSync(path.join(phone.dir, n), { force: true });
+  try {
+    for (const l of fs.readFileSync(path.join(phone.dir, "rows.ndjson"), "utf8").split("\n")) if (l) { try { phone.before.set(JSON.parse(l).conv, l); } catch { /* that one is told again */ } }
+  } catch { /* nothing told yet */ }
+}
+// The same two for --phone, where "couldn't be read" mustn't pass for "isn't there": then its agent is a `bad` one.
+const NOT_THERE = new Set(["ENOENT", "ENOTDIR"]);
+const failed = (agent, e) => { if (!NOT_THERE.has(e?.code)) phone.bad.set(agent, phone.bad.get(agent) ?? "unreadable"); };
+const listed = (dir, agent) => { if (!phone) return readdir(dir); try { return fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { failed(agent, e); return []; } };
+const looked = (file, agent) => { if (!phone) return stat(file); try { return fs.statSync(file); } catch (e) { failed(agent, e); return null; } };
+const isShut = (file) => { try { fs.statSync(file); return false; } catch (e) { return !NOT_THERE.has(e?.code); } };
+// Whether a file is left out: it's older than --days. --phone goes on with every one it knows.
+const old = (st, file, conv) => st.mtimeMs < since && !(phone && (cache[file] || phone.before.has(conv)));
 
 // What a file said the last time it was read, while it hasn't changed since.
-const cacheFile = path.join(HOME, ".herdr", "cache", "history", "index.json");
+const cacheFile = phone ? path.join(phone.dir, "index.json") : path.join(HOME, ".herdr", "cache", "history", "index.json");
+const PHONE_V = "9/1"; // --phone's own, which also has to change with the other one
 let cache = {};
 // Version 8 counted these before they had a rate, so without which calls were long or fast
 // (addCall()'s buckets): their transcripts are read again, the rest of it is kept.
 const UNPRICED_IN_8 = new Set(["claude-opus-5-6", "gpt-6.3-astra"]);
 try {
   const c = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-  if (c.v === 9) cache = c.files ?? {};
+  if (phone) { if (c.v === PHONE_V) cache = c.files ?? {}; }
+  else if (c.v === 9) cache = c.files ?? {};
   else if (c.v === 8) cache = Object.fromEntries(Object.entries(c.files ?? {}).filter(([, e]) => !Object.keys(e?.k?.t?.by ?? {}).some((b) => UNPRICED_IN_8.has(b.replace(/@.*$/, "").replace(/\[[^\]]*\]$/, "")))));
 } catch { cache = {}; }
+if (phone) for (const [file, e] of packedIn(phone.dir).packed) cache[file] = e;
 // What isn't looked at by a read of a few stays kept as it is.
 const kept = want ? { ...cache } : {};
 let dirty = false;
@@ -119,11 +158,16 @@ function cached(file, st, key, read) {
     return old?.row ? { ...old.row } : null;
   }
   let row = null;
-  try { row = read(old); } catch { row = null; }
+  try { row = read(old); } catch (e) {
+    // --phone: a file that couldn't be read keeps its row from before, and is read from its start the next time.
+    if (phone && e?.syscall) { failed(key.slice(0, key.indexOf("/")), e); delete cache[file]; return null; }
+    row = null;
+  }
   const k = row?._k ?? null;
   if (row) delete row._k;
   kept[file] = k ? { m: st.mtimeMs, s: st.size, row, k } : { m: st.mtimeMs, s: st.size, row };
   dirty = true;
+  if (phone) keepSoFar();
   return row ? { ...row } : null;
 }
 
@@ -136,9 +180,8 @@ function cached(file, st, key, read) {
 // each one's numbers) so a tree counts a message once.
 const CHUNK = 8 << 20, KEEP = 20, CALLS = 100, PROBE = 16;
 const HC_RUN = Buffer.from("hc run"), ASSISTANT = '"type":"assistant"';
-function compactions(file, st, provider, old, { ids = null } = {}) {
-  const needle = COMPACTION[provider] ? Buffer.from(COMPACTION[provider]) : null;
-  const calls = provider === "claude";
+// foldersOnly: nothing but the folders its lines were written in (`cw`), which is many times faster.
+function compactions(file, st, provider, old, { ids = null, foldersOnly = false } = {}) {
   const fd = fs.openSync(file, "r");
   let out;
   try {
@@ -146,7 +189,7 @@ function compactions(file, st, provider, old, { ids = null } = {}) {
     const same = was && was.t && was.off <= st.size && was.ino === st.ino && Boolean(was.t.ids) === Boolean(ids) && Boolean(was.t.idsWith) === (ids === "usage")
       && (was.off === 0 || piece(fd, Math.max(0, was.off - PROBE), Math.min(PROBE, was.off)) === was.pb);
     const prev = same ? was : { n: 0, list: [], off: 0 };
-    out = { n: prev.n, list: [...prev.list], off: prev.off, ino: st.ino, t: same ? was.t : fresh(ids), ...(calls ? { calls: [...(prev.calls ?? [])] } : {}) };
+    out = { n: prev.n, list: [...prev.list], off: prev.off, ino: st.ino, t: same ? was.t : fresh(ids), ...(provider === "claude" ? { calls: [...(prev.calls ?? [])] } : {}), ...(phone ? { cw: [...(prev.cw ?? [])] } : {}) };
     let pos = prev.off, carry = Buffer.alloc(0);
     while (pos < st.size) {
       const len = Math.min(CHUNK, st.size - pos);
@@ -158,34 +201,59 @@ function compactions(file, st, provider, old, { ids = null } = {}) {
       const nl = data.lastIndexOf(10);
       if (nl < 0) { carry = data; continue; }
       // Only whole lines: the rest waits for the next piece (or the next read).
-      if (needle) for (let i = data.indexOf(needle); i >= 0 && i < nl; i = data.indexOf(needle, i)) {
-        const from = data.lastIndexOf(10, i) + 1, to = data.indexOf(10, i);
-        const c = compactionOf(provider, data.toString("utf8", from, to));
-        if (c) { out.n += 1; out.list.push(c); if (out.list.length > KEEP) out.list.shift(); }
-        i = to + 1;
-      }
-      // An assistant's line that runs `hc run`: the helpers it started.
-      if (calls) {
-        for (let i = data.indexOf(HC_RUN); i >= 0 && i < nl; i = data.indexOf(HC_RUN, i)) {
-          const from = data.lastIndexOf(10, i) + 1, to = data.indexOf(10, i);
-          const line = data.toString("utf8", from, to);
-          if (line.includes(ASSISTANT)) for (const c of hcRunCalls(line)) { out.calls.push(c); if (out.calls.length > CALLS) out.calls.shift(); }
-          i = to + 1;
-        }
-      }
-      // Each whole line, for the totals.
-      for (let a = 0; a < nl;) {
-        const b = data.indexOf(10, a);
-        if (b > a) { try { totalsLine(provider, data, a, b, out.t); } catch { /* a line it can't read counts for nothing */ } }
-        a = b + 1;
-      }
+      if (foldersOnly) claudeFolders(data, nl, out.cw); else wholeLines(provider, data, nl, out);
       carry = data.subarray(nl + 1);
       out.off = pos - carry.length;
     }
+    if (phone) phone.bytes += pos - prev.off;
     // The bytes just before where it stopped: the next read checks they're still there.
     out.pb = out.off ? piece(fd, Math.max(0, out.off - PROBE), Math.min(PROBE, out.off)) : "";
   } finally { fs.closeSync(fd); }
   return out;
+}
+// The whole lines in data, up to its last line's end `nl`, into what's kept of a transcript.
+function wholeLines(provider, data, nl, out) {
+  const needle = COMPACTION[provider] ? Buffer.from(COMPACTION[provider]) : null;
+  if (needle) for (let i = data.indexOf(needle); i >= 0 && i < nl; i = data.indexOf(needle, i)) {
+    const from = data.lastIndexOf(10, i) + 1, to = data.indexOf(10, i);
+    const c = compactionOf(provider, data.toString("utf8", from, to));
+    if (c) { out.n += 1; out.list.push(c); if (out.list.length > KEEP) out.list.shift(); }
+    i = to + 1;
+  }
+  // An assistant's line that runs `hc run`: the helpers it started.
+  if (out.calls) {
+    for (let i = data.indexOf(HC_RUN); i >= 0 && i < nl; i = data.indexOf(HC_RUN, i)) {
+      const from = data.lastIndexOf(10, i) + 1, to = data.indexOf(10, i);
+      const line = data.toString("utf8", from, to);
+      if (line.includes(ASSISTANT)) for (const c of hcRunCalls(line)) { out.calls.push(c); if (out.calls.length > CALLS) out.calls.shift(); }
+      i = to + 1;
+    }
+  }
+  if (out.cw && provider === "claude") claudeFolders(data, nl, out.cw);
+  // Each whole line, for the totals.
+  for (let a = 0; a < nl;) {
+    const b = data.indexOf(10, a);
+    if (b > a) { try { totalsLine(provider, data, a, b, out.t, out.cw); } catch { /* a line it can't read counts for nothing */ } }
+    a = b + 1;
+  }
+}
+// --phone: every folder a transcript's lines were written in, each once, in the order they came. Claude's own field has
+// its session right behind it; a "cwd" without that is something a tool wrote.
+const CWD = Buffer.from('"cwd":"'), SESSION = Buffer.from(',"sessionId":');
+function claudeFolders(data, nl, folders) {
+  let last = null; // the bytes of the one before: mostly it's the same again
+  for (let i = data.indexOf(CWD); i >= 0 && i < nl; i = data.indexOf(CWD, i)) {
+    const from = i + CWD.length;
+    i = from;
+    if (last && data.compare(last, 0, last.length, from, Math.min(nl, from + last.length)) === 0) continue;
+    let to = data.indexOf(34, from);
+    for (let n; to > 0; to = data.indexOf(34, to + 1)) { for (n = 0; data[to - 1 - n] === 92;) n++; if (n % 2 === 0) break; }
+    if (to < 0 || to > nl || data.compare(SESSION, 0, SESSION.length, to + 1, Math.min(nl, to + 1 + SESSION.length)) !== 0) continue;
+    last = data.subarray(from, to + 1 + SESSION.length);
+    let dir = "";
+    try { dir = JSON.parse(data.toString("utf8", from - 1, to + 1)); } catch { continue; }
+    if (dir && !folders.includes(dir)) folders.push(dir);
+  }
 }
 
 // One whole line of a transcript, data[a, b), into a running state (totalfacts.js).
@@ -195,7 +263,7 @@ const USAGE = Buffer.from('"usage":{'), STAMP = Buffer.from('"timestamp":"'), TO
 const ANSWERS = Buffer.from('"toolUseResult":{"questions":'), META = Buffer.from('"isMeta":true'), COMPACT_SUMMARY = Buffer.from('"isCompactSummary":true');
 const HEAD_BYTES = 640;
 const PARENT_UUID = 0x70, COST_STATE = Buffer.from('{"type":"cost-state"');
-function totalsLine(provider, data, a, b, t) {
+function totalsLine(provider, data, a, b, t, folders = null) {
   if (provider === "claude") {
     // Only user and assistant lines ({"parentUuid":…) and cost-state lines count; the
     // rest (snapshots, requests kept for debugging) are passed over unread.
@@ -229,7 +297,11 @@ function totalsLine(provider, data, a, b, t) {
     const o = agyHead(data.toString("utf8", a, Math.min(b, a + HEAD_BYTES)));
     agyLine(t, o.type === "PLANNER_RESPONSE" && o.input_tokens == null && b - a < (1 << 20) ? JSON.parse(data.toString("utf8", a, b)) : o);
   } else if (provider === "pi") piLine(t, JSON.parse(data.toString("utf8", a, b)));
-  else if (provider === "codex") codexLine(t, JSON.parse(data.toString("utf8", a, b)));
+  else if (provider === "codex") {
+    const o = JSON.parse(data.toString("utf8", a, b)), dir = folders && (o.type === "session_meta" || o.type === "turn_context") ? o.payload?.cwd : null;
+    if (typeof dir === "string" && dir && !folders.includes(dir)) folders.push(dir);
+    codexLine(t, o);
+  }
 }
 // Where the JSON object starting at buf[i] ('{') ends (its '}'), or -1.
 function objectEnd(buf, i) {
@@ -254,10 +326,82 @@ function stampAt(line, from) {
 // A transcript read only for its totals (a Codex rollout, an Antigravity sub-agent's):
 // its running state, kept in the cache like a row's; null when it isn't there.
 function totalsFile(file, provider, key) {
-  const st = typeof file === "string" && file ? stat(file) : null;
+  const st = typeof file === "string" && file ? looked(file, provider) : null;
   if (!st?.isFile()) return null;
   cached(file, st, key, (old) => ({ _k: compactions(file, st, provider, old) }));
   return kept[file]?.k?.t ?? null;
+}
+// --phone: a Codex conversation that was packed (<its file>.zst) is counted too, but not here: unpacking them all takes
+// long, and a read mustn't wait for it. A run of its own (--packed) does that, and until then they say "later". Answers
+// what a row needs: { _t, file, folders }, or with `why` when it isn't counted: "file", "node" (this Node can't unpack
+// it) or "later".
+const ZST = ".zst", canUnpack = () => typeof zlib.createZstdDecompress === "function";
+function codexFile(plain, key) {
+  if (!phone) return { _t: totalsFile(plain, "codex", key) };
+  const t = totalsFile(plain, "codex", key);
+  if (t) return { _t: t, file: plain, folders: kept[plain].k.cw };
+  const file = `${plain}${ZST}`, st = plain ? looked(file, "codex") : null;
+  if (!st?.isFile()) return { why: "file" };
+  const known = cache[file], before = cache[plain];
+  if (known && known.m === st.mtimeMs && known.s === st.size) kept[file] = known;
+  // Packed since it was counted: it keeps the time of the file it was, so that one was read to its end.
+  else if (before?.k?.t && Math.abs(before.m - st.mtimeMs) <= 1 && before.k.off === before.s) keepPacked(phone.dir, file, kept[file] = { m: st.mtimeMs, s: st.size, row: null, k: { t: before.k.t, cw: before.k.cw } });
+  else if (!canUnpack()) return { file, why: "node" };
+  else { phone.waiting.push(file); return { file, why: "later" }; }
+  const k = kept[file].k;
+  return k ? { _t: k.t, file, folders: k.cw } : { file, why: "file" };
+}
+// packed.ndjson: what's kept of each packed one, a line each, added the moment it's counted: [version, file, its time,
+// its size, { t, cw } or null when it's damaged]. The newest line of a file counts, half a line doesn't.
+function keepPacked(dir, file, e) { fs.appendFileSync(path.join(dir, "packed.ndjson"), `\n${JSON.stringify([PHONE_V, file, e.m, e.s, e.k ?? null])}\n`, { mode: 0o600 }); }
+function packedIn(dir) {
+  const out = new Map();
+  let lines = 0;
+  try {
+    for (const l of fs.readFileSync(path.join(dir, "packed.ndjson"), "utf8").split("\n")) {
+      if (!l) continue;
+      lines += 1;
+      try { const [v, file, m, s, k] = JSON.parse(l); if (v === PHONE_V) out.set(file, { m, s, row: null, ...(k ? { k } : {}) }); } catch { /* cut off */ }
+    }
+  } catch { /* none yet */ }
+  return { packed: out, lines };
+}
+// --packed <folder>: works off what the last --phone run left waiting, the newest first. It can be ended at any moment:
+// each one is kept as soon as it's counted.
+async function workOff(dir) {
+  lockIn(dir, "lock.packed");
+  try { os.setPriority(19); } catch { /* as it is, then */ }
+  const { packed, lines } = packedIn(dir);
+  let waiting = [];
+  try { waiting = JSON.parse(fs.readFileSync(path.join(dir, "waiting.json"), "utf8")); } catch { /* nothing waits */ }
+  // Lines nobody needs any more go when there are more of them than of the others.
+  const there = [...packed].filter(([f]) => stat(f));
+  if (lines > 2 * there.length + 100) {
+    const file = path.join(dir, "packed.ndjson");
+    fs.writeFileSync(`${file}.tmp`, there.map(([f, e]) => `${JSON.stringify([PHONE_V, f, e.m, e.s, e.k ?? null])}\n`).join(""), { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+  }
+  if (!canUnpack()) return;
+  for (const file of waiting) {
+    const st = stat(file), was = packed.get(file);
+    if (!st?.isFile() || (was && was.m === st.mtimeMs && was.s === st.size)) continue;
+    let k = { n: 0, list: [], t: fresh(), cw: [] }, parts = [];
+    try {
+      await pipeline(fs.createReadStream(file), zlib.createZstdDecompress({ chunkSize: 1 << 20 }), async (pieces) => {
+        for await (const p of pieces) {
+          parts.push(p);
+          if (p.lastIndexOf(10) < 0) continue;
+          const data = parts.length > 1 ? Buffer.concat(parts) : p, nl = data.lastIndexOf(10);
+          wholeLines("codex", data, nl, k);
+          parts = nl + 1 < data.length ? [data.subarray(nl + 1)] : [];
+        }
+      });
+    } catch (e) {
+      if (e?.syscall) continue; // it couldn't be read: it goes on waiting
+      k = null; // damaged: it isn't tried again until it changes
+    }
+    keepPacked(dir, file, { m: st.mtimeMs, s: st.size, k: k && { t: k.t, cw: k.cw } });
+  }
 }
 // What a row says about them: how many, the newest KEEP, and what's in the context at the end.
 const compactFields = (k, tail) => ({ compactions: k.n, compacted: k.list, context: contextAtEnd(tail, k.list[k.list.length - 1]), _k: k });
@@ -279,18 +423,20 @@ function claudeRow(file, st, id, old, ids) {
     if ((!head.cwd || !head.first) && st.size > HEAD) { text = piece(fd, 0, Math.min(MORE, st.size)); head = claudeHead(text); }
     const tail = claudeTail(st.size <= text.length ? text : piece(fd, Math.max(0, st.size - TAIL), TAIL));
     if (!head.cwd || head.side) return null;
-    if (!head.first && !tail.title && !tail.last) return null; // opened and closed with nothing asked
+    if (!head.first && !tail.title && !tail.last && !phone) return null; // opened and closed with nothing asked
     return {
       provider: "claude", id, file, cwd: head.cwd, title: clean(tail.title, 120), first: clean(head.first, 240), firstEnd: promptEnd(head.first),
       last: samePrompt(head.first, tail.last) ? "" : clean(tail.last, 240),
       model: tail.model ?? "", branch: head.branch ?? "", started: head.started ?? st.birthtimeMs, updated: tail.ended ?? st.mtimeMs,
       via: head.entry === "claude-desktop" ? "app" : "", headless: head.entry === "sdk-cli", ...saidFields(tail),
+      ...(head.first || tail.title || tail.last ? {} : { stub: true }),
       ...compactFields(compactions(file, st, "claude", old, { ids }), tail),
     };
   } finally { fs.closeSync(fd); }
 }
 function scanClaude(out) {
   const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"), "projects");
+  if (phone) return claudeForPhone(root, out);
   for (const d of readdir(root)) {
     if (!d.isDirectory()) continue;
     const entries = readdir(path.join(root, d.name));
@@ -310,6 +456,77 @@ function scanClaude(out) {
       out.push(row);
       if (folders.has(id) && (!want || want.has(`claude/${id}`))) claudeSubs(path.join(root, d.name, id, "subagents"), row, out);
     }
+  }
+}
+// The same for --phone. One conversation can have a file in two project folders: the longer one is it, and it also went
+// on in the folders of the other.
+const longerFirst = (a, b) => b.st.size - a.st.size || b.st.mtimeMs - a.st.mtimeMs || (a.file < b.file ? -1 : 1);
+function claudeForPhone(root, out) {
+  const found = new Map(); // id -> its files
+  for (const d of listed(root, "claude")) {
+    if (!d.isDirectory()) continue;
+    const dir = path.join(root, d.name), entries = listed(dir, "claude");
+    const folders = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name));
+    for (const f of entries) {
+      if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
+      const file = path.join(dir, f.name), id = f.name.slice(0, -6), st = looked(file, "claude");
+      if (!st) continue;
+      if (!found.has(id)) found.set(id, []);
+      found.get(id).push({ file, st, subs: folders.has(id) ? path.join(dir, id, "subagents") : null });
+    }
+  }
+  for (const [id, files] of found) {
+    if (files.every((c) => old(c.st, c.file, `claude:${id}`))) continue;
+    files.sort(longerFirst);
+    const subs = files.flatMap((c) => c.subs ?? []);
+    const read = files.map((c) => ({ row: cached(c.file, c.st, `claude/${id}`, (was) => claudeRow(c.file, c.st, id, was, subs.length ? "ids" : null)), k: kept[c.file]?.k }));
+    const { row, k } = read.find((r) => r.row) ?? {};
+    if (!row) continue;
+    const flows = claudeFlows(subs, id);
+    out.push({ ...row, calls: k?.calls ?? [], _t: k?.t, folders: read.flatMap((r) => r.k?.cw ?? []).concat(flows.flatMap((f) => kept[f].k.cw)), files: [...files.map((c) => c.file), ...flows] });
+    claudeSubsForPhone(subs, row, out);
+  }
+}
+// The files of its workflows' agents (subagents/workflows/<run>/agent-<id>.jsonl). They have no row of their own and aren't counted, but the
+// conversation went on where they ran, so their folders and files are its own. Only what's new in them is read.
+const FLOW_AGENT = /^agent-.+\.jsonl$/;
+function claudeFlows(dirs, id) {
+  const out = [];
+  for (const dir of dirs.map((d) => path.join(d, "workflows"))) for (const w of listed(dir, "claude")) {
+    if (!w.isDirectory()) continue;
+    for (const f of listed(path.join(dir, w.name), "claude")) {
+      if (!f.isFile() || !FLOW_AGENT.test(f.name)) continue;
+      const file = path.join(dir, w.name, f.name), st = looked(file, "claude");
+      if (st && cached(file, st, `claude/${id}`, (was) => ({ _k: compactions(file, st, "claude", was, { foldersOnly: true }) }))) out.push(file);
+    }
+  }
+  return out;
+}
+// Its sub-agents, all of them however old, with their times out of their files: a file's own time changes when it's copied.
+function claudeSubsForPhone(dirs, parent, out) {
+  const found = new Map();
+  for (const dir of dirs) {
+    for (const f of listed(dir, "claude")) {
+      if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
+      const file = path.join(dir, f.name), st = looked(file, "claude");
+      if (!st) continue;
+      if (!found.has(f.name)) found.set(f.name, []);
+      found.get(f.name).push({ file, st });
+    }
+  }
+  for (const [name, files] of found) {
+    const { file, st } = files.sort(longerFirst)[0], id = name.slice(0, -6);
+    const row = cached(file, st, `claude/${parent.id}`, (was) => {
+      let meta = {};
+      try { meta = JSON.parse(fs.readFileSync(`${file.slice(0, -6)}.meta.json`, "utf8")) ?? {}; } catch { meta = {}; }
+      const k = compactions(file, st, "claude", was, { ids: "usage" }), turns = turnsOf(k.t);
+      const fd = fs.openSync(file, "r");
+      let head, tail;
+      try { const text = piece(fd, 0, Math.min(HEAD, st.size)); head = claudeHead(text); tail = claudeTail(st.size <= HEAD ? text : piece(fd, Math.max(0, st.size - TAIL), TAIL)); } finally { fs.closeSync(fd); }
+      return { ...subRow("claude", id, `claude/${parent.id}`, { title: meta.description || `sub-agent ${id.replace(/^agent-/, "").slice(0, 8)}`, type: meta.agentType, cwd: parent.cwd,
+        started: head.started ?? turns[0]?.[0] ?? st.birthtimeMs, updated: tail.ended ?? turns.at(-1)?.[1] ?? st.mtimeMs }), file, ...compactFields(k, tail) };
+    });
+    if (row) out.push({ ...row, cwd: parent.cwd, _t: kept[file]?.k?.t, folders: kept[file]?.k?.cw, files: files.map((c) => c.file) });
   }
 }
 // Its own sub-agents (the Agent tool): agent-<id>.jsonl, read for its totals like the
@@ -343,25 +560,25 @@ function piRow(file, st, old) {
     if (!facts.first && st.size > HEAD) { text = piece(fd, 0, Math.min(MORE, st.size)); facts = piFacts(text); }
     if (st.size > text.length) facts = piFacts(text, piece(fd, Math.max(0, st.size - TAIL), TAIL));
     const id = facts.id ?? /_([0-9a-f-]{8,})\.jsonl$/.exec(file)?.[1];
-    if (!id || !facts.cwd || !facts.first) return null;
+    if (!id || !facts.cwd || (!facts.first && !phone)) return null;
     return {
       provider: "pi", id, file, cwd: facts.cwd, title: clean(facts.name, 120), first: clean(facts.first, 240), firstEnd: promptEnd(facts.first),
       last: samePrompt(facts.first, facts.last) ? "" : clean(facts.last, 240), model: facts.model ?? "", branch: "",
-      started: facts.started ?? st.birthtimeMs, updated: facts.ended ?? st.mtimeMs, via: "", ...saidFields(facts),
+      started: facts.started ?? st.birthtimeMs, updated: facts.ended ?? st.mtimeMs, via: "", ...saidFields(facts), ...(facts.first ? {} : { stub: true }),
       ...compactFields(compactions(file, st, "pi", old), facts),
     };
   } finally { fs.closeSync(fd); }
 }
 function scanPi(out) {
   const root = path.join(process.env.PI_CODING_AGENT_DIR || path.join(HOME, ".pi", "agent"), "sessions");
-  for (const d of readdir(root)) {
+  for (const d of listed(root, "pi")) {
     if (!d.isDirectory()) continue;
-    for (const f of readdir(path.join(root, d.name))) {
+    for (const f of listed(path.join(root, d.name), "pi")) {
       if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
-      const file = path.join(root, d.name, f.name);
-      const st = stat(file);
-      if (!st || st.mtimeMs < since) continue;
-      const row = cached(file, st, `pi/${/_([0-9a-f-]{8,})\.jsonl$/.exec(file)?.[1]}`, (old) => piRow(file, st, old));
+      const file = path.join(root, d.name, f.name), id = /_([0-9a-f-]{8,})\.jsonl$/.exec(file)?.[1];
+      const st = looked(file, "pi");
+      if (!st || old(st, file, `pi:${id}`)) continue;
+      const row = cached(file, st, `pi/${id}`, (old) => piRow(file, st, old));
       if (row) out.push({ ...row, _t: kept[file]?.k?.t });
     }
   }
@@ -370,15 +587,15 @@ function scanPi(out) {
 // --- Grok ---
 function scanGrok(out) {
   const root = path.join(process.env.GROK_HOME || path.join(HOME, ".grok"), "sessions");
-  for (const d of readdir(root)) {
+  for (const d of listed(root, "grok")) {
     if (!d.isDirectory()) continue;
     const dir = path.join(root, d.name);
     let prompts = null; // session id -> the first thing asked in it
-    for (const s of readdir(dir)) {
+    for (const s of listed(dir, "grok")) {
       if (!s.isDirectory()) continue;
       const file = path.join(dir, s.name, "summary.json");
-      const st = stat(file);
-      if (!st || st.mtimeMs < since) continue;
+      const st = looked(file, "grok");
+      if (!st || old(st, file, `grok:${s.name}`)) continue;
       const row = cached(file, st, `grok/${s.name}`, () => {
         if (!prompts) {
           prompts = new Map();
@@ -391,33 +608,56 @@ function scanGrok(out) {
           } catch { /* no prompts kept for this folder */ }
         }
         const r = grokFacts(fs.readFileSync(file, "utf8"), prompts.get(s.name) ?? "");
-        return r && (r.title || r.first) ? r : null;
+        // One that was known and says nothing any more (cut off, no JSON) wasn't removed: that's for cached() to keep.
+        if (!r && phone?.before.has(`grok:${s.name}`)) throw Object.assign(new Error("no summary"), { syscall: "parse" });
+        return r && (r.title || r.first) ? r : r && phone ? { ...r, stub: true } : null;
       });
-      if (row) out.push(row);
+      if (row) out.push(phone ? { ...row, file } : row);
     }
   }
 }
 
 // --- the two that keep a database ---
-async function sqlite(file, sql) {
+async function sqlite(file, sql, agent) {
+  let has = false; // whether this Node can open one at all
   try {
     const { DatabaseSync } = await import("node:sqlite");
+    has = true;
     const db = new DatabaseSync(file, { readOnly: true });
     try { return db.prepare(sql).all(); } finally { db.close(); }
   } catch { /* an older Node, or it couldn't open: the sqlite3 program next */ }
   try {
     const text = execFileSync("sqlite3", ["-readonly", "-json", file, sql], { encoding: "utf8", maxBuffer: 256 << 20, timeout: 20000, stdio: ["ignore", "pipe", "ignore"] });
     return text.trim() ? JSON.parse(text) : [];
-  } catch { return null; }
+  } catch (e) {
+    if (phone) phone.bad.set(agent, !has && e?.code === "ENOENT" ? "node" : "unreadable");
+    return null;
+  }
 }
+// --phone: an agent whose database isn't where it was, while what's in `beside` is, wasn't taken off the Mac: it's kept elsewhere
+// now, or in another form.
+const lostDatabase = (agent, beside) => { if (phone && readdir(beside).length) phone.bad.set(agent, "unreadable"); };
+// Nor is one that has other columns than it had, or none of what was there: Codex begins a new file for a new form, and that may be empty
+// at first. When most of what was known isn't in it, though the files of those are still there, what's known stays.
+const CODEX_COLUMNS = ["id", "rollout_path", "source", "cwd", "title", "first_user_message", "archived", "created_at", "updated_at"];
+function lostRows(agent, found) {
+  const known = [...phone.before].filter(([c, l]) => !l.includes('"removed":true') && c.startsWith(`${agent === "antigravity" ? "agy" : agent}:`)), there = (l) => { const r = JSON.parse(l); return [r.file, ...(r.seen ?? []).map((s) => s[2])].some((f) => f && (stat(f) || stat(`${f}${ZST}`))); };
+  if (known.filter(([c, l]) => !found.has(c) && there(l)).length * 2 > known.length) phone.bad.set(agent, "unreadable");
+}
+const anyRollout = (dir) => readdir(dir).some((e) => (e.isDirectory() ? anyRollout(path.join(dir, e.name)) : /^rollout-.*\.jsonl(\.zst)?$/.test(e.name)));
+// Which of a database's rows are read. --phone reads them all and leaves out what's older than --days and not known.
+const wantedRow = (conv, updated) => !phone || updated >= since || phone.before.has(conv);
 async function scanCodex(out) {
   const home = process.env.CODEX_HOME || path.join(HOME, ".codex");
   // state_<n>.sqlite: the highest n is the one Codex uses now.
   const dbs = readdir(home).map((f) => /^state_(\d+)\.sqlite$/.exec(f.name)).filter(Boolean).sort((a, b) => Number(b[1]) - Number(a[1]));
-  if (!dbs.length) return;
-  const rows = await sqlite(path.join(home, dbs[0][0]), `select * from threads where archived = 0 and updated_at >= ${Math.floor(since / 1000)} order by updated_at desc limit ${limit * 2}`);
+  if (!dbs.length) return lostDatabase("codex", path.join(home, "sessions"));
+  const rows = await sqlite(path.join(home, dbs[0][0]), phone ? "select * from threads order by updated_at desc" : `select * from threads where archived = 0 and updated_at >= ${Math.floor(since / 1000)} order by updated_at desc limit ${limit * 2}`, "codex");
   if (!rows) return notes.push("Codex's conversations couldn't be read: that needs Node 22.13 or newer, or the sqlite3 program.");
+  if (phone && (rows.length ? CODEX_COLUMNS.some((c) => !(c in rows[0])) || rows.some((r) => !r.id) : anyRollout(path.join(home, "sessions")))) return void phone.bad.set("codex", "unreadable");
+  if (phone) lostRows("codex", new Set(rows.map((r) => `codex:${r.id}`)));
   for (const r of rows) {
+    if (phone) { codexForPhone(r, out); continue; }
     const parent = codexParentOf(r.source);
     if (parent) {
       out.push({ ...subRow("codex", String(r.id), `codex/${parent}`, { title: r.title || r.first_user_message, type: r.agent_role || r.agent_nickname || "", cwd: r.cwd,
@@ -428,41 +668,42 @@ async function scanCodex(out) {
     if (row) out.push({ ...row, _t: totalsFile(r.rollout_path, "codex", `codex/${r.id}`) });
   }
 }
+// Every thread, with one History doesn't list (archived, or a run without a person) as a stub.
+function codexForPhone(r, out) {
+  const started = Number(r.created_at_ms) || Number(r.created_at) * 1000 || 0, updated = Number(r.updated_at_ms) || Number(r.updated_at) * 1000 || 0;
+  if (!r.id || !wantedRow(`codex:${r.id}`, updated)) return;
+  const parent = codexParentOf(r.source), cwd = String(r.cwd ?? "");
+  const row = Number(r.archived) ? null : parent
+    ? subRow("codex", String(r.id), `codex/${parent}`, { title: r.title || r.first_user_message, type: r.agent_role || r.agent_nickname || "", cwd, started, updated }) : codexRow(r);
+  let { folders, ...got } = codexFile(typeof r.rollout_path === "string" ? r.rollout_path : "", `codex/${r.id}`);
+  // Its file is gone or damaged, and it hasn't gone on since that was read: the folders it had then are all it has.
+  const was = got.why === "file" ? toldOf(`codex:${r.id}`) : null;
+  if (was?.at === updated && isShut(r.rollout_path)) return; // its folder is closed to this program: what was told of it stays (withKnown())
+  if (was?.at === updated && (was.known || !["later", "node", "file"].includes(was.why))) { folders = was.folders; got.known = true; }
+  out.push({ ...(row ?? { provider: "codex", id: String(r.id), cwd, started, updated, stub: true, ...(parent ? { parent: `codex/${parent}`, readonly: true } : {}) }), ...got, folders: [...(folders ?? []), cwd] });
+}
 async function scanOpencode(out) {
   const file = path.join(process.env.XDG_DATA_HOME || path.join(HOME, ".local", "share"), "opencode", "opencode.db");
-  if (!stat(file)) return;
-  const rows = await sqlite(file, `select id, parent_id, directory, title, model, time_created, time_updated, time_archived from session where time_updated >= ${Math.floor(since)} order by time_updated desc limit ${limit}`);
+  if (!stat(file)) return [...(phone?.before.keys() ?? [])].some((c) => c.startsWith("opencode:")) ? lostDatabase("opencode", path.dirname(file)) : undefined;
+  const rows = await sqlite(file, `select id, parent_id, directory, title, model, time_created, time_updated, time_archived from session ${phone ? "" : `where time_updated >= ${Math.floor(since)} `}order by time_updated desc${phone ? "" : ` limit ${limit}`}`, "opencode");
   if (!rows) return notes.push("OpenCode's conversations couldn't be read: that needs Node 22.13 or newer, or the sqlite3 program.");
   for (const r of rows) {
+    if (!wantedRow(`opencode:${r.id}`, Number(r.time_updated) || 0)) continue;
     if (r.parent_id && !r.time_archived) {
       out.push(subRow("opencode", String(r.id), `opencode/${r.parent_id}`, { title: r.title, cwd: r.directory, started: Number(r.time_created) || 0, updated: Number(r.time_updated) || 0 }));
       continue;
     }
     const row = opencodeRow(r);
     if (row && (row.title || row.first)) out.push(row);
+    else if (phone && r.id) out.push({ provider: "opencode", id: String(r.id), cwd: String(r.directory ?? ""), started: Number(r.time_created) || 0, updated: Number(r.time_updated) || 0, stub: true, ...(r.parent_id ? { parent: `opencode/${r.parent_id}`, readonly: true } : {}) });
   }
 }
 
 // --- Antigravity ---
-async function scanAntigravity(out) {
-  const home = path.join(HOME, ".gemini", "antigravity-cli");
-  const file = path.join(home, "conversation_summaries.db");
-  if (!stat(file)) return;
-  const stamp = (t) => new Date(t).toISOString().replace("T", " ").replace("Z", "");
-  const rows = await sqlite(file, `select conversation_id, title, preview, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth from conversation_summaries where last_modified_time >= '${stamp(since)}' order by last_modified_time desc limit ${limit * 2}`);
-  if (!rows) return notes.push("Antigravity's conversations couldn't be read: that needs Node 22.13 or newer, or the sqlite3 program.");
-  const agyDir = path.join(HOME, ".herdr", "agy");
-  const rules = new Map();
-  const readRules = (dir) => {
-    if (!rules.has(dir)) { try { rules.set(dir, fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8").slice(-4096)); } catch { rules.set(dir, null); } }
-    return rules.get(dir);
-  };
-  // The folder each conversation was last open in, as Antigravity keeps it (folder -> id).
-  const lastIn = new Map();
-  try { for (const [dir, id] of Object.entries(JSON.parse(fs.readFileSync(path.join(home, "cache", "last_conversations.json"), "utf8")))) lastIn.set(id, dir); } catch { /* none kept */ }
-  // Wiped from the Agents list and not finished yet (ws-agents/agywipe.js: it waits for
-  // every Antigravity to close, and looks once more after): left out meanwhile, with
-  // its sub-agents' conversations.
+// Wiped from the Agents list and not finished yet (ws-agents/agywipe.js: it waits for
+// every Antigravity to close, and looks once more after): left out meanwhile, with
+// its sub-agents' conversations.
+function agyWiped() {
   const wiped = new Set();
   try {
     const ids = JSON.parse(fs.readFileSync(path.join(HOME, ".herdr", "cache", "agy-wiped.json"), "utf8")).ids;
@@ -473,11 +714,32 @@ async function scanAntigravity(out) {
       }
     }
   } catch { /* none */ }
+  return wiped;
+}
+async function scanAntigravity(out) {
+  const home = path.join(HOME, ".gemini", "antigravity-cli");
+  const file = path.join(home, "conversation_summaries.db");
+  if (!stat(file)) return lostDatabase("antigravity", path.join(home, "brain"));
+  const stamp = (t) => new Date(t).toISOString().replace("T", " ").replace("Z", "");
+  const rows = await sqlite(file, `select conversation_id, title, preview, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth from conversation_summaries ${phone ? "" : `where last_modified_time >= '${stamp(since)}' `}order by last_modified_time desc${phone ? "" : ` limit ${limit * 2}`}`, "antigravity");
+  if (!rows) return notes.push("Antigravity's conversations couldn't be read: that needs Node 22.13 or newer, or the sqlite3 program.");
+  const agyDir = path.join(HOME, ".herdr", "agy");
+  const rules = new Map();
+  const readRules = (dir) => {
+    if (!rules.has(dir)) { try { rules.set(dir, fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8").slice(-4096)); } catch { rules.set(dir, null); } }
+    return rules.get(dir);
+  };
+  // The folder each conversation was last open in, as Antigravity keeps it (folder -> id).
+  const lastIn = new Map();
+  try { for (const [dir, id] of Object.entries(JSON.parse(fs.readFileSync(path.join(home, "cache", "last_conversations.json"), "utf8")))) lastIn.set(id, dir); } catch { /* none kept */ }
+  const wiped = agyWiped();
+  if (phone) lostRows("antigravity", new Set([...rows.map((r) => `agy:${r.conversation_id}`), ...[...wiped].map((id) => `agy:${id}`)]));
   for (const r of rows) {
     if (!/^[0-9A-Za-z-]+$/.test(String(r.conversation_id)) || wiped.has(String(r.conversation_id))) continue;
     let uris = [];
     try { uris = JSON.parse(r.workspace_uris || "[]"); } catch { uris = []; }
     const cwd = agyCwd(uris, agyDir, readRules, lastIn.get(r.conversation_id));
+    if (phone) { agyForPhone(r, cwd, agyFolders(uris, agyDir, readRules), path.join(home, "brain", String(r.conversation_id), ".system_generated", "logs", "transcript.jsonl"), out); continue; }
     // A sub-agent's: under its parent, read-only, its transcript not read.
     if (r.parent_conversation_id || Number(r.nesting_depth) > 0) {
       if (!/^[0-9A-Za-z-]+$/.test(String(r.parent_conversation_id ?? ""))) continue;
@@ -488,17 +750,37 @@ async function scanAntigravity(out) {
     }
     const log = path.join(home, "brain", r.conversation_id, ".system_generated", "logs", "transcript.jsonl");
     const st = stat(log);
-    const facts = st ? cached(log, st, `antigravity/${r.conversation_id}`, (old) => {
-      const fd = fs.openSync(log, "r");
-      let f;
-      try { f = agyFacts(piece(fd, 0, Math.min(HEAD, st.size)), st.size > HEAD ? piece(fd, Math.max(0, st.size - TAIL), TAIL) : ""); } finally { fs.closeSync(fd); }
-      return { ...f, said: f.said ? f.said.slice(0, SAID + 1) + (f.said.includes("\n") ? "\n" : "") : null, ...compactFields(compactions(log, st, "antigravity", old), f) };
-    }) : null;
-    const row = agyRow(r, facts ?? {}, cwd);
-    if (row && facts) Object.assign(row, { compactions: facts.compactions, compacted: facts.compacted, context: facts.context, firstEnd: promptEnd(facts.first), ...saidFields(facts) });
-    if (row && st) { row.file = log; row._t = kept[log]?.k?.t; }
+    const row = agyWithFacts(r, cwd, log, st);
     if (row && (!row.headless || flag("--headless"))) out.push(row);
   }
+}
+// A conversation's row with what its transcript says, when it's there.
+function agyWithFacts(r, cwd, log, st) {
+  const facts = st ? cached(log, st, `antigravity/${r.conversation_id}`, (old) => {
+    const fd = fs.openSync(log, "r");
+    let f;
+    try { f = agyFacts(piece(fd, 0, Math.min(HEAD, st.size)), st.size > HEAD ? piece(fd, Math.max(0, st.size - TAIL), TAIL) : ""); } finally { fs.closeSync(fd); }
+    return { ...f, said: f.said ? f.said.slice(0, SAID + 1) + (f.said.includes("\n") ? "\n" : "") : null, ...compactFields(compactions(log, st, "antigravity", old), f) };
+  }) : null;
+  const row = agyRow(r, facts ?? {}, cwd);
+  if (row && facts) Object.assign(row, { compactions: facts.compactions, compacted: facts.compacted, context: facts.context, firstEnd: promptEnd(facts.first), ...saidFields(facts) });
+  if (row && st) { row.file = log; row._t = kept[log]?.k?.t; }
+  return row;
+}
+function agyForPhone(r, cwd, folders, log, out) {
+  const id = String(r.conversation_id), st = looked(log, "antigravity"), dated = Date.parse(String(r.last_modified_time ?? "").replace(" ", "T"));
+  // Some have the year 1 there: then its transcript says when it was.
+  let updated = dated > 0 ? dated : st?.mtimeMs ?? 0;
+  if (!wantedRow(`agy:${id}`, updated)) return;
+  const up = /^[0-9A-Za-z-]+$/.test(String(r.parent_conversation_id ?? "")) ? String(r.parent_conversation_id) : null;
+  const facts = up ? null : agyWithFacts(r, cwd, log, st), t = up ? totalsFile(log, "antigravity", `antigravity/${id}`) : kept[log]?.k?.t;
+  if (!(dated > 0)) updated = (t && turnsOf(t).at(-1)?.[1]) || updated;
+  const bare = { provider: "antigravity", id, cwd: cwd ?? "", started: updated, updated, stub: true };
+  let row;
+  if (up) {
+    row = { ...subRow("antigravity", id, `antigravity/${up}`, { title: r.title || r.preview, cwd: cwd ?? "", started: (t && turnsOf(t)[0]?.[0]) || updated, updated }), ...(t ? { _t: t, file: log } : {}) };
+  } else row = Number(r.nesting_depth) > 0 ? bare : facts ?? bare;
+  out.push({ ...row, started: row.started > 0 ? row.started : updated, updated, folders });
 }
 
 // --- the launcher's notes ---
@@ -559,6 +841,13 @@ if (flag("--said")) {
   process.exit(0);
 }
 
+if (flag("--packed")) {
+  const dir = value("--packed", "");
+  if (!dir || dir.startsWith("-")) { process.stderr.write("--packed needs a folder\n"); process.exit(64); }
+  await workOff(path.resolve(dir));
+  process.exit(0);
+}
+
 let sessions = [];
 const safely = async (name, fn) => { try { await fn(sessions); } catch (e) { if (!notes.some((n) => n.startsWith(`${name}: `))) notes.push(`${name}: ${String(e?.message ?? e)}`); } };
 async function scanAll() {
@@ -578,10 +867,34 @@ const open = openNotes(), started = startNotes();
 // by where they really are (/tmp is /private/tmp on macOS).
 const reals = new Map();
 const real = (p) => { if (!reals.has(p)) { let r = p; try { r = fs.realpathSync(p); } catch { /* gone */ } reals.set(p, r); } return reals.get(p); };
+// --phone: the same of one that isn't there, by the closest folder above it that is.
+const stood = new Map();
+const stands = (p) => { if (!stood.has(p)) { let r = p; try { r = fs.realpathSync(p); } catch { if (path.dirname(p) !== p) r = path.join(stands(path.dirname(p)), path.basename(p)); } stood.set(p, r); } return stood.get(p); };
 let ledger = { sessions: [], starts: [] };
-try { ledger = ledgerOf(fs.readFileSync(path.join(process.env.HERDR_WS_RESUME_DIR || path.join(HOME, ".herdr", "resume"), "parents"), "utf8")); } catch { /* none yet */ }
+const noted = (name) => fs.readFileSync(path.join(process.env.HERDR_WS_RESUME_DIR || path.join(HOME, ".herdr", "resume"), name), "utf8");
+try { ledger = ledgerOf(noted("parents")); } catch { /* none yet */ }
+// --phone also knows what the ledger was cut of since: `origins` has the same lines, all of them.
+if (phone) {
+  // One that can't be read now mustn't pass for one without a line: who started whom would be lost, and with it what holds a row back.
+  const texts = ["parents", "origins"].map((n) => { try { return noted(n); } catch (e) { if (e.code === "ENOENT") return ""; process.stderr.write(`${e.code}\n`); process.exit(1); } });
+  ledger = ledgerOf(ledgersAsOne(...texts));
+  phone.origins = texts[1];
+  keepUnread();
+}
+// --phone: who started one is often known only by that one's own transcript, which is gone with it. Then what was told stays.
+function keepParents() {
+  const by = new Map(sessions.map((s) => [`${s.provider}/${s.id}`, s]));
+  if (!sessions.some((s) => s.line)) return;
+  for (const s of sessions) {
+    const was = s.line || s.parent ? null : phone.before.get(convOfRow(s));
+    if (!was?.includes('"parent":"')) continue;
+    const { parent, helper } = JSON.parse(was), key = parent ? keyOfConv(parent) : null;
+    if (by.get(key)?.line) Object.assign(s, { parent: key, helper: helper ?? { name: "", preset: "" } });
+  }
+}
 const linkAll = () => link(sessions, ledger, (a, b) => Boolean(a && b) && (a === b || real(a) === real(b)));
 linkAll();
+if (phone) keepParents();
 // With --only, what's under those conversations is read too, a step at a time until a read shows nothing more. Of the files
 // nothing is kept of yet, the ones the ledger names as started by one of them, and those made soon enough after an `hc run`
 // of theirs, or after a start the ledger has no conversation for, to be that helper.
@@ -602,12 +915,24 @@ while (want) {
 const reportedCosts = sessions.some((s) => s.provider === "claude") ? statusCosts() : new Map();
 for (const s of sessions) if (s._t) s.totals = totalsOf(s._t, s.provider, { reported: s.provider === "claude" ? reportedCosts.get(s.id) : null, sub: Boolean(s.readonly) });
 
+const there = new Map();
+const gone = (cwd) => { if (!cwd) return false; if (!there.has(cwd)) there.set(cwd, Boolean(stat(cwd)?.isDirectory())); return !there.get(cwd); };
+const keyOf = (s) => `${s.provider}/${s.id}`;
+// A Claude sub-agent ran in its parent's process: a cost Claude Code reported for the parent holds its.
+const heldByParent = (s, parent) => Boolean(s.readonly && s.provider === "claude" && parent?.provider === "claude" && parent.totals?.costKind === "reported");
+// The model that made most of its calls, when the row doesn't name one (a sub-agent's).
+const modelOf = (s) => s.model || Object.entries(s._t?.by ?? {}).sort((a, b) => b[1][5] - a[1][5])[0]?.[0]?.split("@")[0] || "";
+if (phone) {
+  let code = 1;
+  // Never an error's own sentence: it can have a piece of what was being read in it, and this goes into a log.
+  try { code = await tellPhone(); } catch (e) { process.stderr.write(`${e?.code ?? e?.name}${/scan\.js:\d+/.exec(e?.stack)?.[0].replace(/^/, " at ") ?? ""}\n`); }
+  process.exit(code);
+}
+
 // A folder that's gone (a removed worktree, a deleted scratch folder) can't be resumed
 // in: those don't count toward the limit, so they never crowd out the ones that can.
 // Up to a third as many again are listed, from the same stretch of time. Sub-agents
 // and helpers come with the conversation that started them, wherever they ran.
-const there = new Map();
-const gone = (cwd) => { if (!cwd) return false; if (!there.has(cwd)) there.set(cwd, Boolean(stat(cwd)?.isDirectory())); return !there.get(cwd); };
 const all = sessions.filter((s) => !s.readonly && (want ? asked.includes(`${s.provider}/${s.id}`) : s.updated >= since && wanted(s.cwd))).sort((a, b) => b.updated - a.updated);
 const usable = all.filter((s) => !gone(s.cwd));
 const live = want ? usable : usable.slice(0, limit);
@@ -615,7 +940,6 @@ const live = want ? usable : usable.slice(0, limit);
 const left = usable.length - live.length;
 const oldest = !want && live.length === limit ? live[live.length - 1].updated : 0;
 const lost = all.filter((s) => gone(s.cwd) && s.updated >= oldest).slice(0, want ? Infinity : Math.ceil(limit / 3));
-const keyOf = (s) => `${s.provider}/${s.id}`;
 const picked = new Map([...live, ...lost].map((s) => [keyOf(s), s]));
 const under = new Map();
 for (const s of sessions) if (s.parent) { if (!under.has(s.parent)) under.set(s.parent, []); under.get(s.parent).push(s); }
@@ -672,8 +996,6 @@ function treeOf(root) {
   const conversations = [], notCounted = [], entries = [];
   const seen = new Set();
   const nameOf = (s) => s.helper?.name || s.helper?.preset || s.sub?.type || clean(titleOf(s), 60);
-  // The model that made most of its calls, when the row doesn't name one (a sub-agent's).
-  const modelOf = (s) => s.model || Object.entries(s._t?.by ?? {}).sort((a, b) => b[1][5] - a[1][5])[0]?.[0]?.split("@")[0] || "";
   const visit = (s, parent) => {
     const k = keyOf(s);
     if (seen.has(k)) return;
@@ -683,8 +1005,7 @@ function treeOf(root) {
       notCounted.push({ key: k, name, why: s.provider === "grok" || s.provider === "opencode" ? `${PROVIDERS[s.provider].name} has no token counts` : "its transcript isn't there" });
     } else {
       const t = s.totals;
-      // A Claude sub-agent ran in its parent's process: a cost Claude Code reported for the parent holds its.
-      const inParent = Boolean(s.readonly && s.provider === "claude" && parent?.provider === "claude" && parent.totals?.costKind === "reported");
+      const inParent = heldByParent(s, parent);
       conversations.push({ key: k, name, provider: s.provider, model: modelOf(s), in: t.in, cacheWrite: t.cacheWrite, cacheRead: t.cacheRead, out: t.out, calls: t.calls, cost: t.cost, costKind: t.costKind, workMs: t.workMs, ...(t.standIns ? { standIns: t.standIns } : {}), ...(inParent ? { inParent } : {}) });
       entries.push({ key: k, totals: t, turns: turnsOf(s._t), ids: s._t.ids, inParent });
       if (t.cost == null && !inParent) {
@@ -708,4 +1029,199 @@ if (flag("--list")) {
 } else {
   // core: the herdr-core whose notes were read (the Wipe dialog reads Pi's stats notes there).
   process.stdout.write(JSON.stringify({ v: 1, at: now, days, sessions: rows, counts, notes, limit, left, core: process.env.HC_SESSION || "default" }));
+}
+
+// --- --phone ---
+// One reader at a time in a folder: `lock` names the process that reads. One that ended without taking it away doesn't
+// hold it, and neither does another program that got its number since. Answers whether this one still has it.
+function lockIn(dir, name = "lock") {
+  const file = path.join(dir, name), own = `${process.pid} ${now} ${Math.random()}\n`, mine = `${file}.${process.pid}`;
+  const text = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
+  const reads = (was, at) => {
+    const pid = Number.parseInt(was, 10);
+    if (!(pid > 0) || pid === process.pid) return false;
+    try { process.kill(pid, 0); } catch { return false; }
+    let out;
+    try { out = execFileSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch (e) { return e?.code === "ENOENT"; }
+    const [, state, began] = /^(\S+)\s+(.+)$/.exec(out) ?? [];
+    return !state?.startsWith("Z") && !(Date.parse(began) > at + 2000);
+  };
+  // One that takes over may have moved it away by mistake, and puts it back at once (below): not there isn't lost yet.
+  const held = () => { for (let i = 0; i < 20; i++) { const t = text(file); if (t !== null) return t === own; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); } return false; };
+  // Two that take over at once: the one whose name stands there in the end reads.
+  fs.writeFileSync(mine, own, { mode: 0o600 });
+  try {
+    for (let i = 0; i < 5; i++) {
+      try { fs.linkSync(mine, file); break; } catch (e) { if (e.code !== "EEXIST") throw e; }
+      const was = text(file), at = stat(file)?.mtimeMs;
+      if (was === null || at === undefined) continue; // it ended just now
+      if (reads(was, at)) break;
+      // Left behind. Taken away under another name, so that one somebody took meanwhile can be put back.
+      try {
+        fs.renameSync(file, `${mine}.old`);
+        if (text(`${mine}.old`) !== was) { try { fs.linkSync(`${mine}.old`, file); } catch { /* there's another one */ } }
+        fs.unlinkSync(`${mine}.old`);
+      } catch { /* somebody else did */ }
+    }
+  } finally { fs.unlinkSync(mine); }
+  if (!held()) process.exit(75);
+  sweep(dir);
+  process.on("exit", () => { if (held()) fs.unlinkSync(file); });
+  return held;
+}
+// How a phone names a conversation: "claude:<id>", "agy:<id>", "?:<id>" when only the id is known.
+function convOf(key) { return key.replace(/^antigravity\//, "agy/").replace("/", ":"); }
+function convOfRow(s) { return s.provider === "claude" && s.readonly ? `${convOf(s.parent)}/${s.id}` : convOf(`${s.provider}/${s.id}`); }
+function keyOfConv(conv) { return conv.replace(/^agy:/, "antigravity:").replace(":", "/"); }
+// What was told before and wasn't found now, though it isn't gone: its agent couldn't be read, or it went to another
+// project folder just while this one looked. It stays as it was told, and the others still find it as who started them.
+// That last one goes for those that are gone too (`removed`), which tellPhone() leaves out but for their place.
+// Of a Claude sub-agent that's gone while its conversation isn't, the folders stay that one's (`left`): it ran there.
+function keepUnread() {
+  const now = new Set(sessions.map(convOfRow));
+  const left = new Map(); // conversation -> what was told of those of its sub-agents that are gone
+  let dirs = null;
+  const moved = (id, sub) => {
+    const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"), "projects");
+    dirs ??= listed(root, "claude").filter((d) => d.isDirectory()).map((d) => path.join(root, d.name));
+    return dirs.some((d) => stat(sub ? path.join(d, id, "subagents", `${sub}.jsonl`) : path.join(d, `${id}.jsonl`)));
+  };
+  for (const [conv, line] of phone.before) {
+    if (now.has(conv)) continue;
+    const [, provider, id, sub] = /^([^/]+)\/([^/]+)(?:\/(.+))?$/.exec(keyOfConv(conv)) ?? [];
+    if (!provider) continue;
+    const removed = !(phone.bad.has(provider) || (provider === "claude" && moved(id, sub)));
+    const r = JSON.parse(line);
+    if (removed && sub) { if (!left.has(id)) left.set(id, []); left.get(id).push(r); continue; }
+    sessions.push({ provider, id: sub ?? id, cwd: r.folder ?? r.folders?.[0] ?? "", first: r.first ?? "", started: r.began ?? 0, updated: r.at ?? 0, stub: Boolean(r.stub), line, removed,
+      ...(r.parent ? { parent: keyOfConv(r.parent), helper: r.helper ?? { name: "", preset: "" } } : {}), ...(sub || r.sub ? { readonly: true } : {}) });
+  }
+  for (const s of sessions) if (s.provider === "claude" && !s.readonly && !s.removed && left.has(s.id)) { if (s.line) s.line = JSON.stringify(withLeft(JSON.parse(s.line), left.get(s.id))); else s.left = left.get(s.id); }
+}
+// A row with the folders of those behind its own, and where they led. The same row when it has them all.
+function withLeft(r, those) {
+  const more = (k) => [...new Set([...(r[k] ?? []), ...those.flatMap((x) => x[k] ?? [])])], folders = more("folders"), real = more("real");
+  return { ...r, folders, ...(real.length ? { real } : {}) };
+}
+// What was told of one last, or null.
+function toldOf(conv) { const l = phone.before.get(conv); return l ? JSON.parse(l) : null; }
+// What one was told to have gone on in stays its own, behind what's said now: a file that's cut short or overwritten doesn't name
+// them all any more, and Antigravity's is only in the launcher's rules folder, which goes after a while. Told rows are only taken
+// apart when theirs are others.
+function withTold(conv, folders) {
+  const line = phone.before.get(conv);
+  if (!line || line.includes(`"folders":${JSON.stringify(folders)}`)) return folders;
+  return [...new Set([...folders, ...(JSON.parse(line).folders ?? [])])];
+}
+// Where folders really are, those of them that are somewhere else than they're written: a link may lead into another workspace,
+// and be gone or lead elsewhere the next time. So what was seen stays, and is asked again only when the conversation went on.
+function realOf(conv, folders, seen, at) {
+  const now = [...new Set(folders.map(stands))].filter((p) => !folders.includes(p));
+  if (!now.length && !phone.before.get(conv)?.includes('"real":[')) return [];
+  const was = toldOf(conv), had = was?.real ?? [];
+  return was && was.at === at && JSON.stringify(was.seen) === JSON.stringify(seen) ? had : [...new Set([...had, ...now])];
+}
+// A row as a phone's part gets it.
+function phoneRow(s, parent, subs) { return s.left ? withLeft(rowOf(s, parent, subs), s.left) : rowOf(s, parent, subs); }
+function rowOf(s, parent, subs) {
+  const parentConv = s.parent ? convOf(s.parent) : null;
+  // Where it began: Codex and a Claude sub-agent say it in their file (the sub-agent's row has its starter's folder).
+  const own = s.readonly && s.provider === "claude", went = s.folders ?? [];
+  const folder = (s.provider === "codex" || own ? went[0] : s.cwd) || s.cwd || null;
+  const folders = withTold(convOfRow(s), [...new Set([folder, own ? null : s.cwd, ...went].filter(Boolean))]);
+  // Its files as they were when they were read: [size, time, path], so that somebody can tell later whether it went on since.
+  const seen = (s.files ?? [s.file]).flatMap((f) => (f && kept[f] ? [[kept[f].s, kept[f].m, f]] : []));
+  // A Codex one whose file wasn't read (codexFile()'s why) may have gone on in folders nobody knows: a stub says that too.
+  // known: it's gone, but not the folders it had (codexForPhone()).
+  const real = realOf(convOfRow(s), folders, seen, s.updated), more = { ...(real.length ? { real } : {}), ...(s.known ? { known: true } : {}) };
+  if (s.stub || s.headless) return { conv: convOfRow(s), agent: s.provider === "antigravity" ? "agy" : s.provider, id: s.id, parent: parentConv, folders, seen, began: s.started, at: s.updated, stub: true, ...(s.why ? { why: s.why } : {}), ...more };
+  const inParent = heldByParent(s, parent), t = s.totals ?? null;
+  // A conversation with its own Claude sub-agents is one family, never told apart. A sub-agent's is its parent's.
+  const family = own ? [] : [s, ...subs].filter((x) => x.totals).map((x) => ({ totals: x.totals, turns: turnsOf(x._t), ids: x._t.ids, inParent: heldByParent(x, s) }));
+  const why = s.provider === "grok" || s.provider === "opencode" ? "counts" : !t ? s.why ?? "file" : !t.calls && !(t.cost > 0) ? "calls" : t.cost == null && !inParent ? "price" : null;
+  return {
+    conv: convOfRow(s), agent: s.provider === "antigravity" ? "agy" : s.provider, id: s.id, file: s.file ?? null, seen, folders, folder, folderGone: gone(folder),
+    title: s.title ?? "", first: s.first ?? "", last: s.last ?? "", said: s.said ?? null, model: modelOf(s), branch: s.branch ?? "", began: s.started, at: s.updated, outside: s.via === "app",
+    parent: parentConv, helper: s.readonly ? null : s.helper ?? null, sub: s.readonly ? { type: s.sub?.type ?? "" } : null,
+    context: s.context ?? null, compactions: s.compactions ?? null, compacted: s.compacted ?? [],
+    totals: t, why, inParent, family: family.length ? treeTotals(family) : null, turns: joined(family.flatMap((x) => x.turns)), ...more,
+  };
+}
+async function tellPhone() {
+  const byKey = new Map(sessions.map((s) => [keyOf(s), s])), subs = new Map();
+  for (const s of sessions) if (s.readonly && s.provider === "claude" && !s.line) { if (!subs.has(s.parent)) subs.set(s.parent, []); subs.get(s.parent).push(s); }
+  for (const list of subs.values()) list.sort((a, b) => a.started - b.started);
+  const rows = new Map();
+  for (const s of [...sessions].sort((a, b) => b.updated - a.updated)) {
+    const conv = convOfRow(s);
+    if (!s.removed && !rows.has(conv)) rows.set(conv, s.line ?? JSON.stringify(phoneRow(s, s.parent ? byKey.get(s.parent) : null, s.readonly ? [] : subs.get(keyOf(s)) ?? [])));
+  }
+  const gone = new Map([...phone.before].filter(([c]) => !rows.has(c)));
+  const without = () => { const out = takenOut(); for (const [c, l] of rows) if (isOf(c, out)) { gone.set(c, l); rows.delete(c); } keepStarters(rows, gone, phone.origins); return out.size; };
+  let wiped = without();
+  const goneNow = [...phone.before.keys()].filter((c) => !rows.has(c));
+  const told = [...rows].filter(([c, l]) => flag("--all") || phone.before.get(c) !== l).map(([, l]) => l);
+  if (!phone.held()) return 75;
+  // The cache first: whatever happens to the rest, what was read needn't be read again.
+  keepIndex();
+  keepWaiting();
+  const agents = [...phone.bad].map(([agent, why]) => ({ agent: agent === "antigravity" ? "agy" : agent, why }));
+  process.stdout.on("error", () => { /* write() below says it */ });
+  const say = (text) => new Promise((done, no) => process.stdout.write(text, (e) => (e ? no(e) : done())));
+  await say(`${JSON.stringify({ gone: goneNow })}\n`);
+  for (let i = 0; i < told.length; i += 200) await say(`${told.slice(i, i + 200).join("\n")}\n`);
+  await say(`${JSON.stringify({ done: { at: now, days, notes: agents, later: phone.waiting.length } })}\n`);
+  // Only now is it told: a run that's stopped before this says the same again the next time.
+  const file = path.join(phone.dir, "rows.ndjson");
+  // Its time is when the agents were last read, so it changes with every run.
+  if (!goneNow.length && ![...rows].some(([c, l]) => phone.before.get(c) !== l) && stat(file)) fs.utimesSync(file, new Date(), new Date());
+  else for (let n = -1; n !== wiped; wiped = without()) {
+    n = wiped;
+    fs.writeFileSync(`${file}.tmp`, [...rows.values(), ""].join("\n"), { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+  }
+  return 0;
+}
+// What was wiped since this one began, or waits for its wipe: not a word of it is written any more. Asked again after each write,
+// because a wipe takes out only what it finds there.
+function takenOut() { return new Set([...[...phone.wiped].map((id) => `agy:${id}`), ...wipedSince(phone.dir, now)]); }
+// What --packed works off.
+function keepWaiting() {
+  const file = path.join(phone.dir, "waiting.json"), text = JSON.stringify(phone.waiting);
+  try { if (fs.readFileSync(file, "utf8") === text) return; } catch { /* none yet */ }
+  fs.writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+}
+// Every entry stays until its file is gone (packed ones have a file of their own). Written again only when there's something to save: while a phone is looking
+// this runs every few seconds, and a transcript's last lines are read again sooner than all of this is written.
+function keepIndex() {
+  let less = false;
+  const mine = fileOf(takenOut());
+  for (const [file, e] of Object.entries(cache)) {
+    if (file.endsWith(ZST)) continue;
+    if (mine(file)) { less = true; continue; }
+    if (kept[file]) continue;
+    try { fs.statSync(file); } catch (x) { if (NOT_THERE.has(x?.code)) { less = true; continue; } }
+    kept[file] = e;
+  }
+  const was = stat(cacheFile)?.mtimeMs ?? 0;
+  if (!less && !(dirty && (phone.bytes > 32 << 20 || now - was > 300e3 || now < was))) return;
+  saveIndex(kept);
+}
+function saveIndex(files) {
+  const began = Date.now(), all = Object.entries(files).filter(([f]) => !f.endsWith(ZST));
+  try {
+    for (let out = takenOut(), n = -1; n !== out.size; out = takenOut()) {
+      n = out.size;
+      const mine = fileOf(out);
+      fs.writeFileSync(`${cacheFile}.tmp`, JSON.stringify({ v: PHONE_V, files: Object.fromEntries(n ? all.filter(([f]) => !mine(f)) : all) }), { mode: 0o600 });
+      fs.renameSync(`${cacheFile}.tmp`, cacheFile);
+    }
+  } catch { /* the next read parses them again */ }
+  phone.saved = { at: Date.now(), took: Date.now() - began };
+}
+// A first read can take longer than it's given (histread.js ends it), so what it has is saved as it goes, and the next one
+// begins there. Never more than a tenth of its time.
+function keepSoFar() {
+  if (Date.now() - phone.saved.at >= Math.max(1000, 10 * phone.saved.took) && phone.held()) saveIndex({ ...cache, ...kept });
 }

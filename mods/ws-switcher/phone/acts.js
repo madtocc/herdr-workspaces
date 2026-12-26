@@ -8,7 +8,7 @@
 // an error.
 
 import { knows } from "./asks.js";
-import { wrong, moved } from "./asked.js";
+import { wrong, moved, agree } from "./asked.js";
 
 const HOUR = 3600000;
 export const AGE = 8000;         // a mark older than that says nothing about the screen any more
@@ -17,8 +17,8 @@ export const LONGEST_PASTE = 512 * 1024;
 const HOLD = 150;          // ms: how long an Enter holds up what's behind it
 
 // Why a press isn't typed, as the phone hears it (REFUSED), and the same for an outcome.
-export const WHY = { late: 1, question: 2, program: 3, typing: 4, behind: 5, undrawn: 6, unwhole: 7 };
-export const WORD = { [WHY.late]: "late", [WHY.question]: "question", [WHY.program]: "program", [WHY.typing]: "typing", [WHY.behind]: "refused", [WHY.undrawn]: "late", [WHY.unwhole]: "late" };
+export const WHY = { late: 1, question: 2, program: 3, typing: 4, behind: 5, undrawn: 6, unwhole: 7, conversation: 8 };
+export const WORD = { [WHY.late]: "late", [WHY.question]: "question", [WHY.program]: "program", [WHY.typing]: "typing", [WHY.behind]: "refused", [WHY.undrawn]: "late", [WHY.unwhole]: "late", [WHY.conversation]: "conversation" };
 export const notIn = (why) => ({ is: "not-in", why });
 
 // One after another for each session.
@@ -109,9 +109,79 @@ export function gone(live, is, front, key = null) {
   if (live.anew(is.front ?? front.group)) return WHY.program;
   // For up to half a second it still names an agent that has just ended.
   if (live.agent !== null && ((live.named === null && front.agent !== live.agent) || !alive(is.front ?? front.group))) return WHY.program;
+  if (live.talk && live.talk.other !== null) return live.talk.other;
   return live.all.typing().ok ? null : WHY.typing;
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+
+// What an act out of a chat asks beside all this (live.talk, for as long as it has the session to itself): that the session
+// still holds the conversation the phone shows and, for an answer, that its question can be answered and is word for word
+// what this phone was given. all: live.js Lives. a: what the call says. other: why it can't go in, as of the last look, which
+// gone() says wherever it's asked for the program.
+// TRIES: looks until a screen stands still. SETTLED: ms until an agent's own note names a conversation begun just now. FIRST:
+// so long after a first message nobody waits for that: the session holds a conversation, whatever is known of it.
+const TRIES = 6, SETTLED = 600, FIRST = 5000;
+// A sign that turns, in the first column. Nothing of a question stands there with one.
+const TURNING = /^(?:[*·✻✽✶✳✢\u2800-\u28ff] |• Working \()/;
+export class Talk {
+  constructor(all, line, name, a) { Object.assign(this, { all, chat: all.chat, line, name, a, live: null, other: WHY.conversation, asked: 0 }); }
+  get key() { return `${this.a.session} ${this.a.made}`; }
+  get session() { return { id: this.a.session, made: this.a.made, conv: this.a.conv }; }
+  // Whether the session holds that conversation, or none for conv null: true, false, or null when it can't be told. words:
+  // also by what stands on the screen, which only a message needs: an answer's own question stands there. by: the screen is read by
+  // the one this act began on, which goes on when its line has dropped and the stand is closed.
+  async holds(words = this.name === "message") {
+    if (this.a.conv === null && this.all.now() - (this.all.firsts.get(this.key) ?? -Infinity) < FIRST) return false;
+    try {
+      const w = await this.chat.who({ ...this.session, words, by: this.live });
+      return w?.sure !== true ? null : (w.conv ?? null) === this.a.conv;
+    } catch { return null; }
+  }
+  async look() { this.other = await this.holds() ? null : WHY.conversation; }
+  // Whether that reading is what the phone was given, made anew from it.
+  async given(now) {
+    const { k, q } = this.a;
+    if (typeof k !== "string" || !k) return false;
+    try { const ask = await this.chat.askOf(this.line, this.session, now); return ask?.keys === true && ask.k === k && ask.id === q; } catch { return false; }
+  }
+  // live.js stand(). The screen is always looked at last. An answer's question takes a while to be made, so then it has to
+  // be the same screen still. With words of one's own the question changes as they go in: it's asked for before the first key.
+  async stand(live) {
+    this.other = WHY.conversation;
+    if (this.name !== "answer" || (this.a.own !== undefined && this.asked > 0)) {
+      const [front] = await Promise.all([live.front.look(), this.look()]), now = await live.asked.look();
+      return { is: now.is, front, now };
+    }
+    this.asked++;
+    for (let was = await live.asked.look(), i = 1; ; i++) {
+      const [front, given] = await Promise.all([live.front.look(), this.given(was), this.look()]), now = await live.asked.look();
+      const still = unmoved(was, now);
+      if (this.other === null && (!given || (!still && i === TRIES))) this.other = WHY.question;
+      if (still || this.other !== null) return { is: now.is, front, now };
+      was = now;
+    }
+  }
+  // Its Enter was pressed.
+  entered() {
+    if (this.a.conv !== null) return;
+    const { all } = this, now = all.now();
+    for (const [key, at] of all.firsts) if (now - at >= FIRST) all.firsts.delete(key);
+    all.firsts.set(this.key, now);
+  }
+  // Whether a message that went in just now (at) is in that conversation: right after /clear or /resume an agent's own note
+  // still names the one from before, so it's asked for a while longer, and any other one meanwhile means no. With conv null
+  // the session holds one now, and that's what the message was for.
+  async stays(at) {
+    if (this.a.conv === null) return true;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, SETTLED / 4));
+      const holds = await this.holds(false), over = Date.now() - at;
+      if (holds === false || over >= 2 * SETTLED) return holds === true;
+      if (holds && over >= SETTLED) return true;
+    }
+  }
+}
+const unmoved = (a, b) => agree(a, b) && a.came === b.came && a.is.size.join() === b.is.size.join() && a.rows.length === b.rows.length && a.rows.every((r, i) => r === b.rows[i] || (TURNING.test(r) && TURNING.test(b.rows[i])));
 
 // Whether nothing of this phone may go in any more. Asked right before each write, with nothing to wait for in between.
 export function barred(live) { return live.over || live.line.over || away(live); }
