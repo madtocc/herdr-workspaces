@@ -14,6 +14,7 @@
 //  12 every workspaces.* shared key is listed at the top of ws-switcher/main.js
 //  17 clock-skew-safe click/confirm guards (tooSoon unit test + naive 300/500ms ratchet)
 //  18 layouts/workspaces.json ships the bottom terminal panel clean: hidden, on its placeholder, no terminal address
+//  23 static JS checks: relative static imports resolve, and no class defines two methods of the same name
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { dirname, join, basename, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -477,6 +478,39 @@ await check("17b no new naive 300/500ms clock guards", () => {
       fail(`${p}:${lines.join(",")} has ${lines.length} naive 300/500ms Date.now() guard(s) (ratchet cap ${cap})`,
         "use d >= 0 && d < ms (or tooSoon) so a clock set back never freezes the UI");
     }
+  }
+});
+
+// --- 23: static JS checks (broken relative imports & duplicate class methods) ---
+await check("23a relative static imports resolve", () => {
+  const jsFiles = [...modJs, ...walk("scripts").filter((p) => /\.(?:m?js)$/.test(p))];
+  const importRe = /^\s*(?:import|export)\s+(?:[^"'`;]*?\s+from\s+)?["'](\.\.?\/[^"']+)["']/gm;
+  for (const p of jsFiles) {
+    // Strip template literals and block comments so embedded code strings are not mistaken for imports.
+    const clean = read(p).replace(/\/\*[\s\S]*?\*\//g, "").replace(/`(?:\\.|[^`\\])*`/g, "``");
+    for (const m of clean.matchAll(importRe)) {
+      const target = join(dirname(p), m[1]);
+      if (!exists(target)) fail(`${p} imports missing file ${m[1]}`, `fix the import path or restore ${target}`);
+    }
+  }
+});
+
+await check("23b no duplicate class methods", () => {
+  const jsFiles = [...modJs, ...walk("scripts").filter((p) => /\.(?:m?js)$/.test(p))];
+  for (const p of jsFiles) {
+    let had = null;
+    read(p).split("\n").forEach((l, i) => {
+      if (/^(export (default )?)?class /.test(l)) had = l.endsWith("}") ? null : new Set();
+      else if (l.startsWith("}")) had = null;
+      const m = had && /^  (static )?(?:async )?(get |set )?\*?(#?[\w$]+)\(/.exec(l);
+      if (!m) return;
+      const [, stat = "", kind = "", name] = m;
+      const key = stat + kind + name;
+      if (had.has(key) || had.has(stat + name) || (!kind && (had.has(`${stat}get ${name}`) || had.has(`${stat}set ${name}`)))) {
+        fail(`${p}:${i + 1} defines a second class method ${name}, silently replacing the first`, "rename or merge one of the two methods");
+      }
+      had.add(key);
+    });
   }
 });
 
