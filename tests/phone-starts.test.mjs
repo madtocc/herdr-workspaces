@@ -166,7 +166,7 @@ test("on the main account, asks goes by the folder that the person's shell names
   }
 });
 
-test("what the shell says of the settings folders is asked of the engine, in the shell a start goes through", async () => {
+test("what the shell says of the settings folders is asked of the engine, in the shell a start goes through", { skip: fs.existsSync("/bin/zsh") ? false : "no zsh here" }, async () => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "starts-"))), asked = [];
   made.push(home);
   const engine = await new StandIn(`${home}/e.sock`).open(), of = (shell, more = {}) => new ShellEnv({ socket: () => `${home}/e.sock`, shell, ...more });

@@ -23,6 +23,8 @@ import { labelsOf } from "../mods/ws-switcher/phonestartfacts.js";
 import { clean } from "../mods/ws-history/histfacts.js";
 
 const FOUR = ["claude", "codex", "agy", "pi"], CUE = "Call view_image on each of these files first:";
+// macOS' own sips looks at each picture that comes up, so what brings one is for a Mac.
+const skip = process.platform === "darwin" ? false : "sips is macOS' own";
 const ends = [];
 after(async () => { for (const f of ends.reverse()) await f(); });
 
@@ -157,7 +159,7 @@ async function world({ before = async () => {}, ...o } = {}) {
 const sums = (all) => all.map((p) => p.sum).join(","), ids = (all) => all.map((p) => p.pic);
 
 describe("a start", { concurrency: 6 }, () => {
-  test("its first message brings them, in the order of the text's sums, and stands in the chat as it was written", async () => {
+  test("its first message brings them, in the order of the text's sums, and stands in the chat as it was written", { skip }, async () => {
     const { e, m, l, sends } = await world(), two = [await sends(), await sends()], task = "What's wrong here?\n";
     const list = await m.ask(l, "starts");
     assert.deepEqual(list.who.map((w) => [w.who, w.pics]), [["agent claude", true], ["agent pi", true], ["agent opencode", false], ["own other", false], ["own reviewer", true]].filter(([w]) => list.who.some((x) => x.who === w)));
@@ -172,7 +174,7 @@ describe("a start", { concurrency: 6 }, () => {
     fs.rmSync(two[1].file);
     assert.deepEqual([(await m.ask(l, "start", only)).is, e.runs.length], ["in", 2], "what's in stays in, whatever became of the picture");
   });
-  test("one that isn't whole, isn't this phone's, this workspace's or the one of the text: nothing starts, and the number stays free", async () => {
+  test("one that isn't whole, isn't this phone's, this workspace's or the one of the text: nothing starts, and the number stays free", { skip }, async () => {
     const { e, m, l, sends } = await world(), good = await sends(), other = await sends(), half = await sends({ half: true }), bens = await sends({ phone: BEN }), shops = await sends({ ws: "shop" });
     const tries = async (named, sent, who = "agent claude") => { const a = await m.asks(l, who, { task: "Look", pics: sums(named) }); return { a, r: await m.ask(l, "start", { ...a, pics: sent && ids(sent) }) }; };
     for (const bad of [half, bens, shops, { pic: number(), sum: sha("x") }]) assert.deepEqual((await tries([good, bad], [good, bad])).r, { is: "no", why: "pictures", pics: [bad.pic] });
@@ -190,7 +192,7 @@ describe("a start", { concurrency: 6 }, () => {
     assert.equal((await m.start.pictures.put(ANN.id, "acme", { pic: half.pic, kind: "png", size: b.length, sum: half.sum, at: 50, data: b.subarray(50).toString("base64") })).whole, true);
     assert.deepEqual([(await m.ask(l, "start", { ...a, pics: ids([good, half]) })).is, e.runs.length], ["in", 1]);
   });
-  test("it goes 30 days after the start it was sent with, not after it came up; one that didn't start leaves it as it was", async () => {
+  test("it goes 30 days after the start it was sent with, not after it came up; one that didn't start leaves it as it was", { skip }, async () => {
     const { m, l, clock, pictures, sends } = await world(), p = await sends(), q = await sends(), there = (x) => Boolean(pictures.get(ANN.id, "acme", x.pic));
     clock.on = 20 * DAY;
     assert.equal((await m.ask(l, "start", { ...await m.asks(l, "agent claude", { pics: p.sum }), pics: [p.pic] })).is, "in");
@@ -200,7 +202,7 @@ describe("a start", { concurrency: 6 }, () => {
     clock.on = 51 * DAY;
     assert.equal(there(p), false);
   });
-  test("one that goes right before the run; an agent that can't take any", async () => {
+  test("one that goes right before the run; an agent that can't take any", { skip }, async () => {
     const { e, m, l, sends } = await world(), p = await sends(), known = m.reads.engine.known.bind(m.reads.engine);
     m.reads.engine.known = () => { fs.rmSync(p.file, { force: true }); return known(); };
     const r = await m.ask(l, "start", { ...await m.asks(l, "agent claude", { pics: p.sum }), pics: [p.pic] });
@@ -213,7 +215,7 @@ describe("a start", { concurrency: 6 }, () => {
 
 // --- a start that's signed, and a message, through the whole of the Mac's part ---
 
-test("a signed start: the sums that were signed are those of the pictures that go in, looked at right before the run", async () => {
+test("a signed start: the sums that were signed are those of the pictures that go in, looked at right before the run", { skip }, async () => {
   const { e, m, l, pictures, sends } = await world(), k = keys(), stands = m.start.stands.bind(m.start), sig = (a) => crypto.sign("sha256", Buffer.from(a.text, "base64"), k.privateKey).toString("base64");
   fs.writeFileSync(`${m.h}/.herdr/workspaces/acme/agents/quick.md`, "---\ncommand: claude --dangerously-skip-permissions\n---\n");
   m.phones.splice(0, 1, { ...ANN, signKey: k.signKey });
@@ -236,7 +238,7 @@ test("a signed start: the sums that were signed are those of the pictures that g
   assert.deepEqual((await pictures.has(ANN.id, "acme", { pics: ids([other, good]) })).pics.map((p) => p.whole), [true, false], "so the phone sends it again");
 });
 
-test("a message with pictures: own ones go in and stand in unread, another phone's or workspace's don't", async () => {
+test("a message with pictures: own ones go in and stand in unread, another phone's or workspace's don't", { skip }, async () => {
   const clock = { on: 0 }, h = home(), e = await new StandIn(`${h}/e.sock`).open(), dir = `${h}/.herdr/phone`;
   fs.writeFileSync(`${dir}/phones.json`, JSON.stringify({ v: 1, phones: [ANN, BEN].map((p) => ({ ...p, kind: "iphone", lineKey: p.id, added: 1, confirmed: 1, last: null, removed: null, how: null, told: null, seen: null })) }));
   fs.writeFileSync(`${dir}/switch`, "on\n");
@@ -330,7 +332,7 @@ describe("in the chat", { concurrency: 4 }, () => {
   }
   const has = async (w, conv, phone = ANN) => until(async () => { const c = await w.m.ask(w.l, "chat", { conv, ws: undefined }, phone); return c.rows?.some((r) => r.k === "me") ? c : null; }, 8000);
   const opens = async (w, conv, pic, phone = ANN) => { try { const p = await w.m.reads.chats.picture({ conv, pic }, null, phone); try { return { b: await p.read(0, 1 << 20), check: await p.check(), head: p.head }; } finally { await p.close(); } } catch (e) { return e.word ?? String(e); } };
-  test("its pictures open through the chat, for whoever may see it; a path that isn't ours never does; after 30 days, or once its workspace is off, it's gone", async () => {
+  test("its pictures open through the chat, for whoever may see it; a path that isn't ours never does; after 30 days, or once its workspace is off, it's gone", { skip }, async () => {
     const w = await world({ chat: "real", before: async ({ h, sends }) => {
       const p = await sends(), off = await sends({ ws: "shop" }), mine = `${h}/work/acme/mine.png`;
       fs.writeFileSync(mine, png(4, 4, 1));
