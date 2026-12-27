@@ -11,6 +11,7 @@
 
 import fs from "node:fs";
 import { Gate } from "./gate.js";
+import { oneLook } from "./onelook.js";
 import { Homes } from "./homes.js";
 import { Engine } from "./engine.js";
 import { Sessions } from "./sessions.js";
@@ -198,7 +199,10 @@ export class Reads {
   adrift() { for (const m of Object.values(this.sessions.stood)) m.clear(); }
   tellSessions(all = this.knows()) { if (all && !this.on) this.adrift(); if (all) for (const ws of this.sessions.make()) this.gate.nudge("sessions", ws); }
   // For a call: the sessions as they are now.
-  async sessionsNow() { let i = 0; do await this.ready(); while (!(this.knows() && this.sessions.seen()) && ++i < 20); this.tellSessions(true); }
+  async sessionsNow() {
+    const made = (last) => { if (!last && !(this.knows() && this.sessions.seen())) return false; this.tellSessions(true); return true; };
+    for (let i = 1; ; i++) { await this.ready(); if (oneLook(!this.on, () => made(i >= 20))) return; }
+  }
 
   // Each second, from the worker's own look: whoever changed a file or a switch, the phones hear within a second or two.
   // rest: nobody is there, and it was looked a moment ago whose the folders are.

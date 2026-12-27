@@ -37,6 +37,11 @@ const WORDS = {
   // Which folders it has, and whether Specs is on there.
   settings: (_f, t) => { let c = null; try { c = parseJsonc(t); } catch {} return { word: JSON.stringify([c?.root, c?.folders, c?.decisions]) }; },
 };
+// Its stamp is from before it's read. null: it isn't there.
+function wordIn(f, kind, stamp = stampOf(f)) {
+  if (stamp === null) return null;
+  try { return { stamp, ...WORDS[kind](f, fs.readFileSync(f, "utf8")) }; } catch { return { stamp, word: "unread" }; }
+}
 
 export class Awake {
   constructor(reads) { Object.assign(this, { reads, bases: new Map() }); this.stop(); }
@@ -130,12 +135,21 @@ export class Awake {
     if (!f) { for (const ws of this.bases.keys()) this.soon(ws); return; }
     const [ws, of, ...rest] = f.split("/"), last = rest.at(-1) ?? "";
     if (of === "specs" ? rest.length > 1 && !(rest.length === 2 && last === "spec.md") : of === "decisions" ? /^((reviews|signed)\.jsonl|\.answers\.lock.*|.*\.tmp)$/.test(last) : of !== "workspace.jsonc") return;
-    this.soon(ws);
+    this.soon(ws, of === "specs" && last === "spec.md" ? `${this.reads.homes.root}/${f}` : null);
   }
-  soon(ws) {
-    const had = this.due.get(ws), now = Date.now(), first = had?.first ?? now;
+  // file: the spec that changed; null: something else did, or nobody knows what.
+  soon(ws, file = null) {
+    const had = this.due.get(ws), now = Date.now(), first = had?.first ?? now, specs = file && (!had || had.specs) ? new Set(had?.specs).add(file) : null;
     clearTimeout(had?.t);
-    this.due.set(ws, { first, t: setTimeout(() => { this.due.delete(ws); this.check(ws); }, Math.min(QUIET, Math.max(0, first + MOST - now))) });
+    this.due.set(ws, { first, specs, t: setTimeout(() => { this.due.delete(ws); if (!specs || !this.same(ws, specs)) this.check(ws); }, Math.min(QUIET, Math.max(0, first + MOST - now))) });
+  }
+  // Whether these specs, which are all that changed, still say what they said at the last reading. An agent writes on in one for
+  // minutes, so that costs this one file and no look at all the workspaces. One switched off a moment ago may be read here for
+  // up to ten seconds more, and nothing comes of it: another word is check()'s, which asks whether it's on.
+  same(ws, specs) {
+    const { papers } = this.reads, b = this.bases.get(ws);
+    if (!this.on || !b || !papers.isRead(ws) || papers.busy.has(ws) || this.late.has(ws)) return false;
+    return [...specs].every((f) => { const had = b.is.get(f), is = had && wordIn(f, "spec"); if (is?.word !== had?.word || !is) return false; b.last.set(f, is); return true; });
   }
   // Reads a workspace when its files say something else than at its last reading. One that's off isn't looked at.
   check(ws, now = Date.now()) {
@@ -204,7 +218,7 @@ export class Awake {
       const stamp = stampOf(f), had = last.get(f);
       if (stamp === null || is.has(f)) return;
       if (had?.stamp === stamp) return void is.set(f, had);
-      try { is.set(f, { stamp, ...WORDS[kind](f, fs.readFileSync(f, "utf8")) }); } catch { is.set(f, { stamp, word: "unread" }); }
+      is.set(f, wordIn(f, kind, stamp));
     };
     const folder = (at, kind) => { for (const n of names(at)) if (kind === "spec") add(`${at}/${n}/spec.md`, kind); else if (n.endsWith(".md")) add(`${at}/${n}`, kind); };
     folder(`${dir}/specs`, "spec");

@@ -3,7 +3,7 @@
 
 import { execFile } from "node:child_process";
 
-const IDLE = 300000; // so long without a touch, and nobody is there
+export const IDLE = 300000; // so long without a touch, and nobody is there
 
 // ioreg's text: { locked, idle } with idle in ms, or null.
 export function readDesk(root, hid) {
@@ -11,6 +11,8 @@ export function readDesk(root, hid) {
   return lock && ns !== undefined ? { locked: lock === "Yes", idle: Number(ns) / 1e6 } : null;
 }
 const ask = (args) => new Promise((done) => execFile("/usr/sbin/ioreg", args, { timeout: 3000, maxBuffer: 8e6 }, (e, out) => done(e ? "" : String(out))));
+// Whether its screen is locked, asked alone: true, false, or null when that can't be read.
+export async function locked() { const is = /"IOConsoleLocked"\s*=\s*(Yes|No)/.exec(await ask(["-n", "Root", "-d1"]))?.[1]; return is ? is === "Yes" : null; }
 export async function look() { return readDesk(...await Promise.all([ask(["-n", "Root", "-d1"]), ask(["-r", "-k", "HIDIdleTime", "-d1"])])); }
 
 export const away = (d) => Boolean(d) && (d.locked || d.idle >= IDLE);

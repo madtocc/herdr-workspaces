@@ -1,8 +1,9 @@
 // Whether the person is at this Mac, for the phones that stay silent meanwhile (`quiet`, alerts.js). A look starts two programs
-// (desk.js), so there's one only while such a phone has something it hasn't rung for: right away, then each 30 seconds, one
-// for all phones. Nothing is remembered for longer than that. What can't be read counts as "somebody is there".
+// (desk.js), only one while the last touch can't be five minutes ago yet. So it's looked only while such a phone has something
+// it hasn't rung for: right away, then each 30 seconds, once for all phones. Nothing is remembered for longer than that. What can't be read counts as "somebody is there".
 
 import * as real from "./desk.js";
+import { IDLE } from "./desk.js";
 import { plan } from "./alertfacts.js";
 
 const THERE = 30000;  // how long "somebody is there" holds
@@ -13,7 +14,7 @@ const LONGEST = 4000; // for a look without an end
 export const heldBack = (phone, items, now) => phone.quiet === true && plan({ ...phone, manyAt: null }, items, { now, away: true }).send === "ring";
 
 export class AlertDesk {
-  constructor({ desk = real, now = Date.now, log = () => {} } = {}) { Object.assign(this, { desk, now, log, last: null, asking: null }); }
+  constructor({ desk = real, now = Date.now, log = () => {} } = {}) { Object.assign(this, { desk, now, log, last: null, touched: null, asking: null }); }
 
   // true: it's locked, or nobody touched it for five minutes.
   async away() {
@@ -24,7 +25,13 @@ export class AlertDesk {
   async look() {
     const at = this.now();
     let away = false, t;
-    try { away = this.desk.away(await Promise.race([this.desk.look(), new Promise((r) => { t = setTimeout(r, LONGEST, null); })])) === true; }
+    // Touched so lately at the last look that nobody can have been gone for long enough: only the lock can say so.
+    const d = this.touched, lock = this.desk.locked && d && at >= d.at && at < d.until;
+    try {
+      const is = await Promise.race([lock ? this.desk.locked() : this.desk.look(), new Promise((r) => { t = setTimeout(r, LONGEST, null); })]);
+      away = lock ? is === true : this.desk.away(is) === true;
+      if (!lock) this.touched = is && Number.isFinite(is.idle) ? { at, until: at + IDLE - is.idle } : null;
+    }
     catch (e) { this.log("whether someone uses the Mac:", e?.name ?? "?"); }
     clearTimeout(t);
     this.last = { at, away };
@@ -32,5 +39,5 @@ export class AlertDesk {
   }
   // When to look again while something is held back.
   next() { return (this.last?.at ?? this.now()) + THERE; }
-  forget() { this.last = null; }
+  forget() { this.last = this.touched = null; }
 }

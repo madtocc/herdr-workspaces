@@ -9,7 +9,7 @@
 
 import { LONGEST, message, packed } from "./line.js";
 import { no } from "./homes.js";
-import { inLook } from "./onelook.js";
+import { inLook, oneLook } from "./onelook.js";
 
 const KINDS = ["none", "all", "one", "session"]; // and those of kind()
 // What an error may say. A sentence could hold a name, so its reason only goes to worker.log.
@@ -37,7 +37,8 @@ export class Gate {
 
   // Every workspace, which of them are on, and whether what belongs to none may be seen (loose), all read now. A list of
   // what's off that can't be read, or folders that can't be listed: none is on, and `sure` is false.
-  look() { return inLook(this, () => this.lookNow()); }
+  // Within one, which workspace folders there are is asked once: for the switches and for the list the same.
+  look() { return inLook(this, () => oneLook(true, () => this.lookNow())); }
   lookNow() {
     try {
       const { off, was, loose } = this.options(), all = this.homes.view(off, was);
