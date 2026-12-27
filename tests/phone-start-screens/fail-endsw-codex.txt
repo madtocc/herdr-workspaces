@@ -1,0 +1,4 @@
+stand-in codex: ends with 3
+
+[herdr-exit:3]
+scratch$

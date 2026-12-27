@@ -23,12 +23,13 @@ export class Unread {
   // engine: engine.js, how a session stands. mask(text): secret.js.
   constructor({ engine, mask = () => [], now = Date.now }) { Object.assign(this, { engine, now, texts: new Rows({ mask }), by: new Map(), ids: 0 }); }
 
-  // A message went in (live.js act()). phone: { id }. session: { id, made, conv }. text: as the phone sent it.
-  went(phone, { id, made, conv = null }, { n, text, at }) {
+  // A message went in (live.js act()). phone: { id }. session: { id, made, conv }. text: as the phone sent it. first: the session was
+  // started with it (start.js), so its conversation is a new one, and it takes a while until that's read.
+  went(phone, { id, made, conv = null }, { n, text, at, first = false }) {
     const key = keyOf({ id, made }), kept = this.by.get(key) ?? { id, made, list: [], at: this.now() }, whole = typed(text).trim(), { text: words, more } = this.texts.text(whole, LONG);
     if (!words.trim() || kept.list.some((x) => x.phone === phone.id && x.n === n)) return;
     // turn: the engine's. busy: when it was last seen at work. waits: its id in the file's own `unread`. row: that of the conversation.
-    kept.list.push({ id: `p.${++this.ids}`, phone: phone.id, n, conv, text: words, more, ...(more > 0 && { parts: partsIn(this.texts.text(whole, Infinity).text) }), at, turn: this.terminal(kept)?.turn ?? 0, busy: this.now(), waits: null, row: null, lost: false });
+    kept.list.push({ id: `p.${++this.ids}`, phone: phone.id, n, conv, first, text: words, more, ...(more > 0 && { parts: partsIn(this.texts.text(whole, Infinity).text) }), at, turn: this.terminal(kept)?.turn ?? 0, busy: this.now(), waits: null, row: null, lost: false });
     if (kept.list.length > MOST) kept.list.splice(Math.max(0, kept.list.findIndex((x) => x.row !== null)), 1);
     this.by.set(key, kept);
   }
@@ -107,12 +108,12 @@ export class Unread {
   judge(kept) {
     const t = kept && this.engine.state === "running" ? this.terminal(kept) : null, now = this.now();
     if (!t) return;
-    const blind = now - kept.at > GAP, works = BUSY.has(t.status?.state);
+    const blind = now - kept.at > GAP, works = BUSY.has(t.status?.state) || Boolean(this.engine.how?.(t)); // it asks something before it begins: its first message waits
     kept.at = now;
     for (const x of kept.list) {
       if (x.row !== null || x.lost) continue;
       if (blind || works || x.waits !== null) x.busy = now;
-      else if (now - x.busy >= (t.turn > x.turn ? REST : SILENT)) x.lost = true;
+      else if (now - x.busy >= (t.turn > x.turn && !(x.first && x.conv === null) ? REST : SILENT)) x.lost = true;
     }
   }
 }

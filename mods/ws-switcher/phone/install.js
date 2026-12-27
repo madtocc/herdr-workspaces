@@ -23,11 +23,14 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
+  "presetfacts.js", "startsigned.js", "asksfacts.js", "skipfacts.js", "agentargv.js", "phonestartfacts.js", // what a phone starts
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.
 const MAYBE = ["filesfacts.js"];
 // What reads the agents' conversations, from the package's other mod beside this one: history/<name> in the copy.
 const HISTORY = ["scan.js", "forget.js", "histfacts.js", "treefacts.js", "totalfacts.js", "numfacts.js"];
+// The + menu's rules for what a phone may start, from the New menu mod: menu/<name>.
+const MENU = ["hidefacts.js", "modelfacts.js", "knobs.js"];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A file or folder by what it is and not by its name: macOS takes a path in small letters, and one
@@ -87,11 +90,14 @@ function files(mod) {
   const all = [...new Set([...beside.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
   trusted(mod, [...new Set([...all, ...all.map((n) => path.dirname(n))])]);
   const list = all.map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
-  // Without the History mod a copy is made too, and a phone gets no history.
-  const history = path.join(path.dirname(path.resolve(mod)), "ws-history");
-  if (!fs.existsSync(history)) return list;
-  trusted(history, [...HISTORY, "."]);
-  return [...list, ...HISTORY.map((n) => [`history/${n}`, fs.readFileSync(`${history}/${n}`)])];
+  // Without the History or the New menu mod a copy is made too: a phone then gets no history, or can't start anything.
+  const other = (name, dir, files) => {
+    const from = path.join(path.dirname(path.resolve(mod)), name);
+    if (!fs.existsSync(from)) return [];
+    trusted(from, [...files, "."]);
+    return files.map((n) => [`${dir}/${n}`, fs.readFileSync(`${from}/${n}`)]);
+  };
+  return [...list, ...other("ws-history", "history", HISTORY), ...other("ws-new-menu", "menu", MENU)];
 }
 const hashOf = (list) => { const h = crypto.createHash("sha256"); for (const [n, b] of list) h.update(`${n} ${b.length}\n`).update(b); return h.digest("hex").slice(0, 16); };
 // The package's files as one word, or null while they can't be read (gone, or being replaced).

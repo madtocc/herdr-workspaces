@@ -6,6 +6,11 @@
 //    window would place it. With a window open that waits 5 seconds: the window is about to.
 // 3. A helper without a space: where its parent is.
 // 4. A Run button's command (label ws.run, "<workspace>/<button>"), or an automation's run: the workspace it's of.
+// 5. A session that a phone started (label ws.phone) names its workspace itself, but only while no assignment says anything of its
+//    space: the window may be closed and not know it, or 2 waits. It was chosen, so it counts for more than the folder, which may be
+//    in two workspaces. The label is that one session's, not its space's. An assignment wins, also one that keeps it out of all.
+
+import { startOf } from "../phonestartfacts.js";
 
 const HOLD = 5000;
 const STEPS = 20;
@@ -24,7 +29,7 @@ const STEPS = 20;
 // read: then it's in none that's on. Answers { of(id), space(space id): workspace id or null, held: a space still waits,
 // by(id): what its place goes by, as a word, lost(id): that is gone, so nobody can say its place any more, given(space id):
 // the one that's off to which the assignments give it, or null, none(space id): whether they keep it out of all, which only a
-// person does }.
+// person does, folder(space id): where it stands }.
 export function places({ terminals, spaces, maps = [], byFolder = true, defs, isOff, runs = [], open = false, born = new Map(), now = Date.now(), ownerOf, barred = () => null, broken = new Set(), stood = { spaces: new Map(), sessions: new Map() }, last = () => null, lastIn = () => null }) {
   const ids = new Set(defs.map((d) => d.id)), scratch = defs.find((d) => d.scratch)?.id ?? null;
   const named = (id) => ids.has(id) || (typeof id === "string" && id !== "" && isOff(id));
@@ -62,7 +67,7 @@ export function places({ terminals, spaces, maps = [], byFolder = true, defs, is
     if (placed.has(id)) return placed.get(id);
     const t = terminals.get(id);
     if (!t || steps > STEPS) return null;
-    const l = t.labels, drawer = l["ws.drawer"], button = String(l["ws.run"] ?? "").split("/")[0], r = run.get(id);
+    const l = t.labels, drawer = l["ws.drawer"], chosen = startOf(l)?.ws, phone = named(chosen) ? chosen : null, button = String(l["ws.run"] ?? "").split("/")[0], r = run.get(id);
     const mine = [named(button) ? button : null, r && (r.at ?? 0) <= (t.made ?? 0) + 60000 ? r.ws : null].filter(Boolean);
     let ws;
     if (drawer) ws = drawer === "scratch" ? scratch : named(drawer) ? drawer : null;
@@ -70,7 +75,11 @@ export function places({ terminals, spaces, maps = [], byFolder = true, defs, is
     else if (t.parent) ws = of(t.parent, steps + 1);
     else ws = mine[0] ?? null;
     const had = stood.sessions.get(id), known = had?.made === t.made, moved = known && had.by !== by(id);
-    ws = stays(known && !moved ? had : null, mine.find(isOff) ?? ws, barred(t.folder));
+    if (phone && !drawer && l["herdr.space"] && maps && !(ws && isOff(ws)) && !saidOf(l["herdr.space"]).length) {
+      // Its space may have been moved or kept out by hand and be gone since, with its assignment: that still counts.
+      ws = known && !moved && (!had.ws || isOff(had.ws)) ? had.ws : phone;
+    }
+    ws = stays(known && !moved ? had : null, [...mine, phone].find((x) => x && isOff(x)) ?? ws, barred(t.folder));
     ws = noted(moved ? null : last(id, t.made), ws); // by hand it may have left
     placed.set(id, ws);
     return ws;
@@ -84,5 +93,5 @@ export function places({ terminals, spaces, maps = [], byFolder = true, defs, is
     if (l["herdr.space"]) return Boolean(spaces) && !bySpace.has(l["herdr.space"]);
     return t.parent ? lost(t.parent, steps + 1) : true; // else it was a run, and that's over
   }
-  return { of: (id) => of(id), space: spaceIn, by: (id) => by(id), lost: (id) => lost(id), given, none: (id) => saidOf(id)[0] === false, get held() { return held; } };
+  return { of: (id) => of(id), space: spaceIn, by: (id) => by(id), lost: (id) => lost(id), given, none: (id) => saidOf(id)[0] === false, folder: (id) => first.get(id) || bySpace.get(id)?.folder || "", get held() { return held; } };
 }

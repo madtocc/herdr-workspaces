@@ -1,8 +1,8 @@
 #!/bin/sh
 # Start an agent with its Herdr workspace's instructions.
 #
-#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--instructions FILE]... [--task TEXT] <agent> [args...]
-#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] --preset NAME [task...]   start a preset here (as Herdr's UI does)
+#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--instructions FILE]... [--task TEXT | --task-file FILE] <agent> [args...]
+#   herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--task-file FILE] --preset NAME [task...]   start a preset here (as Herdr's UI does)
 #   herdr-ws-agent --presets                   list the presets this folder's workspace offers
 #   herdr-ws-agent --guide on|off|status       give agents the global guide, or not
 #   herdr-ws-agent --print-instructions [--raw] [--workspace ID] [--preset NAME] [<agent> [args...]]
@@ -12,6 +12,7 @@
 #   --account ID          start Claude, Codex or Antigravity on that account (herdr-ws-account list)
 #   --instructions FILE   add a preset's instructions after the workspace's (repeatable)
 #   --task TEXT           the agent's first message
+#   --task-file FILE      the same, read from FILE, which is removed
 #   --remote off|NAME     Claude: Remote Control off, or on as a session called NAME (automation runs)
 #   --model M, --effort E start on that model and effort, in place of the ones the preset's command names
 #   --skip-permissions    start the agent with its own flag for not asking (as the + menu's right-click)
@@ -117,7 +118,12 @@
 # start a preset.
 #
 # --task TEXT is the agent's first message, last on its command line. Herdr would
-# put a tab's task there itself; given apart, it stays out of the note below.
+# put a tab's task there itself; given apart, it stays out of the note below. Claude and
+# Codex get one that starts with - after a --: else they read it as a flag and end.
+#
+# --task-file FILE (before --preset, or before <agent>) is the same from a file: every byte
+# of it, also the line breaks at its end, so nothing has to quote it. The file is removed
+# before the agent starts. One that isn't there or can't be read starts nothing (exit 2).
 #
 # --preset NAME finds the preset (the workspace's agents/NAME.md, else herdr-core's
 # templates/NAME.md) and runs its command: Claude, Codex, Antigravity and Pi with --instructions,
@@ -184,12 +190,12 @@
 # <agent> named after it; --raw prints the text alone, as the agent gets it.
 #   herdr-ws-agent --print-instructions --workspace acme --preset reviewer
 
-usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--instructions FILE]... [--task TEXT] <agent> [args...]
-       herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] --preset NAME [task...]
+usage="usage: herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--instructions FILE]... [--task TEXT | --task-file FILE] <agent> [args...]
+       herdr-ws-agent [--account ID] [--remote off|NAME] [--model M] [--effort E] [--skip-permissions] [--task-file FILE] --preset NAME [task...]
        herdr-ws-agent --presets
        herdr-ws-agent --guide on|off|status
        herdr-ws-agent --print-instructions [--raw] [--workspace ID] [--preset NAME] [<agent> [args...]]"
-presets= mode= pname= agent= task= account= remote= model= effort= noask=
+presets= mode= pname= agent= task= account= remote= model= effort= noask= taskfile=
 # The global guide's switch: off is "off" in ~/.herdr/guide/switch; anything else is on.
 guide=$HOME/.herdr/AGENTS.md
 switch=$HOME/.herdr/guide/switch
@@ -216,17 +222,27 @@ if [ "${1:-}" = --print-instructions ]; then
     pws=$2
     shift 2
   done
-  case "${1:-}" in --presets | --guide | --account | --remote | --model | --effort | --skip-permissions | -h | --help) echo "$usage" >&2; exit 2 ;; esac
+  case "${1:-}" in --presets | --guide | --account | --remote | --model | --effort | --skip-permissions | --task-file | -h | --help) echo "$usage" >&2; exit 2 ;; esac
 fi
 # --model and --effort: a value, never empty or another option.
 knob() {
   case "$2" in '' | -*) echo "herdr-ws-agent: $1 takes a value, not \"$2\"" >&2; echo "$usage" >&2; exit 2 ;; esac
   if [ "$1" = --model ]; then model=$2; else effort=$2; fi
 }
-while [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ] || [ "${1:-}" = --skip-permissions ]; do
+# --task-file: the task as the file has it, then without the file (a dry run leaves it).
+# $(cat) alone drops the line breaks at its end, so a letter goes behind them and off again.
+readtask() {
+  [ -n "$taskfile" ] || return 0
+  [ -z "$printing" ] || { echo "herdr-ws-agent: --print-instructions takes no --task-file" >&2; exit 2; }
+  [ -z "$task" ] || { echo "herdr-ws-agent: --task-file is the task: there can't be another one beside it" >&2; exit 2; }
+  task=$(cat -- "$taskfile" 2>/dev/null && printf x) || { echo "herdr-ws-agent: can't read the task in $taskfile" >&2; exit 2; }
+  task=${task%x}
+  [ -n "${HERDR_WS_AGENT_DRY:-}" ] || rm -f -- "$taskfile"
+}
+while [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ] || [ "${1:-}" = --task-file ] || [ "${1:-}" = --skip-permissions ]; do
   if [ "$1" = --skip-permissions ]; then noask=1; shift; continue; fi
   [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-  case "$1" in --remote) remote=$2 ;; --account) account=$2 ;; *) knob "$1" "$2" ;; esac
+  case "$1" in --remote) remote=$2 ;; --account) account=$2 ;; --task-file) taskfile=$2 ;; *) knob "$1" "$2" ;; esac
   shift 2
 done
 case "${1:-}" in
@@ -238,10 +254,10 @@ case "${1:-}" in
   --preset) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; mode=preset; pname=$2; shift 2 ;;
 esac
 if [ -z "$mode" ]; then
-  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ] || [ "${1:-}" = --skip-permissions ]; do
+  while [ "${1:-}" = --instructions ] || [ "${1:-}" = --task ] || [ "${1:-}" = --task-file ] || [ "${1:-}" = --account ] || [ "${1:-}" = --remote ] || [ "${1:-}" = --model ] || [ "${1:-}" = --effort ] || [ "${1:-}" = --skip-permissions ]; do
     if [ "$1" = --skip-permissions ]; then noask=1; shift; continue; fi
     [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-    if [ "$1" = --task ]; then task=$2; elif [ "$1" = --account ]; then account=$2; elif [ "$1" = --remote ]; then remote=$2
+    if [ "$1" = --task ]; then task=$2; elif [ "$1" = --task-file ]; then taskfile=$2; elif [ "$1" = --account ]; then account=$2; elif [ "$1" = --remote ]; then remote=$2
     elif [ "$1" = --model ] || [ "$1" = --effort ]; then knob "$1" "$2"; else presets="$presets$2
 "; fi
     shift 2
@@ -258,6 +274,7 @@ if [ -z "$mode" ]; then
     MINGW* | MSYS* | CYGWIN*) [ -z "$task" ] || task=$(printf '%s' "$task" | sed 's/\xe2\x80\xa8/\
 /g') ;;
   esac
+  readtask
   # Printing what an agent is told: Claude's, when no agent is named.
   [ -n "$printing" ] && [ $# -eq 0 ] && set -- claude
   [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
@@ -774,6 +791,7 @@ if [ "$mode" = preset ]; then
     --skip-permissions)
       echo "herdr-ws-agent: --skip-permissions goes before --preset, not after it: herdr-ws-agent --skip-permissions --preset $pname \"<task>\"" >&2; exit 2 ;;
   esac
+  readtask
   line=$(front "$file" command)
   [ -n "$line" ] || { echo "herdr-ws-agent: $file has no command" >&2; exit 1; }
   eval "set -- $line"
@@ -1442,7 +1460,20 @@ if [ -n "$task" ]; then
     for w in "$@"; do [ "$w" = -- ] && dd=1 && break; done
     case "$task" in @*) task=" $task" ;; esac
     if [ -n "$dd" ]; then set -- "$@" "$task"; else set -- "$@" -- "$task"; fi
-  else set -- "$@" "$task"; fi
+  else
+    # Claude and Codex read a task starting with - as a flag too, and end: after a --, unless the command has one.
+    case "$name:$task" in
+      claude:-* | codex:-*)
+        dd=
+        for w in "$@"; do [ "$w" = -- ] && dd=1 && break; done
+        [ -n "$dd" ] || set -- "$@" --
+        ;;
+      # Codex runs a first message starting with ! in its own shell, with no sandbox and no question, so a space
+      # goes first. Claude, Antigravity and Pi don't (tried: 2.1.354, 1.6.4, 1.6.0).
+      codex:!*) task=" $task" ;;
+    esac
+    set -- "$@" "$task"
+  fi
 fi
 
 if [ -n "${HERDR_WS_AGENT_DRY:-}" ]; then

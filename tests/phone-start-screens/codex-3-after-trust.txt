@@ -1,0 +1,16 @@
+  >_ OpenAI Codex (v0.180.0)
+     /work/shop
+
+› • MARKX2 "double" 'single' $HOME backtick $(date)
+    second line
+    tabbed after a tab 🦊
+    Answer with the one word ok.
+
+• ok
+
+  Worked for 2s • 21:26
+
+› Ask Codex to do anything
+
+  GPT-6 Luna low · /work/shop · Inspect MARKX2 input
+  ← for agents · ? for shortcuts                                                                                                                                              ⚠ 5 warnings · f2 to view

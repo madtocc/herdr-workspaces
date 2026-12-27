@@ -1,0 +1,148 @@
+// What the tests of a start from a phone stand on: a home with two workspaces, an engine that only plays one, and phones.
+// The engine speaks the protocol of the real one (phone/wire.js, phone/engine.js) and keeps terminals that a test moves by hand.
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import { Reads } from "../mods/ws-switcher/phone/reads.js";
+import { Presses } from "../mods/ws-switcher/phone/presses.js";
+import { Starts } from "../mods/ws-switcher/phone/starts.js";
+import { Start } from "../mods/ws-switcher/phone/start.js";
+import { messageOf } from "../mods/ws-switcher/startsigned.js";
+
+export const MAC = "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
+export const ANN = { id: "p0123456789", name: "Ann's phone", confirmed: true, signKey: "k1" }, BEN = { id: "pabcdefabcd", name: "Ben's phone", confirmed: true, signKey: "k2" };
+// answer: as long as the product's, or a busy Mac is heard as "running". A test about a slow engine takes a shorter one.
+export const TIMES = { answer: 2000, early: 300, looks: 1500, each: 50 };
+export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+export async function until(fn, ms = 5000) { for (const end = Date.now() + ms; ; await wait(10)) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`waited for ${fn}`); } }
+export const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
+export const number = () => crypto.randomBytes(8).toString("hex");
+
+// --- the engine ---
+
+const frame = (channel, kind, payload) => { const h = Buffer.alloc(9); h.writeUInt32LE(channel, 0); h[4] = kind; h.writeUInt32LE(payload.length, 5); return Buffer.concat([h, payload]); };
+export class StandIn extends EventEmitter {
+  // answers: how it takes the next terminal.run: "ok", "refuse", "never" (it runs, and nobody hears), "lost" (it doesn't run, and
+  // nobody hears), "cut" (it runs, and the connection breaks), or a number of ms it takes.
+  // shell(params): what the person's shell prints when it's asked for its settings folders (shellenv.js), null: this engine can't.
+  constructor(file) { super(); Object.assign(this, { file, answers: "ok", n: 0, terminals: new Map(), runs: [], calls: [], hears: new Set(), socks: new Set(), screen: "", plays: () => {}, shell: () => `hello\n__herdr_ws_env__=${path.dirname(file)}\n__herdr_ws_env__\n__herdr_ws_env__\n` }); }
+  async open() {
+    this.server = net.createServer((s) => this.talk(s));
+    await new Promise((r) => this.server.listen(this.file, r));
+    return this;
+  }
+  close() { for (const s of this.socks) s.destroy(); return new Promise((r) => this.server.close(r)); }
+  talk(s) {
+    this.socks.add(s);
+    s.on("error", () => {});
+    s.on("close", () => { this.socks.delete(s); this.hears.delete(c); });
+    let held = Buffer.alloc(0);
+    const c = { s, framed: false, send: (o) => s.write(c.framed ? frame(0, 0, Buffer.from(JSON.stringify(o))) : `${JSON.stringify(o)}\n`) };
+    s.on("data", (b) => {
+      held = Buffer.concat([held, b]);
+      for (;;) {
+        if (c.framed) {
+          if (held.length < 9 || held.length < 9 + held.readUInt32LE(5)) return;
+          const n = held.readUInt32LE(5), channel = held.readUInt32LE(0), m = held.subarray(9, 9 + n);
+          held = held.subarray(9 + n);
+          if (channel === 0) this.call(c, JSON.parse(m));
+        } else {
+          const i = held.indexOf(10);
+          if (i < 0) return;
+          const m = JSON.parse(held.subarray(0, i));
+          held = held.subarray(i + 1);
+          this.call(c, m);
+        }
+      }
+    });
+  }
+  call(c, { id, method, params = {} }) {
+    const ok = (result) => c.send({ jsonrpc: "2.0", id, result }), no = (kind) => c.send({ jsonrpc: "2.0", id, error: { message: `cannot do it in /secret/folder: ${kind}`, data: { kind } } }), t = this.terminals.get(params.terminal);
+    this.calls.push([method, params.terminal ?? null]);
+    if (method === "hello") { ok({ generation: 1, framed: params.framed === true, features: [], version: "0" }); if (params.framed) c.framed = true; return; }
+    if (method === "events.subscribe") { this.hears.add(c); return ok({ terminals: this.list() }); }
+    if (method === "terminal.list") return ok({ terminals: this.list() });
+    if (method === "doc.get") return ok({ value: { spaces: this.spaces ?? [] } });
+    if (method === "machine.exec") { const out = this.shell(params); return out === null ? no("unknown") : ok({ code: 0, timed_out: false, stdout: Buffer.from(out).toString("base64"), stderr: "" }); }
+    if (method === "terminal.run") return this.run(c, params, ok, no);
+    if (!t) return no("not_found");
+    if (method === "terminal.get") return ok(t);
+    if (method === "terminal.read") return ok({ text: t.screen });
+    if (method === "terminal.kill") { t.state = "finished"; this.tell("finished", t.address); return ok(t); }
+    if (method === "terminal.rm") { if (t.state === "live") return no("live"); this.terminals.delete(t.address); this.tell("removed", t.address); return ok({}); }
+    no("unknown");
+  }
+  list() { return [...this.terminals.values()].filter((t) => t.state === "live"); }
+  tell(type, terminal, data = {}) { for (const c of this.hears) c.send({ jsonrpc: "2.0", method: "event", params: { type, terminal, data } }); }
+  add(params) {
+    const address = `t${++this.n}`, t = { address, state: "live", created_ms: 1766480000000 + this.n, pid: 100 + this.n, cwd: params.cwd, argv: params.argv, labels: params.labels ?? {}, foreground: { pid: 5000 + this.n, name: "claude", cwd: params.cwd }, cols: 200, rows: 120, turn: 0, status: null, screen: "" };
+    this.terminals.set(address, t);
+    this.tell("created", address, t);
+    this.plays(t, params);
+    return t;
+  }
+  run(c, params, ok, no) {
+    this.runs.push(params);
+    this.emit("run", params);
+    const how = this.answers;
+    if (how === "refuse") return no("spawn_failed");
+    if (how === "lost") return;
+    if (typeof how === "number") return void setTimeout(() => ok(this.add(params)), how);
+    const t = this.add(params);
+    if (how === "cut") return c.s.destroy();
+    if (how !== "never") ok(t);
+  }
+  // What an agent does.
+  says(t, state, msg = "", kind = null) { t.status = { state, app: "claude-code", msg, kind }; t.status_ms = Date.now(); this.tell("status", t.address, { status: t.status, status_ms: t.status_ms }); }
+  shows(t, screen) { t.screen = screen; }
+  ends(t, code, said = "") { t.screen = `${said}\n\n[herdr-exit:${code}]\nann@mac acme %`; t.foreground = { pid: t.pid, name: "zsh", cwd: t.cwd }; this.tell("foreground", t.address, t.foreground); }
+}
+
+// --- the home ---
+
+const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof text === "string" ? text : JSON.stringify(text)); };
+export const PRESET = "---\ndescription: Reads a change.\ncommand: claude --model opus\n---\nRead it.\n";
+export function home() {
+  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "start-"))), ws = `${h}/.herdr/workspaces`, appHome = `${h}/.config/herdr-app`;
+  for (const [id, name] of [["acme", "Acme"], ["shop", "Shop"]]) { put(`${ws}/${id}/workspace.jsonc`, { name, root: `${h}/work/${id}` }); fs.mkdirSync(`${h}/work/${id}`, { recursive: true }); }
+  put(`${ws}/acme/agents/reviewer.md`, PRESET);
+  put(`${ws}/acme/agents/other.md`, "---\ncommand: opencode\n---\n");
+  const agent = (key, name) => ({ key, name, installed: true, run: ["herdr-ws-agent", key] });
+  put(`${appHome}/shared.json`, { "new-menu.agents": { "": [agent("claude", "Claude Code"), agent("pi", "Pi"), { key: "opencode", name: "OpenCode", installed: true, run: ["opencode"] }] }, "workspaces.launcher": true, "workspaces.assigned": {} });
+  put(`${h}/.claude/settings.json`, { permissions: { defaultMode: "default" } });
+  put(`${h}/.herdr/phone/hostkey`, `ssh-ed25519 ${MAC}\n`);
+  put(`${h}/off.json`, []);
+  return h;
+}
+
+// --- the Mac's part, as worker.js puts it together ---
+
+export function mac(h, { now = Date.now, times = TIMES, chat = null, look, starts: other = (s) => s } = {}) {
+  const dir = `${h}/.herdr/phone`, logs = [], log = (...a) => logs.push(a.join(" ")), phones = [ANN, BEN], shut = new Map(), went = [];
+  const reads = new Reads({ home: h, appHome: `${h}/.config/herdr-app`, options: () => ({ off: new Set(JSON.parse(fs.readFileSync(`${h}/off.json`, "utf8"))), was: {}, loose: false }), socket: () => `${h}/e.sock`, node: process.execPath, bin: "/nonexistent", log, linger: 50 });
+  const presses = new Presses({ file: `${dir}/sets.jsonl`, gate: reads.gate, phones: () => phones, now, log });
+  let start;
+  const starts = other(new Starts({ reads, home: h, appHome: `${h}/.config/herdr-app`, log, last: (p, ws) => start.last(p, ws) }));
+  start = new Start({ reads, starts, presses, socket: () => `${h}/e.sock`, book: { phones: () => phones }, dir, refuses: (id) => shut.get(id) ?? null, chat: chat === "real" ? reads.chatlive : chat ?? { went: (...a) => went.push(a) }, now, log, times, shell: "/bin/zsh", ...(look && { look }) });
+  const lines = [], line = () => { const l = { over: false, ends: [], said: [], onEnd(f) { this.ends.push(f); }, say(o) { this.said.push(o); return true; }, put(b) { return this.say(JSON.parse(b.subarray(5))); }, cut() {}, end() { this.over = true; for (const f of this.ends.splice(0)) f(); } }; reads.come(l); lines.push(l); return l; };
+  let id = 0;
+  const m = {
+    h, dir, reads, presses, starts, start, logs, phones, shut, went, line,
+    async ask(l, call, args = {}, phone = ANN) { const n = ++id; await reads.gate.run(phone, { call, id: n, ws: "acme", ...args }, l); const r = l.said.find((o) => o.re === n); return r.error ? { error: r.error } : r.ok; },
+    events: (l) => l.said.filter((o) => o.event === "start").map(({ event, act, ...o }) => o),
+    // A start as the phone makes it from what `starts` says.
+    async asks(l, who = "agent claude", { task = "", phone = ANN, n = number(), at = now(), ...more } = {}) {
+      const list = await m.ask(l, "starts", {}, phone), row = list.who.find((w) => w.who === who);
+      const parts = { do: "start", ws: "acme", who, sum: row.sum, place: list.place, asks: row.asks, model: row.model ?? "-", effort: row.effort ?? "-", task: task.trim() ? sha(task) : "-", pics: "-", mac: MAC, phone: phone.id, at, n, ...more };
+      return { n, text: messageOf(parts).toString("base64"), ...(parts.task !== "-" && { task }) };
+    },
+    async starts1(l, who, o = {}) { const { n, ...a } = await m.asks(l, who, o); return { n, ...await m.ask(l, "start", a, o.phone ?? ANN) }; },
+    file: () => { try { return fs.readFileSync(`${dir}/sets.jsonl`, "utf8"); } catch { return ""; } },
+    tasks: () => { try { return fs.readdirSync(`${dir}/tasks`); } catch { return []; } },
+    async stop() { start.stop(); for (const l of lines) l.end(); await until(() => !start.runs.size); reads.stop(); },
+  };
+  return m;
+}

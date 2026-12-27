@@ -51,6 +51,7 @@ export class Reads {
     this.names = new Names({ sessions: this.sessions, papers: this.papers });
     this.chats = new Chats({ gate: this.gate, homes: this.homes, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, history: this.history, ready: () => this.ready(), home, node, log, reading: chats });
     this.chatlive = this.chats.lives = new ChatLives({ gate: this.gate, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, chats: this.chats, home, log });
+    this.sessions.isNew = (t) => this.chatlive.isNew(t);
     this.ties.unread = (conv) => this.histread.want(conv);
     this.ties.onAsked = () => this.moved();
     Object.assign(this, { home, log, linger, minute, minuteAt: 0, lines: 0, on: false, was: {}, touched: new Map() });
@@ -180,6 +181,7 @@ export class Reads {
     this.ties.freshen();
     this.sessions.see();
     this.holds.look();
+    this.sessions.looks();
     if (!this.settled()) return;
     if (this.sessions.held || this.sessions.news()) this.tellSessions();
     this.history.look();

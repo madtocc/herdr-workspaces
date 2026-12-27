@@ -277,7 +277,7 @@ class Stand {
 export class ChatLives {
   // gate, ties, holds, sessions, engine, chats, home, log: as in reads.js. lives: live.js's Lives, put there by the worker.
   constructor({ log = () => {}, ...d }) {
-    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), seen: new Map(), lookedFor: new Set(), shown: new Set() });
+    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), seen: new Map(), lookedFor: new Set(), shown: new Set(), started: new Set() });
     this.unread = new Unread({ engine: d.engine, mask });
     this.view = new View({ home: d.home, log });
   }
@@ -392,6 +392,17 @@ export class ChatLives {
   // A phone's message went in: it stands in `unread` under n until the conversation has it.
   went(phone, session, message) { this.unread.went(phone, session, message); for (const s of this.all()) if (s.id === session.id) s.wake(); }
 
+  // --- one that a phone started (start.js) ---
+
+  // It's an agent's first moment, so it goes on with no conversation of before.
+  starts({ id, made }) { this.started.add(`${id} ${made}`); this.d.engine.tell(); }
+  // Whether that's all there is to know of it: nothing says yet which conversation it holds, but it has said nothing of itself, or its
+  // first message isn't in one yet. Then its chat is an empty one with that message, for whoever reads it. Nothing is typed by this: who() asks for more.
+  isNew({ id, made }) {
+    const t = this.started.has(`${id} ${made}`) ? this.d.engine.terminals.get(id) : null;
+    return Boolean(t?.live && t.made === made && (!t.status?.state || this.unread.pending({ id, made })));
+  }
+
   // --- for chats.js ---
 
   // Whether a phone's first message went into this session a moment ago: then nobody knows yet which conversation it holds, whoever's it is.
@@ -456,6 +467,7 @@ export class ChatLives {
   // Each second: whether another session, or none, would stand for what's followed now.
   look() {
     this.unread.look();
+    if (this.d.engine.state === "running") for (const key of this.started) { const [id, made] = key.split(" "), t = this.d.engine.terminals.get(id); if (!t?.live || String(t.made) !== made) this.started.delete(key); }
     this.tellTwo();
     for (const { line, key } of this.d.chats.follows()) {
       const l = this.by.get(line);

@@ -76,7 +76,7 @@ export class Needs {
     const waits = [], finished = [], tries = {};
     for (const w of on) {
       for (const s of sessions.by.get(w.id) ?? []) {
-        if ((s.state === "asks" || s.state === "error") && !closed(s, `agent:${s.id}:null:blocked`, `sub:${s.id}:blocked`, `sub:${s.id}:error`)) waits.push({ kind: "agent", ws: w.id, id: s.id, made: s.made, title: s.name, ...(s.line ? { line: s.line } : {}), since: s.since });
+        if ((s.state === "asks" || s.state === "error") && !closed(s, `agent:${s.id}:null:blocked`, `sub:${s.id}:blocked`, `sub:${s.id}:error`)) waits.push({ kind: "agent", ws: w.id, id: s.id, made: s.made, title: s.name, ...(s.line ? { line: s.line } : {}), ...(s.ask === "trust" ? { ask: s.ask } : {}), since: s.since });
         else if (s.state === "finished" && !closed(s, `agent:${s.id}:null:done`)) finished.push({ ws: w.id, id: s.id, made: s.made, name: s.name, since: s.since });
       }
       const p = papers.of(w, now), row = (kind, r, more = {}) => waits.push({ kind, ws: w.id, id: r.id, title: r.title, since: r.since, ...more });

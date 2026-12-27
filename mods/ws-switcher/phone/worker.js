@@ -31,6 +31,8 @@ import { Did } from "./did.js";
 import { Looked } from "./looked.js";
 import { openNow } from "./opennow.js";
 import { SetCalls } from "./setcalls.js";
+import { Starts } from "./starts.js";
+import { Start } from "./start.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
@@ -88,6 +90,8 @@ export class Worker {
     this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
     this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
+    this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
+    this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -109,6 +113,7 @@ export class Worker {
     this.decides.look();
     this.nameMac();
     await this.settings.start();
+    this.starting.look();
     await this.listen("control", (s) => this.command(s));
     if (this.d.network) { // before see(), which may wait for Tailscale: a phone at home would hear meanwhile that it's shut
       await this.seeNetwork();
@@ -144,6 +149,7 @@ export class Worker {
     this.did.stop();
     this.looked.stop();
     this.settings.stop();
+    this.starting.stop();
     this.reads.stop();
     this.left.stop();
     this.d.awake?.set(false);
@@ -401,6 +407,7 @@ export class Worker {
     this.nameMac();
     this.decides.look();
     this.settings.look();
+    this.starting.look();
     const r = await this.d.around();
     if (this.stopped) return;
     for (const k of ["tailscale", "remoteLogin", "plugged"]) if (r[k] !== null && r[k] !== undefined) this.things[k] = r[k];

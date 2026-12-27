@@ -90,6 +90,7 @@ export class Chats {
       // The rule goes by the list of who holds what. Is that behind, it's made anew first, whichever the conversation is.
       if (is === "sure" && this.holds.at(a.session)?.conv !== conv && i < TRIES - 1) { this.holds.again(); continue; }
       const c = is === "sure" ? this.ties.may(conv) : null;
+      if (c === null && is !== "none" && this.lives?.isNew(session)) return { c, session, is: "none", agent: NAMES[s.agent] ?? null };
       // One that began just now is unknown until the engine names its program. One that's held back waits as long. The same right after the first message.
       if (c === null && is !== "none" && ((Date.now() < until && until - Date.now() <= YOUNG) || this.lives?.begun(session))) { i = -1; await wait(100); continue; }
       if (c !== undefined) return { c, session, is, agent: NAMES[s.agent] ?? null };
@@ -103,7 +104,7 @@ export class Chats {
   early(conv) { return this.young.has(conv) && !this.ties.isRead(conv) && !this.isHeld(conv) && Math.abs(Date.now() - this.young.get(conv)) < UNREAD; }
   // found null: before a nudge, whether the session holds none yet, or one that the phone may have.
   may(a, now, found) {
-    if (!found) { const h = this.holds.at(a.session); return h?.is === "none" && h.made === a.made ? this.gate.may(a.session, a.made) : this.begun(a, now); }
+    if (!found) { const h = this.holds.at(a.session); return h?.is === "none" && h.made === a.made ? this.gate.may(a.session, a.made) : this.lives?.isNew({ id: a.session, made: a.made }) ? this.gate.may(a.session, a.made) : this.begun(a, now); }
     const c = typeof a.conv === "string" ? a.conv : found.c?.conv ?? null;
     if (typeof a.conv !== "string") { const s = this.gate.may(a.session, a.made); if (s !== true) return s; }
     if (c === null) return typeof a.conv !== "string";
