@@ -762,11 +762,9 @@ export class Worker {
     }
     if (o.op === "home" && ["on", "off", "here"].includes(o.to)) return this.setHome(o.to);
     if (o.op === "alerts") {
-      if (o.to === "test") return this.alerts.test(word(o.phone));
-      if (o.to !== "on" && o.to !== "off") return { ok: false, why: "unknown" };
-      const ok = this.alerts.set(o.to === "on");
+      const r = await this.alerts.setup.ask(o.to, word(o.phone));
       this.writeState();
-      return ok ? { ok, alerts: this.alerts.state() } : { ok, why: "file" };
+      return r;
     }
     if (o.op === "look") { this.askedAt = this.d.now(); this.look(); if (!this.stopped) await this.see(true); return { ok: true, state: this.state() }; }
     return { ok: false, why: "unknown" };

@@ -17,6 +17,8 @@ const GOOGLE = { tokens: "https://oauth2.googleapis.com/token", send: "https://f
 const S = 1000, MIN = 60 * S, LONG = 15 * MIN;
 // What each of herdr-ws-secret's own errors means here; anything else is `keychain`.
 const SAID = { not_found: "key", expired: "key", refused: "rules", denied: "rules", broker_down: "rules" };
+// What the signer says when a file isn't the one it should be.
+const WRONG = /^(not-json|not-a-key|cannot-sign|not-the-app)$/m;
 // The names Google may give for what was wrong in a message, so that a log never repeats what it said.
 const FIELDS = ["message.fid", "message.data", "message.android", "message.android.ttl", "message.android.priority", "message.android.collapse_key", "message.android.restricted_package_name"];
 
@@ -25,7 +27,7 @@ const here = (n) => fileURLToPath(new URL(n, import.meta.url));
 // of files, without them. Then nothing goes yet: the updater in this copy has the whole list, and brings the rest by itself.
 const facts = here("../vaultfacts.js"), cliFile = here("../vault/cli.js");
 export const whole = fs.existsSync(facts) || fs.existsSync(cliFile);
-const { parseMeta, isExpired } = whole ? await import("../vaultfacts.js") : {};
+export const { parseMeta, isExpired } = whole ? await import("../vaultfacts.js") : {};
 
 // What's started to sign (what: [] or ["--hours", "3"]) or to read the app's four values (["--app"]): the arguments for
 // Node. `bin/herdr-ws-secret` looks for a node on the PATH, and launchd's PATH has none, so it's never that.
@@ -66,8 +68,10 @@ export class Sender {
   #token = null; // { text, until }
   #jwts = [];    // [{ text, from, until }]
   #four = null;
+  #of = null;    // the project the key is of
   #making = null;
   #reading = null;
+  #signing = null;
   #age = 0;      // one more each time all of the above is dropped
 
   // own: this is the account's own home. In any other nothing ever reaches Google: `google` is then a stand-in's address
@@ -77,14 +81,24 @@ export class Sender {
     if (own === true ? google : google && !/^http:\/\/127\.0\.0\.1:\d+$/.test(google)) throw new Error("only a stand-in on this Mac can stand in for Google");
     Object.assign(this, { home, own: own === true, node, cli, sign, log, now, worked, hours, limit });
     this.to = this.own ? GOOGLE : google ? { tokens: `${google}/token`, send: google } : null;
-    this.meta = { stat: null, why: null, ends: [], word: null };
+    this.meta = { stat: null, why: null, words: null };
+    this.entries = {}; // app, key: what Secrets' list says of each, null when it isn't there
+    this.says = { app: null, key: null }; // what came of opening each as it is now: ok, wrong or rules
+    this.scoped = []; // of app and key, those that are only one workspace's: not for here, and whoever sets alerts up is told
     this.held = null; // { why, until }: a trouble no new try would end yet
     this.misses = 0;  // how often Google gave no answer, one after the other
     this.slips = 0;   // the same for the Keychain
     this.told = null;
   }
 
-  #drop() { this.#token = null; this.#jwts = []; this.#four = null; this.#age++; }
+  // which: the secrets that are other ones now, or gone.
+  #drop(which) {
+    this.#token = null;
+    if (which.includes("app")) this.#four = null;
+    if (which.includes("key")) { this.#jwts = []; this.#of = null; }
+    for (const n of which) this.says[n] = null;
+    this.#age++;
+  }
 
   // What Secrets' list says of the two, without a value. It's read again only when the file is another one: each use
   // writes into it, too, but only a key that was replaced or whose rules were changed has another updatedAt.
@@ -96,30 +110,41 @@ export class Sender {
     if (stat === "bad") bad = true;
     else if (stat !== "none") try { text = fs.readFileSync(file, "utf8"); } catch { bad = true; stat = null; }
     const all = parseMeta(text);
-    const two = [KEY, APP].map((n) => all.entries.find((e) => e.scope === "global" && e.name === n));
-    const word = two.map((e) => (e ? `${e.createdAt} ${e.updatedAt}` : "gone")).join(", ");
     m.stat = stat;
-    m.why = bad || all.error ? "keychain" : two.every(Boolean) ? null : "key";
-    m.ends = two.filter(Boolean);
-    if (m.why === "keychain") return; // it can't be read just now, which says nothing of the key
-    if (m.word !== null && word !== m.word) { this.held = null; this.misses = this.slips = 0; this.#drop(); }
-    m.word = word;
+    if (bad || all.error) { m.why = "keychain"; return; } // it can't be read just now, which says nothing of the key
+    const [key, app] = [KEY, APP].map((n) => all.entries.find((e) => e.scope === "global" && e.name === n) ?? null);
+    m.why = key && app ? null : "key";
+    this.entries = { app, key };
+    this.scoped = [["app", app, APP], ["key", key, KEY]].filter(([, e, name]) => !e && all.entries.some((x) => x.name === name)).map(([n]) => n);
+    const was = m.words;
+    m.words = { app: this.#word("app"), key: this.#word("key") };
+    const other = was ? ["app", "key"].filter((n) => was[n] !== m.words[n]) : [];
+    if (other.length) { this.held = null; this.misses = this.slips = 0; this.#drop(other); }
   }
+  #word(n) { const e = this.entries[n]; return e ? `${e.createdAt} ${e.updatedAt}` : "gone"; }
+  // Looks at the list, and answers a word that's another one when one of the two is.
+  look() { this.#look(); const w = this.meta.words; return w && `${w.app}, ${w.key}`; }
 
   // null: a try makes sense. Else why not: "setup" (one of the two isn't in Secrets and nothing ever worked), or the word
   // send() would answer.
   ready() {
     if (!whole) return "setup";
     this.#look();
-    const now = this.now(), h = this.held;
+    const now = this.now(), h = this.held, out = ["app", "key"].filter((n) => !this.entries[n] || isExpired(this.entries[n], now));
     let why = this.meta.why;
-    if (!why && this.meta.ends.some((e) => isExpired(e, now))) why = "key";
-    if (why === "key") this.#drop();
+    if (!why && out.length) why = "key";
+    if (why === "key") this.#drop(out);
     if (why) return why === "key" && this.meta.why && !this.worked ? "setup" : why;
     // A clock that was set back doesn't make a trouble longer.
     if (h && (now >= h.until || h.until - now > LONG)) this.held = null;
+    if (this.says.key === "wrong") return "denied";
+    if (this.says.app === "wrong" || this.one === false) return "project";
     return this.held?.why ?? null;
   }
+  // Whether both files are of one project, or null while one of them hasn't been read.
+  get one() { return this.#four && this.#of ? this.#four.project === this.#of : null; }
+  // What was wrong may have been mended where nothing here sees it, so the next try isn't put off any longer.
+  anew() { this.held = null; }
 
   #hold(why, ms) { this.held = { why, until: this.now() + ms }; return failed(why, ms); }
   #left() { return this.held ? this.held.until - this.now() : MIN; }
@@ -130,13 +155,41 @@ export class Sender {
     if (why) throw failed(why, this.#left());
     if (this.#four) return { ...this.#four };
     const age = this.#age;
-    this.#reading ??= this.#run(["--app"]).finally(() => { this.#reading = null; });
-    const f = await this.#reading;
-    if (["project", "app", "key", "sender"].some((n) => typeof f[n] !== "string")) throw this.#slip();
+    await this.#read();
     this.ready();
     if (age !== this.#age) throw failed("key", S);
-    this.#four = { project: f.project, app: f.app, key: f.key, sender: f.sender };
     return { ...this.#four };
+  }
+
+  // Opens one of the two, for whoever sets alerts up: `says` has what came of it. What it holds is kept, so the first alert
+  // needn't open it again. Nothing is said when the Keychain gave no answer.
+  async check(n) {
+    try { await (n === "app" ? this.#read() : this.#sign()); } catch (e) { if (!e.why) throw e; }
+  }
+  #read() {
+    return this.#reading ??= this.#open("app", ["--app"], (f) => {
+      if (["project", "app", "key", "sender"].some((n) => typeof f[n] !== "string")) throw this.#slip();
+      this.#four = { project: f.project, app: f.app, key: f.key, sender: f.sender };
+    }).finally(() => { this.#reading = null; });
+  }
+  #sign() {
+    return this.#signing ??= this.#open("key", this.hours > 1 ? ["--hours", String(this.hours)] : [], (made) => {
+      try {
+        this.#jwts = made.jwts.map((text) => { const c = JSON.parse(Buffer.from(text.split(".")[1], "base64url")); return { text, from: c.iat * S, until: c.exp * S }; });
+      } catch { throw this.#slip(); }
+      this.#of = made.project;
+    }).finally(() => { this.#signing = null; });
+  }
+  // What came of a secret that's another one by now isn't used, and says nothing.
+  async #open(n, what, keep) {
+    const was = this.#word(n);
+    let made = null, bad = null;
+    try { made = await this.#run(what); } catch (e) { bad = e; }
+    this.#look();
+    if (this.#word(n) !== was) { if (bad) this.held = null; throw failed("key", S); }
+    if (bad) { this.says[n] = bad.is ?? null; throw bad; }
+    keep(made);
+    this.says[n] = "ok";
   }
 
   #slip() { return this.#hold("keychain", Math.min(LONG, MIN * 2 ** this.slips++)); }
@@ -180,6 +233,8 @@ export class Sender {
       }).catch(() => ({ code: null, out: "", err: "" })); // no process could be started
       if (code !== 0) {
         const why = SAID[/^herdr-ws-secret: ([a-z_]+):/m.exec(err)?.[1]];
+        if (!why && WRONG.test(err)) { this.slips = 0; throw Object.assign(failed(what[0] === "--app" ? "project" : "denied", LONG), { is: "wrong" }); }
+        if (why === "rules") throw Object.assign(this.#hold(why, LONG), { is: why });
         throw why ? this.#hold(why, LONG) : this.#slip();
       }
       let made = null;
@@ -205,15 +260,12 @@ export class Sender {
     const good = () => { const now = this.now() + 10 * S; return this.#jwts.find((j) => j.from <= now && j.until > now)?.text; };
     let jwt = good();
     if (!jwt) {
-      const made = await this.#run(this.hours > 1 ? ["--hours", String(this.hours)] : []);
+      await this.#sign();
       same();
-      if (made.project !== project) throw this.#hold("project", LONG);
-      try {
-        this.#jwts = made.jwts.map((text) => { const c = JSON.parse(Buffer.from(text.split(".")[1], "base64url")); return { text, from: c.iat * S, until: c.exp * S }; });
-      } catch { throw this.#slip(); }
       jwt = good();
-      if (!jwt) throw this.#slip();
     }
+    if (this.#of !== project) throw failed("project", LONG);
+    if (!jwt) throw this.#slip();
     const misses = this.misses;
     const r = await this.#post(this.to.tokens, { "content-type": "application/x-www-form-urlencoded" }, new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: jwt }).toString());
     same();
@@ -294,6 +346,8 @@ export class Sender {
         return no("denied", this.#hold("denied", LONG).again, " (401)");
       }
       if (r.status === 404 || (r.status === 403 && details.some((d) => d?.errorCode === "SENDER_ID_MISMATCH"))) return no("address", null, ` (${r.status})`);
+      // The project has Cloud Messaging switched off: the key is right.
+      if (r.status === 403 && details.some((d) => d?.reason === "SERVICE_DISABLED")) return no("api", this.#hold("api", LONG).again, " (403)");
       if (r.status === 403) return no("denied", this.#hold("denied", LONG).again, " (403)");
       if (r.status === 400 || r.status === 413) {
         const named = details.flatMap((d) => (Array.isArray(d?.fieldViolations) ? d.fieldViolations : [])).map((v) => FIELDS.find((f) => f === v?.field)).find(Boolean);

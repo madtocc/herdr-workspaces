@@ -36,7 +36,7 @@ async function signs(is) {
     const { masterKey, seal, writeEnc, writeMeta } = await import("../vault/store.js");
     const pair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
     const id = `global/${KEY}`;
-    writeEnc({ v: 1, entries: { [id]: seal(masterKey(), id, JSON.stringify({ client_email: "selftest@example.com", project_id: "selftest", private_key: pair.privateKey })) } });
+    writeEnc({ v: 1, entries: { [id]: seal(masterKey(), id, JSON.stringify({ type: "service_account", client_email: "selftest@example.com", project_id: "selftest", private_key: pair.privateKey })) } });
     writeMeta([{ name: KEY, scope: "global", tier: "standard", mode: "http+cli" }]);
     const r = spawnSync(process.execPath, command([]), { env, cwd: dir, encoding: "utf8", timeout: 15000 });
     let jwt = [];

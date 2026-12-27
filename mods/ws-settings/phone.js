@@ -17,12 +17,15 @@ import { exec } from "./posix.js";
 import { phoneView, workspacesView, offOf, looseOf, WORKSPACES, WORKSPACES_ABOUT, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
 import { kept, didView, lookedView, readingView, onlineNow, pager, DID, DID_ABOUT, DID_STEP, LOOKED, LOOKED_ABOUT } from "./phonelists.js";
 import { group, page, card, row, cell, box, textLink } from "./look.js";
+import { alertsView } from "./alertview.js";
+import { alertPage, askedOf } from "./alertpage.js";
 import { withAlpha } from "./alphafacts.js";
 import { workspaceMark } from "./browserfacts.js";
 
 const RENAME = "wsx-ph-rename", ASK = "wsx-ph-ask", MENU = "wsx-ph-menu", INNER = "wsx-ph-ws", DIDS = "wsx-ph-did", LOOKS = "wsx-ph-looked"; // INNER, DIDS, LOOKS: the pages behind "Workspaces on the phone", "What phones did" and "What phones looked at"
 // A window narrower than this has no room for a line of both lists beside its workspace and phone: the dialog is 880 wide
 // at most, and its menu, edges and those two take the rest.
+const ALERTS = "wsx-ph-alerts"; // the page behind "Alerts"
 const NARROW = 820;
 const EACH = 30000;       // ms between two asks for a fresh look at Tailscale and Remote Login, within the worker's minute (worker.js ASKED)
 const AGAIN = 10000;      // ms until looked.json is tried again when its text took too long, or was too long to be read the usual way
@@ -572,6 +575,8 @@ export function phonePage(t, view, kit) {
     faceAsk: ph.faceAsk,
     ui: { code: ph.code, just: ph.named === ph.just ? ph.just : null, gone: ph.gone, taken: ph.taken, kept: ph.kept, missing: ph.missing, lost: ph.lost, menu: pick(MENU), ren: pick(RENAME), rem: pick(ASK) },
   });
+  const al = alertsView({ now, alerts: v.awake ? ph.read.state?.alerts : null, phones: ph.read.phones, alive: Boolean(ph.read.state && now - ph.read.state.at < FRESH), asked: askedOf(view) });
+  if (view.picking === ALERTS && al.page) return alertPage(t, view, al.page, { kit, button, wayBack, call, openIt, look });
   if (view.picking === INNER && v.workspaces) return innerPage(t, view, kit, v.workspaces);
   if (view.picking === DIDS && v.did) return listPage(t, view, v.did, DID_PAGE);
   if (view.picking === LOOKS && v.looked) return listPage(t, view, v.looked, LOOKED_PAGE);
@@ -579,6 +584,7 @@ export function phonePage(t, view, kit) {
   const captionOf = (c, id) => ({ text: c.text, link: { id, label: c.link.label, onClick: (_e, cx) => press(view, kit, c.link.act, cx) } });
   return page(
     ...v.boxes.map((b) => box(t, `wsx-ph-box-${b.id}`, "amber", b.title, b.body, act(b.button, `wsx-ph-box-${b.id}-act`))),
+    al.top && box(t, "wsx-al-top", "amber", al.top.title, al.top.body, button(t, "wsx-al-open", { label: "Open Alerts", kind: "plain" }, (_e, cx) => openInner(view, ALERTS, cx))),
     group(t, "Phone", [row(t, "wsx-ph-main", v.main.title, v.main.about, v.main.line, kit.toggle(t, "wsx-ph-switch", v.main.on, (_e, cx) => turn(view, v.main.on ? "off" : "on", cx), v.main.off), v.main.bad), v.home && homeRow(t, view, kit, v.home)],
       [v.home?.caption, v.main.caption && captionOf(v.main.caption, "wsx-ph-features")]),
     v.needs && group(t, "What it needs", v.needs.map((r, i) => row(t, `wsx-ph-need-${i}`, r.title, r.about))),
@@ -588,6 +594,7 @@ export function phonePage(t, view, kit) {
       v.phones.captions.map((c) => (c.link ? captionOf(c, "wsx-ph-admin") : c.text)),
       { count: v.phones.count, right: act(v.phones.add, "wsx-ph-add-one") }),
     (v.awake || v.did) && group(t, null, [v.awake && row(t, "wsx-ph-awake", v.awake.title, v.awake.about, v.awake.line, kit.toggle(t, "wsx-ph-awake-switch", v.awake.on, (_e, cx) => flipAwake(view, cx), ph.awakeAsk !== null), v.awake.amber ? "amber" : false),
+      al.row && opens(t, "wsx-ph-alerts", "Alerts", al.row, (_e, cx) => openInner(view, ALERTS, cx)),
       v.workspaces && opens(t, "wsx-ph-workspaces", WORKSPACES, v.workspaces, (_e, cx) => openInner(view, INNER, cx)),
       v.did && opens(t, "wsx-ph-did", DID, v.did, (_e, cx) => openInner(view, DIDS, cx)),
       v.looked && opens(t, "wsx-ph-looked", LOOKED, v.looked, (_e, cx) => openInner(view, LOOKS, cx))]));

@@ -15,6 +15,7 @@ import { AlertItems } from "./alertitems.js";
 import { AlertDesk, heldBack } from "./alertdesk.js";
 import { newKey, seal, body, testBody, wordsOf, short } from "./alertseal.js";
 import { Sender, sweep } from "./alertsend.js";
+import { Setup } from "./alertsetup.js";
 import { onList } from "./book.js";
 import { no } from "./homes.js";
 import { NOTIF_FILE } from "../notif.js";
@@ -32,7 +33,7 @@ const SLEPT = 60000;       // a look that comes so much late: the Mac was asleep
 const SETTLE = 15000;      // after that nothing is sent for this long: there's no network yet, and what's dealt with isn't known
 const SILENT = 5 * 60000;  // Google without an answer for this long is a trouble; before that it's a hiccup
 // The sender's words that a phone hears as another one.
-const HEARD = { keychain: "key", project: "denied" };
+const HEARD = { keychain: "key", project: "denied", api: "denied" };
 const KINDS = ["asks", "specs", "runs", "done"];
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -67,6 +68,7 @@ export class Alerts {
     this.desk = new AlertDesk({ ...(desk && { desk }), now, log });
     this.times = { gather: GATHER, reading: READING, more: MORE, hold: HOLD, last: LAST, sweep: SWEEP, patience: PATIENCE, again: AGAIN, asks: ASKS, slept: SLEPT, settle: SETTLE, ...times };
     this.sender = sender ?? new Sender({ home, own, google, now, log });
+    this.setup = new Setup(this);
     this.book = new AlertBook(file);
     this.s = null;            // all of alerts.json. It counts even when it couldn't be written: what rang doesn't ring twice
     this.items = [];          // what stands, each with its k and v, as mark() last said
@@ -355,6 +357,7 @@ export class Alerts {
     this.after(id, p.fid, r, (is) => {
       if (made?.key !== is.key) return is; // turned on anew meanwhile
       this.next(id, made.plan.again, made.held);
+      if (made.plan.send === "ring") this.setup.rang();
       return sent(is, made.plan, made.at);
     });
   }
@@ -448,13 +451,14 @@ export class Alerts {
   // For the page Phone. No address and no key of a phone, and nothing of what waits.
   state() {
     const phones = Object.fromEntries(Object.entries(this.s?.phones ?? {}).map(([id, p]) => [id, { on: this.isOn(p), may: p.may === true, held: p.held ?? null, last: p.last ?? null, refused: p.refused ?? null }]));
-    return { on: this.s?.on === true, ...this.is(), phones, ...(this.s?.broken && { broken: true }) };
+    return this.setup.state({ on: this.s?.on === true, ...this.is(), phones, ...(this.s?.broken && { broken: true }) });
   }
 
   // Each second, from the worker's look.
   look() {
     const rests = this.resting();
     if (!this.on) return this.lookOff();
+    this.setup.look();
     this.guard();
     if (rests) return;
     if (this.hushed) { this.hushed = null; this.files = null; this.changed(); }

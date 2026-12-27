@@ -22,6 +22,8 @@
 //   herdr-ws-phone loose on|off      whether phones get the conversations that belong to no workspace. Off until you switch it on
 //   herdr-ws-phone alerts on|off     whether this Mac sends alerts to phones that turned them on. Off until you switch it on
 //   herdr-ws-phone alerts test ID    send a test alert to that phone
+//   herdr-ws-phone alerts step1|done|again   while you set them up: your Google project is made, your phone rang, or
+//                                    go through the steps once more. Phones ring all the while
 //   herdr-ws-phone --uninstall       off, out of launchd, all its lines out of ~/.ssh/authorized_keys, and what it
 //                                    kept of your conversations (~/.herdr/phone/history) and for alerts deleted
 //
@@ -223,8 +225,11 @@ try {
     const { state, why } = r.alerts ?? {};
     out(r, !r.ok ? `not done: ${r.said ?? r.why}` : word[1] === "off" ? "phones get no alerts" : state === "setup" ? "on, but the two secrets alerts need aren't both in Herdr's Secrets: herdr-alerts-google and herdr-alerts-app" : state === "trouble" ? `on, but no alert goes out now: ${why}` : "phones that turned alerts on get them");
   } else if (word[0] === "alerts" && word[1] === "test") {
-    const p = one(word[2]), r = await tell({ op: "alerts", to: "test", phone: p.id }, 90000) ?? { ok: false, why: "not-running" }; // signing in with Google may take half a minute
-    out(r, r.ok ? `a test alert is on its way to ${p.name}` : `not sent: ${{ off: "alerts are off", phone: `${p.name} hasn't turned them on`, "not-on": `${p.name} doesn't show alerts`, changed: `${p.name} has just changed its alerts, so try again`, emptied: "authorized_keys is empty or gone, so no phone is let in", removed: `${p.name} was removed`, "phones-off": "Herdr on your phone is off" }[r.why] ?? r.said ?? r.why}`);
+    const p = one(word[2]), r = await tell({ op: "alerts", to: "test", phone: p.id }, 40000) ?? { ok: false, why: "not-running" }; // signing in with Google may take half a minute
+    out(r, r.ok ? `a test alert is on its way to ${p.name}` : `not sent: ${{ off: state()?.alerts?.on ? `${p.name} hasn't turned alerts on, or doesn't show them` : "alerts are off", address: `Google doesn't know ${p.name} any more, so open the app there once`, api: "Cloud Messaging is off in your Google project", denied: "Google doesn't take the key", project: "the two secrets aren't of one Google project", changed: `${p.name} has just changed its alerts, so try again`, emptied: "authorized_keys is empty or gone, so no phone is let in", removed: `${p.name} was removed`, "phones-off": "Herdr on your phone is off", setup: "herdr-alerts-google and herdr-alerts-app have to be in Herdr's Secrets first", key: "herdr-alerts-google or herdr-alerts-app is gone from Herdr's Secrets", rules: "Herdr's Secrets doesn't let Herdr use one of the two: set both to Standard, with HTTP & CLI and Allowed commands empty", keychain: "macOS didn't give out the key, so unlock this Mac once", google: "Google doesn't answer. Is this Mac online?", size: "the alert was too big for Google" }[r.why] ?? r.said ?? r.why}`);
+  } else if (word[0] === "alerts" && ["step1", "done", "again"].includes(word[1])) {
+    const r = await tell({ op: "alerts", to: word[1] }, 10000) ?? { ok: false, why: "not-running" };
+    out(r, !r.ok ? `not done: ${r.said ?? r.why}` : { step1: "noted: your Google project is made", done: "noted: alerts are set up", again: "the steps begin again, and phones go on ringing" }[word[1]]);
   } else if (word[0] === "awake" && ["on", "off"].includes(word[1])) {
     book.setOptions({ awake: word[1] === "on" }, folders);
     await tell({ op: "look" });

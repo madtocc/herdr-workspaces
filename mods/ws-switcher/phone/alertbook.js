@@ -2,7 +2,8 @@
 // worker writes it. No name and no word of anything that waits stands in it, but each phone's key does: only for this account,
 // and no error says what was in it.
 //
-//   { v: 1, on, worked, phones: { id: Phone }, marks: { k: Mark }, broken? }   Phone and Mark: alertfacts.js
+//   { v: 1, on, worked, step1?, done?, again?, phones: { id: Phone }, marks: { k: Mark }, broken? }   Phone and Mark: alertfacts.js
+//   step1, done, again: how far somebody is with setting alerts up (alertsetup.js)
 //
 // A file that can't be read doesn't mean "off": somebody had alerts on, and they'd stay away without a word. It's put aside as
 // alerts.json.broken, and `broken` stands here until alerts are switched on again. The phones then need a new key each.

@@ -864,6 +864,9 @@ ours at the end, after Privacy:
   for all), which folders are its projects, and its choices under Specs. What you change on
   the Mac at the same moment stays. What your always-on agents found and your
   assistant's tasks stay on the Mac for now.
+  - **Alerts** (also experimental): an Android phone rings when something waits for you,
+    with the app closed, once you've set up a free Google project of your own. The page
+    Alerts walks you through it.
   - **Add a phone** shows a code after Touch ID or your password. It works once and
     ends after 5 minutes. Your phones are listed, to rename or remove; a removed one
     is cut off at once.

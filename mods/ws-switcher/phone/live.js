@@ -468,7 +468,7 @@ export class Lives {
   // gate; socket(): the engine's; refuses(phone id): the word for a phone that may not come in any more, or null; typing():
   // { ok, why }; colorsFile; fits: fit.js; trial: trial.js.
   // chat: chatlive.js, which conversation a session holds and what it asks as a chat shows it; null without chats.
-  // reports(session), questions(session): engine.js. did({ phone, name, kind, session, made, is }): something a phone did, never with a text.
+  // reports(session), questions(session): engine.js. did({ phone, name, kind, session, made, is, from }): something a phone did, never with a text.
   constructor({ gate, socket, refuses, typing, colorsFile, fits, trial = null, reports = () => "", questions = () => 0, chat = null, did = () => {}, now = Date.now, log = () => {} }) {
     Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, chat, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now), firsts: new Map() });
     gate.add("open", "session", (phone, a, line) => this.open(phone, a, line), (line, ok, word) => { const v = this.by.get(line); if (ok) { v?.begin(); if (v && !v.listed) { v.listed = true; this.tell(v.phone, "open", v); } } else if (v?.early && word !== "busy") v.leave(null); })
@@ -530,7 +530,7 @@ export class Lives {
       if (this.numbers.awaited(phone.id, a.n)) done();
       let first = false;
       const said = await this.numbers.take(phone.id, a.n, () => { first = true; const how = (v, over = done) => fn(v, a, { why: (mark, is, front) => whyNot(v, mark, is, front, agent), done: over }); return talk ? this.talked(phone, a, line, talk, done, how) : this.with(phone, a, line, open, (v) => how(v)); });
-      if (first) this.tell(phone, name, a, said.is);
+      if (first) this.tell(phone, name, a, said.is, a.from);
       if (first && talk && name === "message" && said.is === "in") try { this.chat.went({ id: phone.id, name: phone.name }, talk.session, { n: a.n, text: a.text, at }); } catch (e) { this.log("a message that went in:", e?.name ?? "?"); }
       if (talk) return said;
       if (said.is !== "in" && !this.loose.has(a)) this.shown(line, a)?.deafen();
@@ -564,7 +564,7 @@ export class Lives {
   }
   // What was sent before that still goes in.
   unstand(v) { return this.queues.run(v.key, () => { v.leave(null); }); }
-  tell(phone, kind, { session, made }, is = "in") { try { this.did({ phone: phone.id, name: phone.name, kind, session, made, is }); } catch (e) { this.log("what a phone did:", e?.name ?? "?"); } }
+  tell(phone, kind, { session, made }, is = "in", from) { try { this.did({ phone: phone.id, name: phone.name, kind, session, made, is, from }); } catch (e) { this.log("what a phone did:", e?.name ?? "?"); } }
   // A key went in while something was asked: what was seen before it is old for everyone who has the session open.
   // turns: of the wheel, which are counted apart, because an answer that names its row needn't wait for them.
   went(key, text, turns = false) { (turns ? this.turned : this.pressed).add(key, text); for (const v of this.every) if (v.key === key) v.asked?.stir(); }

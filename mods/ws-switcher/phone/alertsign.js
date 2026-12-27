@@ -26,8 +26,8 @@ function json(file) {
 }
 
 function sign(file, hours) {
-  const { client_email: iss, private_key: key, project_id: project } = json(file);
-  if (!text(iss) || typeof key !== "string" || !PROJECT.test(project ?? "")) no("not-a-key");
+  const { type, client_email: iss, private_key: key, project_id: project } = json(file);
+  if (type !== "service_account" || !text(iss) || typeof key !== "string" || !PROJECT.test(project ?? "")) no("not-a-key");
   const part = (x) => Buffer.from(JSON.stringify(x)).toString("base64url");
   const now = Math.floor(Date.now() / 1000), jwts = [];
   for (let i = 0; i < hours; i++) {

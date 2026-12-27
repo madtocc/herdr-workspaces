@@ -78,7 +78,7 @@ function didWords(e) {
     case "typed": return `Typed in ${on}${e.until && clock(e.until) !== clock(e.at) ? ` until ${clock(e.until)}` : ""}`;
     case "message": return `Sent a message to ${on}`;
     case "interrupted": return `Interrupted ${on}`;
-    case "question": return `Answered a question in ${on}`;
+    case "question": return `Answered a question in ${on}${e.by === "alert" ? ", from an alert" : ""}`;
     case "accept": return `Accepted the ${thing} ${quoted}`;
     case "decline": return `Declined the ${thing} ${quoted}`;
     case "changes": return `Asked for changes to ${quoted}`;
