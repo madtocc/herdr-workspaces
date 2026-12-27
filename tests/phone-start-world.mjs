@@ -78,14 +78,16 @@ export class StandIn extends EventEmitter {
     if (!t) return no("not_found");
     if (method === "terminal.get") return ok(t);
     if (method === "terminal.read") return ok({ text: t.screen });
-    if (method === "terminal.kill") { t.state = "finished"; this.tell("finished", t.address); return ok(t); }
+    if (method === "terminal.kill") { this.kills(t); return ok(t); }
     if (method === "terminal.rm") { if (t.state === "live") return no("live"); this.terminals.delete(t.address); this.tell("removed", t.address); return ok({}); }
     no("unknown");
   }
+  // Its helpers that were started to end with it end too, as the engine does it.
+  kills(t) { t.state = "finished"; this.tell("finished", t.address); for (const k of this.list()) if (k.parent === t.address && k.die_with_parent) this.kills(k); }
   list() { return [...this.terminals.values()].filter((t) => t.state === "live"); }
   tell(type, terminal, data = {}) { for (const c of this.hears) c.send({ jsonrpc: "2.0", method: "event", params: { type, terminal, data } }); }
   add(params) {
-    const address = `t${++this.n}`, t = { address, state: "live", created_ms: 1766480000000 + this.n, pid: 100 + this.n, cwd: params.cwd, argv: params.argv, labels: params.labels ?? {}, foreground: { pid: 5000 + this.n, name: "claude", cwd: params.cwd }, cols: 200, rows: 120, turn: 0, status: null, screen: "" };
+    const address = `t${++this.n}`, t = { address, state: "live", created_ms: 1766480000000 + this.n, pid: 100 + this.n, cwd: params.cwd, argv: params.argv, labels: params.labels ?? {}, parent: params.parent ?? null, die_with_parent: params.dies === true, foreground: { pid: 5000 + this.n, name: "claude", cwd: params.cwd }, cols: 200, rows: 120, turn: 0, status: null, screen: "" };
     this.terminals.set(address, t);
     this.tell("created", address, t);
     this.plays(t, params);

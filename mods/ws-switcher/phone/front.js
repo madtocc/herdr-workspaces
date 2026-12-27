@@ -11,17 +11,19 @@ const ask = (file, args) => new Promise((done) => execFile(file, args, { timeout
 // whose line editing edits() knows.
 const EDITS = ["zsh", "bash"];
 export const SHELLS = new Set([...EDITS, "sh", "dash", "ksh", "csh", "tcsh", "fish", "nu", "pwsh"]);
-// A shell that takes a person's lines: no script and no -c among its words, only letters and long names.
-const TAKES_LINES = /^\S+(?: (?:-[abd-zA-Z]+|--(?!command)[a-z-]+))*\s*$/;
+// A shell that takes a person's lines: no script and no -c among its words, only letters and long names, and the one word that
+// -o, --rcfile and --init-file take.
+const TAKES_LINES = /^\S+(?: (?:-[abd-zA-Z]+|[-+][abd-zA-Z]*o [^\s-]\S*|--(?:rcfile|init-file) [^\s-]\S*|--(?!command)[a-z-]+))*\s*$/;
 // rows: `ps`'s text of a terminal's processes. { group: the one in front, agent: a known one in it, or null }, or null.
-// pid: the terminal's own program; then also shell: whether that may be a shell at its prompt, alone in the group in front.
+// pid: the terminal's own program; then also shell: whether that may be a shell at its prompt, alone in the group in front, and
+// name: that of the program in front, without its folder.
 // Something it runs in its own group (a `$(…)`, a child that hasn't got its group yet) may become an agent.
 export function readFront(rows, pid = null) {
   const all = rows.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(.*)$/.exec(l)).filter(Boolean), group = Number(all[0]?.[3]);
   if (!all.length) return null;
   const words = (c) => { const [first, ...rest] = c.split(/\s+/); return [first, rest.find((w) => !w.startsWith("-")) ?? ""]; };
   const there = all.filter((m) => Number(m[2]) === group), agent = there.map((m) => agentIn(words(m[4]))).find(Boolean) ?? null;
-  return { group, agent, ...(pid === null ? {} : { shell: group === pid && there.length === 1 && Number(there[0][1]) === pid && TAKES_LINES.test(there[0][4]) }) };
+  return { group, agent, ...(pid === null ? {} : { shell: group === pid && there.length === 1 && Number(there[0][1]) === pid && TAKES_LINES.test(there[0][4]), name: words((there.find((m) => Number(m[1]) === group) ?? there[0] ?? [])[4] ?? "")[0].split("/").at(-1).replace(/^-/, "") }) };
 }
 
 export class Front {

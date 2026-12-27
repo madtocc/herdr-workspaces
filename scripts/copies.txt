@@ -202,6 +202,10 @@ pickfacts.js ws-board ws-switcher
 shapefacts.js ws-board ws-switcher
 startfacts.js ws-board ws-switcher
 
+# A name a phone gave a session: the switcher's part for phones gives it, the switcher's window part puts it on the tab
+# or pane, and the Agents list shows it on a helper's row.
+phone/namefacts.js ws-switcher ws-agents
+
 # The assistant's tasks: their record, states and words, for the same four.
 assistfacts.js ws-switcher ws-agents ws-inbox ws-always
 

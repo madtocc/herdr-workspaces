@@ -2,7 +2,7 @@
 //
 //   { v: 1, list: [{ at, until, last, what, phone, name, ws, place, on, of, count, n, s, by }] }
 //
-// what: connected, opened, typed, message, interrupted, question, accept, decline, changes, answers. name, place (the
+// what: connected, opened, typed, message, interrupted, closed, question, accept, decline, changes, answers. name, place (the
 // workspace's name) and on (the session's name, or the title) are as they were then. n: a signed answer's number. s: which
 // session, and last: when it was last open or typed in there, for telling whether the same goes on. by: "alert", for a question
 // answered from an alert and not in the app. Never in it: what was typed, written, picked or read, or a press that was
@@ -20,7 +20,7 @@ const SAME = 5 * 60000;
 const LATER = 5000;      // ms until something other than an answer is written down
 const DAY = 24 * 3600000;
 const MINUTE = 60000;
-const KINDS = { open: "opened", typed: "typed", paste: "typed", message: "message", interrupt: "interrupted", answer: "question" };
+const KINDS = { open: "opened", typed: "typed", paste: "typed", message: "message", interrupt: "interrupted", close: "closed", answer: "question" };
 const ANSWERS = ["accept", "decline", "changes", "answers"];
 
 export class Did {
@@ -68,8 +68,9 @@ export class Did {
     this.put({ at: now, what: "connected", phone: phone.id, name: phone.name });
     this.soon();
   }
-  // Something done to a session (live.js): kind as its call is named. "left": it isn't open there any more.
-  session({ phone, name, kind, session, made, is = "in", from }) {
+  // Something done to a session (live.js, close.js): kind as its call is named. "left": it isn't open there any more. was: { ws, name }
+  // of one that has ended by now.
+  session({ phone, name, kind, session, made, is = "in", from, was = null }) {
     const what = KINDS[kind] ?? null, now = this.now(), s = `${session} ${made}`;
     if (is !== "in" && is !== "unsure") return;
     const mine = (w) => this.list.find((e) => e.what === w && e.phone === phone && e.s === s);
@@ -83,7 +84,7 @@ export class Did {
       if (t && near(now, t.until ?? t.at)) { t.until = now; this.soon(); return; }
     }
     if (!what) return;
-    const at = this.sessionOf(session);
+    const at = was ?? this.sessionOf(session);
     this.put({ at: now, what, phone, name, ws: at?.ws ?? null, place: at?.ws ? this.place(at.ws) : null, on: at?.name ?? "Terminal", s, ...(what === "question" && from === "alert" && { by: "alert" }) });
     this.soon();
   }

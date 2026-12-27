@@ -58,7 +58,7 @@ export class Start {
   // used(number): whether a check of an account had it. refuses(phone id): why it may not come in, or null. chat: chatlive.js. look: startlook.js's. times, shell: for a test.
   constructor({ reads, starts, presses, socket, book, dir, refuses, used = () => false, chat = null, look = lookOf, now = Date.now, log = () => {}, times = {}, shell = null }) {
     Object.assign(this, { reads, starts, presses, socket, book, dir, refuses, used, chat, lookOf: look, now, log, shell, times: { answer: ANSWER, early: EARLY, looks: LOOKS, each: EACH, ...times } });
-    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), judged: new WeakSet(), stopped: false, pictures: null }); // pictures: picput.js, put there by the worker
+    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), judged: new WeakSet(), stopped: false, pictures: null, shut: null }); // pictures: picput.js, shut(id, made): whether a phone closed it (close.js), both put there by the worker
     // Whether a signature is this phone's for these bytes: (phone, bytes, sig) => null or why not (startsig.js). Without it
     // no signature counts, and what needs one can't start.
     this.verify = null;
@@ -245,6 +245,7 @@ export class Start {
         next = clock() + this.times.each;
         let t = null, screen = "";
         try { [t, screen] = await Promise.all([run.wire.get(it.id), run.wire.read(it.id)]); } catch (e) { if (e?.kind === "not_found") there = false; }
+        if (this.shut?.(it.id, it.made)) break; // that isn't one that failed. Asked behind the look: it may have ended meanwhile
         if (t && t.made === it.made) {
           worked ||= t.report?.state === "working" || engine.terminals.get(it.id)?.status?.state === "working";
           const o = { screen, task: given, live: t.live, shellInFront: t.front !== null && t.front === t.pid, report: t.report, worked, before, now: clock() };

@@ -898,6 +898,9 @@ ours at the end, after Privacy:
     old folder, as Resume in History does. One that's open already isn't opened a second time:
     the phone gets the way to that session. It comes back in the mode its conversation had,
     which the Mac mostly can't tell beforehand, so it nearly always takes Face ID.
+  - **Closing and renaming a session**: Close says first what ends with it, and closes only
+    what it showed. A name you give there stands on its tab or pane here too, and the last
+    name given counts.
   - **Pictures from the phone**: up to four with a message or a new agent's task, for Claude
     Code, Codex, Antigravity and Pi. They go in with the text or not at all, and the chat
     shows them under what you wrote. This Mac keeps them for 30 days after they were last

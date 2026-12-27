@@ -25,6 +25,8 @@ import { Line, CALL, callOf } from "./line.js";
 import { Left } from "./left.js";
 import { Reads } from "./reads.js";
 import { Lives } from "./live.js";
+import { Closing } from "./close.js";
+import { Renaming } from "./rename.js";
 import { Fits } from "./fit.js";
 import { Trial, isTrial } from "./trial.js";
 import { Decides } from "./decide.js";
@@ -102,6 +104,8 @@ export class Worker {
     const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
     this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), chat: this.reads.chatlive, did: (x) => { this.did.session(x); this.alerts.did(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
     this.reads.chatlive.lives = this.lives;
+    this.closing = new Closing({ reads: this.reads, lives: this.lives, refuses: (id) => this.refuse(id), socket, did: (x) => this.lives.did(x), now: this.d.now, log: this.d.log });
+    new Renaming({ reads: this.reads, lives: this.lives, refuses: (id) => this.refuse(id), socket, log: this.d.log });
     this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
     this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
@@ -109,6 +113,7 @@ export class Worker {
     this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
     this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
     this.starting.verify = signedBy(this.book);
+    this.starting.shut = (id, made) => this.closing.shut(id, made);
     this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
     this.pictures = new PicPut({ gate: this.gate, dir: this.book.file("pictures"), now: this.d.now, log: this.d.log, ...d.pictures });
     this.lives.pictures = this.starting.pictures = this.reads.chats.pictures = this.pictures; // who hands them to an agent, and who shows them again
