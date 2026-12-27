@@ -10,7 +10,9 @@
 
 import fs from "node:fs";
 import { AlertBook } from "./alertbook.js";
-import { mark, tidy, plan, sent, rungAll, nextC } from "./alertfacts.js";
+import { mark, tidy, plan, sent, counted, rungAll, nextC, whose } from "./alertfacts.js";
+import { AlertItems } from "./alertitems.js";
+import { AlertDesk, heldBack } from "./alertdesk.js";
 import { newKey, seal, body, testBody, wordsOf, short } from "./alertseal.js";
 import { Sender, sweep } from "./alertsend.js";
 import { onList } from "./book.js";
@@ -24,8 +26,10 @@ const HOLD = 5000;         // how long a ring waits for its words in all, else i
 const LAST = 1500;         // at the end, how long a message on its way gets, so that what Google took is written down
 const PATIENCE = 4000;     // how long a phone's call waits for Google's four values, or for a message on its way
 const AGAIN = 5000;        // until what waits is asked for again when it couldn't be told, and between two looks at the files
-const ASKS = 10000;        // how long a phone that watches gets to ask by itself, before Google brings it a state
+const ASKS = 5000;         // how long a phone that watches gets to ask by itself, before Google brings it a state
 const SWEEP = 2 * 60000;    // after the start, until it's looked once more for what a signing that was cut left
+const SLEPT = 60000;       // a look that comes so much late: the Mac was asleep
+const SETTLE = 15000;      // after that nothing is sent for this long: there's no network yet, and what's dealt with isn't known
 const SILENT = 5 * 60000;  // Google without an answer for this long is a trouble; before that it's a hiccup
 // The sender's words that a phone hears as another one.
 const HEARD = { keychain: "key", project: "denied" };
@@ -36,6 +40,10 @@ const within = (promise, ms, late = null) => { let t; return Promise.race([promi
 const said = (e) => e?.code ?? e?.name ?? "?"; // never an error's own text: it may quote what it was about
 const isBool = (x) => typeof x === "boolean";
 const keyOf = (id, made) => `agent ${id} ${made}`;
+const asksOf = (x) => x.what === "agent" && x.is === "asks"; // it has words on a screen
+
+// Not found, and its workspace's list isn't read yet: that isn't "gone".
+const unreadIn = (now, x) => x.kind === "specs" && now.unread.includes(x.ws);
 
 // What a phone may say of itself in `alerts_here`, each field by itself; anything else is no call of an app's.
 function fieldsOf(a) {
@@ -51,15 +59,20 @@ function fieldsOf(a) {
 
 export class Alerts {
   // file: alerts.json. home, own, google: what alertsend.js takes. reads, lives: reads.js and live.js. phones(): the list.
-  // refuses(id): why nothing may go to that phone, or null (worker.js, bars()). linesOf(id): its open lines. away(): whether the person is away from
-  // this Mac. Nobody looks yet, so they count as away, and `quiet` holds nothing back. times: for a test.
-  constructor({ file, home, own = false, google = null, reads, lives, phones, refuses, linesOf = () => [], away = () => true, now = Date.now, log = () => {}, times = {}, sender = null }) {
-    Object.assign(this, { home, reads, lives, phones, refuses, linesOf, away, now, log });
-    this.times = { gather: GATHER, reading: READING, more: MORE, hold: HOLD, last: LAST, sweep: SWEEP, patience: PATIENCE, again: AGAIN, asks: ASKS, ...times };
+  // refuses(id): why nothing may go to that phone, or null (worker.js, bars()). linesOf(id): its open lines. list: what waits
+  // (alertitems.js). desk: desk.js. times: for a test.
+  constructor({ file, home, own = false, google = null, reads, lives, phones, refuses, linesOf = () => [], list = null, desk, now = Date.now, log = () => {}, times = {}, sender = null }) {
+    Object.assign(this, { home, reads, lives, phones, refuses, linesOf, now, log });
+    this.list = list ?? new AlertItems({ reads });
+    this.desk = new AlertDesk({ ...(desk && { desk }), now, log });
+    this.times = { gather: GATHER, reading: READING, more: MORE, hold: HOLD, last: LAST, sweep: SWEEP, patience: PATIENCE, again: AGAIN, asks: ASKS, slept: SLEPT, settle: SETTLE, ...times };
     this.sender = sender ?? new Sender({ home, own, google, now, log });
     this.book = new AlertBook(file);
     this.s = null;            // all of alerts.json. It counts even when it couldn't be written: what rang doesn't ring twice
     this.items = [];          // what stands, each with its k and v, as mark() last said
+    this.dark = [];           // whose lists those are, as in a mark
+    this.held = [];           // the marks of what stood in a list that isn't read yet, which isn't "gone"
+    this.left = new Set();    // the keys of what's gone since then, and the phones that watch were told
     this.words = new Map();   // an item's key -> { stamp, ask, busy, end() }
     this.answered = new Set(); // the keys of what a phone answered since the last mark()
     this.gaps = 1;            // how many times nobody looked: before the start, while it's off or nobody is listened for, the engine gone
@@ -92,6 +105,7 @@ export class Alerts {
     this.load();
     this.see();
     this.changed();
+    if (this.s && !this.s.on) this.leaveAll(); // switched off, and the word didn't go through
   }
   load() {
     if (this.s) return true;
@@ -106,7 +120,8 @@ export class Alerts {
   drop(ids) { this.save({ phones: Object.fromEntries(Object.entries(this.s.phones).filter(([id]) => !ids.includes(id))) }); for (const m of [this.due, this.waits, this.asking, this.given, this.guests, this.barred]) for (const id of ids) m.delete(id); }
 
   // What's with Google already gets a moment to end. After that nothing here is written any more.
-  async stop() { this.stopped = true; clearTimeout(this.broom); this.rest(); await within(Promise.all(this.lanes.values()), this.times.last); this.shut = true; }
+  // off: Phone was switched off, so what stands on the phones is taken away if that goes so quickly.
+  async stop(off = false) { const last = off && this.on; this.stopped = true; clearTimeout(this.broom); this.rest(); if (last) this.leaveAll(); await within(Promise.all(this.lanes.values()), this.times.last); this.shut = true; }
   // Nothing more is looked at or sent. What has rung stays written down.
   rest() {
     this.gaps++;
@@ -116,17 +131,40 @@ export class Alerts {
     for (const w of this.words.values()) w.end();
     for (const m of [this.words, this.due, this.waits, this.asking, this.given, this.barred]) m.clear();
     this.items = [];
+    this.held = [];
+    this.left.clear();
+    this.hushed = this.recheck = this.first = null;
     this.trouble = null;
   }
   // Switched on or off on this Mac.
   set(on) {
     if (!this.load()) return false;
     this.save({ on });
-    if (!on) this.rest();
+    if (!on) { this.rest(); this.leaveAll(); }
     this.see();
     this.changed();
     return true;
   }
+
+  // Alerts are off on this Mac: each phone that has something standing gets one last state with nothing in it, and then nothing
+  // more. Without a net it's tried again (look()).
+  leaveAll() { for (const [id, p] of Object.entries(this.s.phones)) if (this.isOn(p) && this.ways) this.lane(id, () => this.leave(id)).catch((e) => this.log("the last alert wasn't sent:", said(e))); }
+  async leave(id) {
+    const p = this.s.phones[id];
+    if (this.on || !this.isOn(p) || !(p.stood || p.stateDue)) return;
+    let made = null;
+    const r = await this.sender.send(p.fid, () => {
+      made = null;
+      const is = this.s?.phones[id], at = this.now();
+      if (this.on || is?.fid !== p.fid || !this.isOn(is) || !this.stays(id)) return null;
+      made = { at, key: is.key, plan: { send: "state", c: nextC(is, at), list: [], rungs: {} } };
+      return { kind: "state", s: seal(body({ c: made.plan.c, at, bare: is.bare, list: [] }), is.key, id) };
+    });
+    this.after(id, p.fid, r, (is) => (made?.key === is.key ? sent(is, made.plan, made.at) : is));
+    if (!this.on && !this.stopped && r.why !== "google") this.waits.delete(id); // nothing that time alone puts right
+  }
+  // Whether it's still on the list. Not refuses(): with Phone switched off that says "off" of every one.
+  stays(id) { try { return this.phones().some((p) => p.id === id && onList(p)) && !["removed", "emptied"].includes(this.refuses(id)); } catch { return false; } }
 
   // Whether anything has to be sent to this phone at all.
   isOn(p) { return Boolean(p?.fid && p.key && p.may === true && !p.refused); }
@@ -146,11 +184,34 @@ export class Alerts {
     if (x === null || !this.on) return;
     this.guard();
     if (!Object.keys(this.s.phones).length) return;
-    try { for (const item of this.found() ?? []) this.read(item); } catch (e) { this.log("alerts:", said(e)); } // the words are on their way while the rest is gathered
+    // The words are on their way while the rest is gathered, and a phone that's there hears at once what's gone.
+    try { const now = this.found(); if (now) { for (const item of now.items) this.read(item); this.missed(now); } } catch (e) { this.log("alerts:", said(e)); }
     this.timer ??= setTimeout(() => { this.timer = null; this.round(); }, this.times.gather);
   }
+  missed(now) {
+    const is = new Set(now.items.map((x) => x.key)), gone = this.items.filter((x) => !is.has(x.key) && !unreadIn(now, x) && !this.left.has(x.key));
+    if (!gone.length) return;
+    for (const x of gone) this.left.add(x.key);
+    this.nudge();
+  }
+  // Those that watch ask by themselves, and get this long for it.
+  nudge() {
+    const now = this.now();
+    this.reads.gate.nudge("alerts");
+    for (const [id, p] of Object.entries(this.s.phones)) if (this.isOn(p) && !this.asking.has(id) && this.hears(id)) this.asking.set(id, { at: now + this.times.asks, set: now });
+  }
+
+  // Whether the Mac was asleep a moment ago. Then nothing is sent; look() goes on once it's over, with a new look at everything.
+  resting() {
+    const now = this.now();
+    if (this.beat !== undefined && now - this.beat > this.times.slept) { this.hushed = { at: now + this.times.settle, set: now }; this.desk.forget(); }
+    this.beat = now;
+    return Boolean(this.hushed) && !this.over(this.hushed);
+  }
+
   async round() {
     try {
+      if (this.resting()) return;
       if (!await this.refresh() || !this.on) return;
       for (const id of Object.keys(this.s.phones)) this.push(id);
     } catch (e) { this.log("alerts:", said(e)); this.unknown(); }
@@ -167,40 +228,40 @@ export class Alerts {
       await this.reads.sessionsNow();
       found = this.on ? this.found() : null;
       if (!found) { this.unknown(); return false; }
-      const busy = found.map((x) => this.read(x)).filter(Boolean);
+      const busy = found.items.map((x) => this.read(x)).filter(Boolean);
       if (i || !busy.length) break;
       await Promise.all(busy);
     }
     this.recheck = null;
-    const keys = new Set(found.map((x) => x.key));
+    this.first = found.again === null ? null : { at: found.again, set: this.now() };
+    const keys = new Set(found.items.map((x) => x.key));
     for (const [key, w] of this.words) if (!keys.has(key)) { w.end(); this.words.delete(key); }
-    const all = found.map((x) => { const ask = this.words.get(x.key)?.ask ?? null; return x.is === "asks" ? { ...x, sign: ask?.q ?? null, ...(ask && { ask }) } : x; });
-    const { marks, items } = mark(this.s.marks, all, this.now(), this.answered, this.marked !== this.gaps), was = JSON.stringify(this.items.map((x) => [x.k, x.v]));
+    const all = found.items.map((x) => { const ask = this.words.get(x.key)?.ask ?? null; return asksOf(x) ? { ...x, sign: ask?.q ?? null, ...(ask && { ask }) } : x; });
+    // A run's mark is kept for days, but not over its workspace being switched off: on again, what waits there is new.
+    const ons = new Set(this.reads.gate.look().on.map((w) => whose(w.id))), known = Object.fromEntries(Object.entries(this.s.marks).filter(([, m]) => m.kind !== "runs" || ons.has(m.w)));
+    const { marks, items, held = [] } = mark(known, all, this.now(), this.answered, this.marked !== this.gaps, found.unread), was = JSON.stringify(this.items.map((x) => [x.k, x.v]));
     if (this.guarded) this.marked = gaps; // else nobody hears what comes after this look
     this.answered = new Set();
     this.items = items;
+    this.held = held;
+    this.left.clear();
+    const dark = this.dark = found.unread.map(whose);
     const phones = Object.fromEntries(Object.entries(this.s.phones).map(([id, p]) => {
-      const { later, ...rest } = tidy(p, marks);
-      return [id, later ? { ...rungAll(rest, items), c: rest.c ?? 0 } : rest]; // turned on while nobody could tell what waits
+      const { later, ...rest } = tidy(p, marks), left = later === true ? dark : (later ?? []).filter((w) => dark.includes(w)); // turned on while nobody could tell what waits
+      const is = later === true ? { ...rungAll(rest, items), c: rest.c ?? 0 } : later ? counted(rest, items.filter((x) => x.kind === "specs" && later.includes(whose(x.ws)) && !left.includes(whose(x.ws)))) : rest;
+      return [id, left.length ? { ...is, later: left } : is];
     }));
     this.save({ marks, phones }); // before anything is sent (alertfacts.js says why)
-    if (was !== JSON.stringify(items.map((x) => [x.k, x.v]))) this.reads.gate.nudge("alerts");
+    if (was !== JSON.stringify(items.map((x) => [x.k, x.v]))) this.nudge();
     return true;
   }
 
-  // The agents that wait, as they're known at this moment, or null while they aren't.
+  // All that waits, as it's known at this moment: { items, unread, again } (alertitems.js), or null while it isn't.
   found() {
-    const { gate, engine, homes, sessions, needs } = this.reads, now = gate.look();
+    const { gate, engine, homes, sessions } = this.reads, now = gate.look();
     if (engine.state !== "running" || !now.sure || !homes.known(now.all) || !sessions.seen()) return null;
-    const names = new Map(now.on.map((w) => [w.id, w.name]));
-    return needs.waiting(now.on, now).waits.filter((x) => x.kind === "agent").flatMap((x) => {
-      const r = this.record(x.ws, x.id, x.made), is = { asks: "asks", error: "failed" }[r?.state];
-      return is ? [{ key: keyOf(x.id, x.made), kind: "asks", what: "agent", is, ws: x.ws, place: names.get(x.ws), name: x.title, since: r.since, to: { kind: "session", ws: x.ws, session: x.id, made: x.made }, turn: r.turn, sign: is === "failed" ? String(r.since) : null, stamp: this.stamp(r) }] : [];
-    });
+    return this.list.items(now.on, this.now());
   }
-  record(ws, id, made) { return (this.reads.sessions.by.get(ws) ?? []).find((r) => r.id === id && r.made === made) ?? null; }
-  // All the engine says of its question. The same again: there's nothing new to read.
-  stamp(r) { return JSON.stringify([r.state, r.ask, r.line, r.since, r.turn]); }
 
   // --- the words ---
 
@@ -209,7 +270,7 @@ export class Alerts {
   // It goes the way a phone's own `asks` goes, so its `q` is the one the app gets for that call. The line isn't one: it only
   // has an end, and without that the session would be watched for as long as an answer counts.
   read(item) {
-    if (item.is !== "asks") return null;
+    if (!asksOf(item)) return null;
     const had = this.words.get(item.key);
     if (had?.stamp === item.stamp) return had.busy;
     had?.end();
@@ -250,45 +311,54 @@ export class Alerts {
   later(map, id, ms) { map.set(id, { at: this.now() + ms, set: this.now() }); }
   // A clock that was set back makes no wait longer.
   over(d) { const now = this.now(); return !d || now >= d.at || now < d.set; }
-  next(id, at) { if (at === null) this.due.delete(id); else this.due.set(id, { at, set: this.now() }); }
+  // held: something doesn't ring only because somebody is at the Mac.
+  next(id, at, held = false) { if (held) at = Math.min(at ?? Infinity, this.desk.next()); if (at === null) this.due.delete(id); else this.due.set(id, { at, set: this.now() }); }
 
   async one(id) {
-    const p = this.on ? this.s.phones[id] : null, now = this.now();
-    if (!this.isOn(p) || !this.ways) return;
-    const first = plan(p, this.items, { now, away: this.away() });
-    if (!first.send) { this.next(id, first.again); this.asking.delete(id); if (!this.sender.ready()) this.trouble = null; return this.tell(); }
+    let p = this.on ? this.s.phones[id] : null;
+    if (!this.isOn(p) || !this.ways || this.resting()) return;
+    // Whether somebody is at the Mac is only asked where it makes a difference.
+    const quiet = this.over(this.waits.get(id)) && heldBack(p, this.items, this.now()), away = quiet && await this.desk.away(), now = this.now();
+    p = this.on ? this.s.phones[id] : null;
+    if (!this.isOn(p)) return;
+    const first = plan(p, this.items, { now, away, held: this.stillHeld() });
+    if (!first.send) { this.next(id, first.again, quiet && !away); this.asking.delete(id); if (!this.sender.ready()) this.trouble = null; return this.tell(); }
     if (!this.over(this.waits.get(id))) return;
     // Silent, and the app is there and heard that something changed: it asks by itself. One that has rung is followed by a state
     // all the same, since nobody here knows whether the app was in front.
     if (first.send === "state" && !(p.stateDue <= now && p.stateDue !== null) && this.hears(id)) {
-      const since = this.asking.get(id) ?? { at: now + this.times.asks, set: now };
-      this.asking.set(id, since);
+      let since = this.asking.get(id);
+      if (!since) { this.asking.set(id, since = { at: now + this.times.asks, set: now }); this.nudgeOne(id); }
       if (!this.over(since)) return this.next(id, since.at);
       // It did ask, but nobody knows whether the answer came through: told once more, its next call says so.
       const given = this.given.get(id);
-      if (given?.c === p.c && !given.again) { given.again = true; this.awaits(id, now); for (const l of this.linesOf(id) ?? []) this.reads.gate.nudge("alerts", null, l); return; }
+      if (given?.c === p.c && !given.again) { given.again = true; this.awaits(id, now); this.nudgeOne(id); return; }
     }
     this.asking.delete(id);
     this.due.delete(id);
     let made = null;
     const r = await this.sender.send(p.fid, async () => {
       made = null;
+      // Google's key may have taken a while: somebody may be at the Mac by now, or it slept.
+      const is0 = this.s?.phones[id], quiet = Boolean(is0) && heldBack(is0, this.items, this.now()), away = quiet && await this.desk.away();
       const items = await this.still();
+      if (this.resting()) return null;
       const is = this.s?.phones[id], at = this.now();
       if (!items) { this.unknown(); return null; }
       if (!this.on || is?.fid !== p.fid || !this.isOn(is)) return null;
       if (!this.lets(id)) { this.barred.add(id); return null; }
-      const now = plan(is, items, { now: at, away: this.away() });
-      if (!now.send) { this.next(id, now.again); return null; }
-      made = { plan: now, at, key: is.key };
-      return { kind: now.send, s: seal(body({ c: now.c, at, n: now.n, many: now.many, bare: is.bare, list: now.list, log: this.log }), is.key, id) };
+      const now = plan(is, items, { now: at, away, held: this.stillHeld() });
+      if (!now.send) { this.next(id, now.again, quiet && !away); return null; }
+      made = { plan: now, at, key: is.key, held: quiet && !away };
+      return { kind: now.send, s: seal(body({ c: now.c, at, n: now.n, many: now.many, bare: is.bare, list: now.list, also: now.also, log: this.log }), is.key, id) };
     });
     this.after(id, p.fid, r, (is) => {
       if (made?.key !== is.key) return is; // turned on anew meanwhile
-      this.next(id, made.plan.again);
+      this.next(id, made.plan.again, made.held);
       return sent(is, made.plan, made.at);
     });
   }
+  nudgeOne(id) { for (const l of this.linesOf(id) ?? []) this.reads.gate.nudge("alerts", null, l); }
   awaits(id, now) { const at = now + this.times.asks; this.asking.set(id, { at, set: now }); this.next(id, at); }
   // What became of a message. One that Google took while this was stopped counts, too, or the next worker rings for it again.
   after(id, fid, r, done) {
@@ -302,7 +372,7 @@ export class Alerts {
       if (p?.fid === fid) this.put(id, { ...p, refused: r.why });
       this.guard();
     } else if (r.why) {
-      this.trouble = { why: r.why, since: this.trouble?.why === r.why ? this.trouble.since : this.now() };
+      if (this.on) this.trouble = { why: r.why, since: this.trouble?.why === r.why ? this.trouble.since : this.now() };
       this.later(this.waits, id, r.again ?? 60000);
       this.next(id, this.waits.get(id).at);
     }
@@ -320,26 +390,29 @@ export class Alerts {
   // Whether it has a line open that hears of alerts.
   hears(id) { const { gate } = this.reads; return [...this.linesOf(id) ?? []].some((l) => !l.over && gate.watching.has(l) && gate.hears(l, "alerts", null)); }
 
-  // What of the items still stands, looked at now: its workspace is on, the session is there and in it, and it still waits.
-  // null: that can't be told. Nothing here waits after the last look.
+  // What of the items still stands, looked at now: its workspace is on, a session is there and in it, and it still waits. null:
+  // that can't be told. Nothing here waits after the last look.
   async still() {
     const { gate, engine, sessions } = this.reads;
     for (let i = 0; i < 5; i++) {
-      const now = gate.look(), on = new Set(now.on.map((w) => w.id));
       if (engine.state !== "running") return null;
-      const at = now.sure ? this.items.map((x) => (on.has(x.ws) ? sessions.at(x.to.session, x.to.made) : null)) : [undefined];
-      if (!at.includes(undefined)) return this.items.flatMap((x, n) => {
-        if (at[n]?.ws !== x.ws) return [];
-        const r = this.record(x.ws, x.to.session, x.to.made);
-        if (!r || this.stamp(r) === x.stamp) return [x];
-        if (r.state !== "asks" && r.state !== "error") return [];
-        const { ask: _old, ...rest } = x; // it asks something else by now: these words would be wrong, and the next round has the new ones
-        return [rest];
-      });
+      const now = this.found(), on = new Set(gate.look().on.map((w) => w.id)), at = this.items.map((x) => (x.what === "agent" && on.has(x.ws) ? sessions.at(x.to.session, x.to.made) : null));
+      if (now && !at.includes(undefined)) {
+        const is = new Map(now.items.map((x) => [x.key, x]));
+        return this.items.flatMap((x, n) => {
+          const y = is.get(x.key);
+          if (!y && on.has(x.ws) && unreadIn(now, x)) return [x];
+          if (!y || y.ws !== x.ws || y.is !== x.is || (x.what === "agent" && at[n]?.ws !== x.ws)) return [];
+          // It asks something else by now: the words would be wrong, and the next round has the new ones.
+          return [{ ...y, k: x.k, v: x.v, ...(x.ask && y.stamp === x.stamp && { ask: x.ask }) }];
+        });
+      }
       await this.reads.ready();
     }
     return null;
   }
+  // Of what stood in the lists that aren't read: only what's in a workspace that's on now.
+  stillHeld() { const on = new Set(this.reads.gate.look().on.map((w) => whose(w.id))); return this.held.filter((x) => on.has(x.w)); }
 
   // A message that changes nothing, to see that alerts come through. `why` when it didn't go: a word of the sender's, or off,
   // phone (it never turned them on), changed (it said another address meanwhile), not-on, emptied, removed, phones-off.
@@ -380,11 +453,16 @@ export class Alerts {
 
   // Each second, from the worker's look.
   look() {
-    if (!this.on) return void (this.s || this.load());
+    const rests = this.resting();
+    if (!this.on) return this.lookOff();
     this.guard();
+    if (rests) return;
+    if (this.hushed) { this.hushed = null; this.files = null; this.changed(); }
     for (const map of [this.due, this.waits]) for (const [id, d] of [...map]) if (this.over(d)) { map.delete(id); this.push(id); }
     if ([...this.barred].some((id) => this.lets(id))) { this.barred.clear(); this.changed(); }
+    // Asked again: it couldn't be told, or an agent has been done for a minute.
     if (this.recheck && this.over(this.recheck)) { this.recheck = null; this.changed(); }
+    if (this.first && this.over(this.first)) { this.first = null; this.changed(); }
     if (this.over(this.files)) {
       this.files = { at: this.now() + this.times.again, set: this.now() };
       // What no watch tells of: a workspace was switched, something was closed in the Mac's bell, a phone may have alerts again.
@@ -393,6 +471,10 @@ export class Alerts {
       const now = this.reads.gate.look(), text = JSON.stringify([bell, now.on.map((w) => w.id), Object.keys(this.s.phones).filter((id) => this.lets(id))]);
       if (now.sure && text !== this.seen) { this.seen = text; this.changed(); }
     }
+  }
+  lookOff() {
+    if (this.stopped || !this.load()) return;
+    for (const [id, d] of [...this.waits]) if (this.over(d)) { this.waits.delete(id); this.lane(id, () => this.leave(id)).catch(() => {}); }
   }
   // Every 10 seconds: a phone that isn't on the list any more loses its address and its key, and it's seen whether the secrets
   // are there. One that's back counts at once.
@@ -439,7 +521,7 @@ export class Alerts {
     const { kinds, off, quiet, bare, may, held, slowed } = p ?? {}, same = !p?.project || !google || p.project === this.nameOf(google);
     const all = { ...none, ...how, google, mine: p && { on: this.isOn(p) && same, kinds, off, quiet, bare, may, held, slowed }, last: p?.last ?? null, refused: p?.refused === "address" ? "address" : null };
     if (!items) return { ...all, n: is.c ?? 0 }; // nobody can tell what stands: that says nothing of what the phone shows
-    const stands = plan({ ...is, fid: "-", key: "-", may: true, quiet: false }, items.filter((x) => ids.has(x.ws)), { now, away: true });
+    const stands = plan({ ...is, fid: "-", key: "-", may: true, quiet: false }, items.filter((x) => ids.has(x.ws)), { now, away: true, held: this.stillHeld() });
     let c = is.c ?? 0;
     const { stood } = sent({ ...is }, { ...stands, send: "state", c }, now);
     const known = stood === (is.stood ?? ""), given = this.given.get(id);
@@ -451,7 +533,7 @@ export class Alerts {
         if (!known) { this.given.set(id, { c, stood, again: false }); this.awaits(id, now); }
       }
     }
-    return { ...all, n: c, stands: since === c ? null : body({ c, at: now, n: stands.n, bare: bare === true, list: stands.list.map((x) => ({ ...x, ring: false })), log: this.log }) };
+    return { ...all, n: c, stands: since === c ? null : body({ c, at: now, n: stands.n, bare: bare === true, also: stands.also, list: stands.list.map((x) => ({ ...x, ring: false })), log: this.log }) };
   }
 
   async here(phone, a) {
@@ -459,7 +541,8 @@ export class Alerts {
     if (!this.load()) throw no("failed", "alerts.json can't be read");
     const { state } = this.is();
     if (state === "off" || state === "setup") return not(state);
-    const name = this.nameOf(await this.values()), known = a.fresh ? await this.refresh().catch(() => false) : true;
+    const more = (p) => Boolean(p?.key) && (KINDS.some((n) => set.kinds[n] && p.kinds?.[n] === false) || (p.off ?? []).some((w) => !set.off.includes(w)));
+    const name = this.nameOf(await this.values()), known = a.fresh || more(this.s.phones[id]) ? await this.refresh().catch(() => false) : true;
     if (!this.on) return not("off");
     if (!this.knows(id)) throw no("removed");
     const was = this.s.phones[id];
@@ -467,17 +550,24 @@ export class Alerts {
     if (a.fresh) {
       // Whatever waits counts as rung: the person has the phone in their hand.
       key = newKey();
-      p = { ...rungAll({ last: null, burst: was?.burst ?? null }, this.items), ...set, key, project: name, refused: null, ...(!known && { later: true }) };
+      p = { ...rungAll({ last: null, burst: was?.burst ?? null }, this.items), ...set, key, project: name, refused: null, ...(!known ? { later: true } : this.dark.length && { later: this.dark }) };
       for (const m of [this.due, this.waits, this.asking, this.given, this.guests]) m.delete(id);
     } else {
       if (!was?.key || (was.project && name && was.project !== name)) return not("fresh");
       if (was.bare !== set.bare) this.given.delete(id);
       p = { ...was, ...set, project: was.project ?? name, refused: null, ...(was.bare !== set.bare && { stood: "-" }) }; // each entry looks different now
+      if (more(was)) p = this.shown(was, p);
     }
     this.put(id, p);
     this.guard();
     this.changed();
     return { is: this.isOn(p) ? "on" : "off", key };
+  }
+
+  // A kind or a workspace was turned on on the phone itself: what waits there counts as rung, the person is in the app.
+  shown(was, p) {
+    const all = (x) => plan({ ...x, fid: "-", key: "-", may: true }, this.items, { now: this.now(), away: false }).list, had = new Set(all(was).map((x) => x.k));
+    return { ...counted(p, all(p).filter((x) => !had.has(x.k))), ...(p.later !== true && this.dark.length && { later: [...new Set([...(p.later ?? []), ...this.dark])] }) };
   }
 
   off(phone) {

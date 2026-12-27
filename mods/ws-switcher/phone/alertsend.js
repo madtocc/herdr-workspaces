@@ -141,9 +141,22 @@ export class Sender {
 
   #slip() { return this.#hold("keychain", Math.min(LONG, MIN * 2 ** this.slips++)); }
 
+  // The clock goes on while the Mac sleeps: one that fell asleep in the middle of this finds the limit over on waking, or
+  // reads what was signed hours ago. Neither says anything of the Keychain, so it's done again at once.
+  async #run(what) {
+    for (let n = 1; ; n++) {
+      const from = this.now(), { slips } = this;
+      let made = null, bad = null;
+      try { made = await this.#once(what); } catch (e) { bad = e; }
+      if (n < 3 && this.now() - from > this.limit + 5 * S) { this.held = null; this.slips = slips; continue; }
+      if (bad) throw bad;
+      return made;
+    }
+  }
+
   // Runs one of command()'s and answers what it printed. It and all it starts end within `limit`, also when macOS waits
   // for somebody to press a button: `security` would wait for ever.
-  async #run(what) {
+  async #once(what) {
     let tmp;
     try { tmp = fs.mkdtempSync(path.join(os.tmpdir(), FOLDER)); } catch { throw this.#slip(); }
     // A made-up home never asks this Mac's Keychain.

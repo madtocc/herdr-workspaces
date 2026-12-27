@@ -1,5 +1,6 @@
 // Awake with no phone there, for alerts: the engine's connections and the watch on the workspaces stay open, and whoever
-// asked for it hears when what waits may have changed. All else that reads.js has sleeps until a phone comes.
+// asked for it hears when what waits may have changed. Specs, runs and the bell are alertawake.js'. All else that reads.js has
+// sleeps until a phone comes.
 //
 // The engine tells of every title, and a working agent's turns each second. So of the terminals one word is made: which of
 // them ask, stopped with an error, or finished unseen. The same word as before: nothing more is done.
@@ -9,6 +10,8 @@ const LATER = 1000;
 
 // What waits among the terminals, as a word that only counts as the same or another one. Another machine's ("name/t7") aren't
 // this Mac's, and one that ended waits for nobody. Behind a gap in what was heard (era) it's another word in any case.
+// One without the label herdr.seen never had anybody look. Whoever started a helper is done only once that one stopped, so whether
+// a helper is at work counts, and since when it isn't.
 // Where it says it is counts too: one that asks may be moved, and a new one is told of before its space is.
 export function wordOf({ era, terminals, spaces }) {
   const all = [], place = (l) => [l["ws.drawer"], l["ws.run"], l["herdr.space"], (spaces ?? []).some((s) => s.id === l["herdr.space"])];
@@ -16,7 +19,8 @@ export function wordOf({ era, terminals, spaces }) {
     if (!t.live || t.id.includes("/") || !t.status?.state) continue;
     const { state, kind, msg } = t.status, seen = t.labels["herdr.seen"];
     if (state === "blocked" || state === "error") all.push(JSON.stringify([t.id, t.made, state, kind, msg, t.turn, t.at, ...place(t.labels)]));
-    else if (state !== "working" && /^\d+$/.test(seen ?? "") && t.turn > Number(seen)) all.push(JSON.stringify([t.id, t.made, "finished", t.turn, ...place(t.labels)]));
+    else if (state !== "working" && (/^\d+$/.test(seen ?? "") ? t.turn > Number(seen) : seen === undefined && t.turn > 0)) all.push(JSON.stringify([t.id, t.made, "finished", t.turn, ...place(t.labels)]));
+    if (t.parent) all.push(JSON.stringify([t.id, t.made, "helper", state === "working" || state === "blocked" ? null : t.at]));
   }
   return `${era} ${all.sort().join("\n")}`;
 }
@@ -34,8 +38,10 @@ export class Guard {
     const { reads } = this;
     clearTimeout(this.later);
     Object.assign(this, { fn: fn ?? null, said: undefined, empty: true, held: false });
-    if (!this.on) { if (!reads.on) { reads.shut(); reads.sessions.forget(); } return; }
+    reads.awake.stop();
+    if (!this.on) { if (!reads.on) { reads.papers.stop(); reads.shut(); reads.sessions.forget(); } return; }
     reads.open();
+    reads.awake.start();
     reads.homes.look().then(() => reads.moved());
   }
 
@@ -95,8 +101,15 @@ export class Guard {
   // The last phone is gone, and the lists with it: they're filled again, and that alone is nothing to tell.
   emptied() { this.empty = true; this.heard(); }
 
+  // The first word waits until the lists were read (alertawake.js). That the engine is gone doesn't.
   tell(word) {
     this.said = word;
+    if (word === null || this.reads.awake.open()) this.call();
+  }
+  // Nothing before the engine has answered: its first word is told then.
+  call() {
+    const word = this.said;
+    if (!this.on || word === undefined) return;
     const failed = (e) => this.reads.log("telling what waits:", String(e?.stack ?? e).slice(0, 1000));
     try { Promise.resolve(word === null ? this.fn(null) : this.fn()).catch(failed); } catch (e) { failed(e); }
   }

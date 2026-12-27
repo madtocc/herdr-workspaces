@@ -45,19 +45,23 @@ function entry(x, bare) {
 const size = (x) => Buffer.byteLength(JSON.stringify(x));
 
 // list: all that stands. What's in neither `list` nor `also` is gone for the phone, so to fit, words go first, then
-// entries, which leave their key in `also`, each time the last one. Keys go only when even they alone are too many
-// (about 190), and then log hears how many. n: how many stand in all, said also of those.
-export function body({ c, at, list, n = list.length, many = false, bare = false, log = () => {} }) {
+// entries, which leave their key in `also`, each time the last one. The first one, which rings, keeps its words for as long as
+// anything else can go: with a dozen things waiting no question would ever have any. Keys go only when even they alone are too many
+// (about 190), and then log hears how many. also: keys of what stands though nobody can say more of it now. n: how many stand in all, said also of those.
+export function body({ c, at, list, also = [], n = list.length, many = false, bare = false, log = () => {} }) {
   const entries = [...list].sort((a, b) => (b.ring === true) - (a.ring === true) || b.since - a.since).map((x) => entry(x, bare));
   const made = { v: 1, c, at, n, many, bare, list: [], also: [] };
-  const sizes = entries.map(size), keys = entries.map((x) => size(x.k)), sum = (all) => all.reduce((s, x) => s + x + 1, 0);
+  const sizes = entries.map(size), names = [...entries.map((x) => x.k), ...also], keys = names.map(size), sum = (all) => all.reduce((s, x) => s + x + 1, 0);
   // A comma for each is one too many where there's any at all.
   const fits = () => size(made) + sum(sizes) - (sizes.length > 0) + sum(keys.slice(sizes.length)) - (keys.length > sizes.length) <= MOST;
-  for (let i = entries.length - 1; i >= 0 && !fits(); i--) if (entries[i].ask) { delete entries[i].ask; sizes[i] = size(entries[i]); }
-  while (sizes.length && !fits()) sizes.pop();
+  const wordless = (i) => { if (entries[i]?.ask) { delete entries[i].ask; sizes[i] = size(entries[i]); } };
+  for (let i = entries.length - 1; i > 0 && !fits(); i--) wordless(i);
+  while (sizes.length > 1 && !fits()) sizes.pop();
+  if (!fits()) wordless(0);
+  if (!fits()) sizes.pop();
   while (keys.length && !fits()) keys.pop();
-  if (keys.length < entries.length) log(`${entries.length - keys.length} of ${entries.length} things that wait don't fit into an alert`);
-  return { ...made, list: entries.slice(0, sizes.length), also: entries.slice(sizes.length, keys.length).map((x) => x.k) };
+  if (keys.length < names.length) log(`${names.length - keys.length} of ${names.length} things that wait don't fit into an alert`);
+  return { ...made, list: entries.slice(0, sizes.length), also: names.slice(sizes.length, keys.length) };
 }
 export const testBody = (c, at) => ({ v: 1, c, at, test: true });
 

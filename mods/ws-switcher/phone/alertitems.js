@@ -1,0 +1,121 @@
+// Everything a phone may ring for, as items (alertfacts.js says what one is): agents that ask or stopped with an error, specs and
+// decisions to answer, runs that failed or need the person, and agents that have been done for a minute while nobody looked.
+// One rule with Needs you: it's all taken from needs.js, so what's in a workspace that's off or was closed in the bell isn't here.
+// Only when an agent counts as done is told apart here, because Needs you shows that at once and a phone rings for it later.
+//
+// It's asked right before each message is sealed, so nothing in it is waited for. The only things remembered are who started whom
+// and which helpers were at work at the last look, because an ended terminal says neither.
+
+import * as F from "../specfacts.js";
+import { short } from "./alertseal.js";
+
+const MINUTE = 60000;  // done for this long, and nobody looked
+const STEPS = 20;      // up from a helper to those that started it
+const QUESTIONS = 50;  // of one spec
+const FAILED = ["failed", "check_failed", "timed_out", "no_outcome"], ASKS = ["needs_you", "needs_auth", "waiting"]; // "missed": nothing ran and nothing failed
+
+const isAgent = (t) => Boolean(t.status?.state || t.coder);
+const atWork = (t) => t.live && ["working", "blocked"].includes(t.status?.state);
+const nameOf = (id, made) => `${id} ${made}`;
+// The questions of a spec that nobody has answered yet, each by its own words. Their number and the options aren't in it.
+const questionsOf = (text) => F.parseSpec(text).open.filter((q) => !q.answer).slice(0, QUESTIONS).map((q) => short(q.text, 8));
+
+export class AlertItems {
+  constructor({ reads }) { Object.assign(this, { reads, up: new Map(), busy: new Map() }); }
+
+  // on: the workspaces that are on, as gate.look() says at this moment; now: ms. Answers { items, unread, again }. unread: the
+  // workspaces whose specs and decisions aren't known now. again: when the next agent will have been done for a minute, or null.
+  items(on, now) {
+    const { needs, papers, sessions } = this.reads, { waits, finished } = needs.waiting(on), { ran, runs } = needs.bell(on, waits);
+    const names = new Map(on.map((w) => [w.id, w.name])), records = new Map(on.flatMap((w) => (sessions.by.get(w.id) ?? []).map((r) => [nameOf(r.id, r.made), r])));
+    const item = (kind, what, is, x, more) => ({ key: `${what} ${x.ws}/${x.id}`, kind, what, is, ws: x.ws, place: names.get(x.ws), name: x.title, since: x.since ?? null, turn: 0, sign: null, ...more });
+    const items = [];
+    for (const x of waits) {
+      if (x.kind === "agent") { const r = records.get(nameOf(x.id, x.made)), is = r?.state === "error" ? "failed" : r?.state === "asks" || x.ask ? "asks" : null; if (is && r) items.push(this.agent(item, "asks", is, x, r, is === "failed" ? String(r.since) : null)); }
+      else if (x.kind === "questions") items.push(item("specs", "spec", "questions", x, { count: x.n, to: { kind: "round", ws: x.ws, item: x.id }, qs: this.questions(on, x) }));
+      else items.push(item("specs", x.kind, "accept", x, { to: { kind: "item", of: x.kind, ws: x.ws, item: x.id }, sign: x.since == null ? null : String(x.since) }));
+    }
+    for (const x of ran) {
+      const is = FAILED.includes(x.status) ? "failed" : ASKS.includes(x.status) ? "asks" : null;
+      if (is) items.push(item("runs", "run", is, { ...x, title: x.name }, { ...this.ofRun(x), to: { kind: "needs" } }));
+    }
+    const { done, again } = this.done(on, now, finished, ran, runs);
+    for (const [x, r] of done) items.push(this.agent(item, "done", "done", x, r, String(r.turn)));
+    return { items, unread: on.filter((w) => !papers.isRead(w.id)).map((w) => w.id), again };
+  }
+
+  // stamp: all the engine says of its question. The same again: there's nothing new to read on its screen (alerts.js).
+  agent(item, kind, is, x, r, sign) {
+    return item(kind, "agent", is, { ...x, since: x.since ?? r.since }, { key: `agent ${nameOf(x.id, x.made)}`, to: { kind: "session", ws: x.ws, session: x.id, made: x.made }, turn: r.turn, sign, stamp: JSON.stringify([r.state, r.ask, r.line, r.since, r.turn]) });
+  }
+  // A run that's kept from starting by the same thing as the time before (its check fails again, nobody allowed it yet) is logged
+  // anew each time, with `times` one higher, and it's one alert: its key is the automation's, and its sign is when the first of them
+  // was (none when an older runner didn't write that down): after it was well for a while it's another one, whoever saw that.
+  // Any other run has an id of its own.
+  ofRun(x) {
+    return x.times === null ? { key: `run ${x.key}`, sign: x.status } : { key: `run ${x.ws}/${x.name}`, sign: x.first == null ? null : `${x.status} ${x.first}` };
+  }
+  // null: its file can't be read now, which says nothing of what's asked in it.
+  questions(on, x) {
+    const s = this.reads.papers.of(on.find((w) => w.id === x.ws)).specs.find((s) => s.r.id === x.id);
+    return s?.file ? this.reads.needs.file(s.file, questionsOf) : null;
+  }
+
+  // --- agents that are done ---
+
+  // The finished ones, and those that never had anybody look: with the window closed no session gets the label herdr.seen, and
+  // without it one reads as idle. Not one that a run's row stands for, nor one that an agent started.
+  done(on, now, finished, ran, runs) {
+    const { needs, sessions, engine } = this.reads, { dismissed } = needs.store(), told = new Set(finished.map((x) => nameOf(x.id, x.made))), all = this.family(engine.terminals);
+    const busy = new Map(), done = [];
+    let again = null;
+    for (const w of on) for (const r of sessions.by.get(w.id) ?? []) {
+      const t = engine.terminals.get(r.id);
+      if (!t?.live || t.made !== r.made) continue;
+      if (!told.has(nameOf(r.id, r.made)) && !(r.state === "idle" && r.turn > 0 && r.seen === null && t.labels["herdr.seen"] === undefined && !this.closed(dismissed, `agent:${r.id}`, ":done", r.since))) continue;
+      const mine = runs.filter((x) => x.terminal === r.id);
+      if (ran.some((x) => x.terminal === r.id) || mine.some((x) => this.closed(dismissed, `run:${x.id}`, "", r.since))) continue;
+      if (!mine.length && this.isHelper(t)) continue;
+      const from = this.since(r, all.get(r.id) ?? [], busy, now);
+      if (from === null) continue;
+      const due = Math.min(from, now) + MINUTE; // a time to come is from before the clock went back
+      if (due <= now) done.push([{ ws: w.id, id: r.id, made: r.made, title: r.name, since: from }, r]); else again = Math.min(again ?? due, due);
+    }
+    this.busy = busy;
+    return { done, again };
+  }
+  // Closed in the bell since then, under a key with this beginning and end.
+  closed(dismissed, from, end, since) { return Object.entries(dismissed).some(([k, at]) => (k === from || k.startsWith(`${from}:`)) && k.endsWith(end) && at >= (since ?? 0)); }
+
+  // Whether an agent started it. A shell that's still there is the person's own; one that's gone was somebody's who isn't known.
+  isHelper(t) { const from = t.parent ? this.reads.engine.terminals.get(t.parent) : null; return Boolean(t.parent) && (!from?.live || isAgent(from)); }
+
+  // Whom each terminal started, and whom those did, also through one that's gone. Another machine's ("name/t7") aren't this Mac's.
+  family(terminals) {
+    const mine = [...terminals.values()].filter((t) => !t.id.includes("/")), up = new Map(), all = new Map();
+    for (const t of mine) this.up.set(t.id, t.parent);
+    for (const t of mine) {
+      const over = new Set([t.id]);
+      for (let id = t.id; this.up.has(id) && over.size <= STEPS; ) {
+        const from = this.up.get(id);
+        up.set(id, from);
+        if (!from || over.has(from)) break;
+        over.add(from);
+        all.set(from, [...(all.get(from) ?? []), t]);
+        id = from;
+      }
+    }
+    this.up = up; // what no terminal that's there leads to is forgotten
+    return all;
+  }
+  // Since when it's done: since it stopped, or since the last of its helpers did. null: one is still at work, or asks.
+  since(r, helpers, busy, now) {
+    const key = nameOf(r.id, r.made), at = helpers.filter(atWork).map((t) => nameOf(t.id, t.made));
+    if (at.length) { busy.set(key, { at }); return null; }
+    const last = this.busy.get(key), here = new Map(helpers.filter((t) => t.live).map((t) => [nameOf(t.id, t.made), t.at ?? 0]));
+    // One that ended at its work doesn't say when: that was between the last look and this one.
+    const ended = last?.at?.some((k) => !here.has(k)) ? now : last?.ended ?? 0;
+    if (ended) busy.set(key, { ended });
+    return Math.max(r.since ?? 0, ended, ...here.values());
+  }
+}

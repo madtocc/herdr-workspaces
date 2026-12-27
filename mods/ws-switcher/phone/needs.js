@@ -13,6 +13,8 @@ import { inOwn } from "./setfacts.js";
 const ALIVE = 30000;  // the background runner's sign of life is older: what it last wrote may be old
 const MOST = 100;     // of each kind the phone only names
 const AGAIN = 60000;  // the cards are read again this often, whatever the watch said
+// Of a spec or a decision: whether waiting() has a use for it. It's asked with each change of an agent.
+const MAY_WAIT = ({ r, hand }) => r.status === "proposed" || (r.status === "shaping" && r.unanswered > 0) || (r.status === "accepted" && hand > 0);
 
 export class Needs {
   constructor({ home, appHome, reads }) { Object.assign(this, { home, appHome, reads, files: new Map(), cards: new Map(), first: {} }); }
@@ -82,7 +84,7 @@ export class Needs {
         if ((s.state === "asks" || s.state === "error") && !closed(s, `agent:${s.id}:null:blocked`, `sub:${s.id}:blocked`, `sub:${s.id}:error`)) waits.push({ kind: "agent", ws: w.id, id: s.id, made: s.made, title: s.name, ...(s.line ? { line: s.line } : {}), since: s.since });
         else if (s.state === "finished" && !closed(s, `agent:${s.id}:null:done`)) finished.push({ ws: w.id, id: s.id, made: s.made, name: s.name, since: s.since });
       }
-      const p = papers.of(w, now), row = (kind, r, more = {}) => waits.push({ kind, ws: w.id, id: r.id, title: r.title, since: r.since, ...more });
+      const p = papers.of(w, now, MAY_WAIT), row = (kind, r, more = {}) => waits.push({ kind, ws: w.id, id: r.id, title: r.title, since: r.since, ...more });
       byHand[w.id] = 0;
       for (const { r, hand } of p.specs) {
         if (r.group === "unreadable") continue;
@@ -93,26 +95,37 @@ export class Needs {
     return { waits, finished, byHand };
   }
 
-  answer(on) {
-    const { sessions, papers, engine, gate } = this.reads, now = gate.look(), store = this.store(), gone = I.agentDismissals(store.dismissed);
-    const features = this.file(`${this.home}/.herdr/settings.jsonc`, (t) => parseJsonc(t)?.features, {}), { waits, finished, byHand } = this.waiting(on, now), tries = {};
-    for (const w of on) {
-      const n = byHand[w.id] + (features.board === false ? 0 : this.toTry(w, now));
-      if (n) tries[w.id] = n;
-    }
-    const ids = new Set(on.map((w) => w.id)), waiting = new Set(waits.map((w) => w.id)), late = (a, b) => (b.since ?? 0) - (a.since ?? 0);
+  features() { return this.file(`${this.home}/.herdr/settings.jsonc`, (t) => parseJsonc(t)?.features, {}); }
+  // The bell's own rows of these workspaces: runs that failed or need the person, what waits to be allowed, pull requests. An
+  // agent that asks by itself (in waits) stands there already, so its run isn't told a second time. ran: the runs and what waits
+  // to be allowed once more, for the alerts (alertitems.js): whose each is, and never its text.
+  bell(on, waits) {
+    const { sessions } = this.reads, store = this.store(), gone = I.agentDismissals(store.dismissed), features = this.features();
+    const ids = new Set(on.map((w) => w.id)), waiting = new Set(waits.map((w) => w.id));
     const { runs, automations, prs } = this.runner(), mine = runs.filter((r) => r && ids.has(r.ws));
     const agents = [...sessions.by].filter(([w]) => ids.has(w)).flatMap(([w, list]) => list.filter((s) => s.state).map((s) => ({ address: s.id, status: { asks: "blocked", works: "working", finished: "done" }[s.state] ?? "idle", tab: null, space: w, program: { name: s.name, key: s.app } })));
     const tabless = mine.map((r) => ({ ...r, tab: null })), ours = Object.fromEntries(Object.entries(prs).filter(([f, e]) => ids.has(e?.ws ?? /\/workspaces\/([^/]+)\/tasks\/[^/]+$/.exec(f)?.[1])));
     const defs = on.map((w) => ({ id: w.id, name: w.name, color: w.color, root: w.root })), items = buildItems({ agents, terminals: [], spaces: [], defs, assigned: Object.fromEntries(on.map((w) => [w.id, w.id])), runs: tabless, automations, prs: ours, store: { ...store, dismissed: gone, live: this.first }, features: { ...features, notifications: true } }), bell = I.bellSections(items, { runs: tabless, prs: ours });
     // A pull request's row has no time of its own: it waits since it was first seen here.
     this.first = Object.fromEntries(items.filter((x) => x.id.startsWith("prn:")).map((x) => [x.id, x.at]));
-    const named = (list, make) => list.filter((x) => ids.has(x.workspace)).map((x) => ({ ws: x.workspace, ...make(x), since: x.at ?? null })).sort(late).slice(0, MOST);
-    const ofRun = (x) => mine.find((r) => r.id === x.runId)?.terminal;
+    const runOf = (x) => mine.find((r) => r.id === (x.runId ?? /^run:([^:]+)/.exec(x.key)?.[1])), here = (list) => list.filter((x) => ids.has(x.workspace));
+    const blocked = here(bell.blocked.filter((x) => x.kind === "run" && !waiting.has(runOf(x)?.terminal))), allow = here(bell.allow);
+    const ran = [...blocked, ...allow.map((x) => ({ ...x, status: "waiting" }))].map((x) => { const r = runOf(x); return { key: x.key, status: x.status, runId: r?.id ?? null, terminal: r?.terminal ?? null, times: r?.times ?? null, first: r?.first ?? (r?.times > 1 ? null : r?.at ?? null), ws: x.workspace, name: x.name, since: x.at ?? null }; });
+    return { blocked, allow, prs: here(bell.prs), ran, runs: mine };
+  }
+
+  answer(on) {
+    const { papers, engine, gate } = this.reads, now = gate.look(), board = this.features().board !== false, { waits, finished, byHand } = this.waiting(on, now), tries = {};
+    for (const w of on) {
+      const n = byHand[w.id] + (board ? this.toTry(w, now) : 0);
+      if (n) tries[w.id] = n;
+    }
+    const bell = this.bell(on, waits), late = (a, b) => (b.since ?? 0) - (a.since ?? 0);
+    const named = (list, make) => list.map((x) => ({ ws: x.workspace, ...make(x), since: x.at ?? null })).sort(late).slice(0, MOST);
     return {
       herdr: engine.state ?? "not-running", read: on.every((w) => papers.isRead(w.id)), waits: waits.sort(late), finished: finished.sort(late),
       rest: {
-        runs: named(bell.blocked.filter((x) => x.kind === "run" && !waiting.has(ofRun(x))), (x) => ({ title: short(x.text, 160) })),
+        runs: named(bell.blocked, (x) => ({ title: short(x.text, 160) })),
         allow: named(bell.allow, (x) => ({ title: short(x.bell.title, 160) })),
         prs: named(bell.prs, (x) => ({ title: short(x.title || x.card, 160), number: Number.isInteger(x.number) ? x.number : null, url: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(x.url ?? "") ? x.url : null, why: short(x.reason, 80) })),
         try: { n: Object.values(tries).reduce((a, b) => a + b, 0), ws: tries },

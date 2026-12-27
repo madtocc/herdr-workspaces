@@ -100,7 +100,7 @@ export class Worker {
     this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
     this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
-    this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), now: this.d.now, log: this.d.log, ...d.alerts });
+    this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), now: this.d.now, log: this.d.log, ...(d.desk ? { desk: d.desk } : {}), ...d.alerts });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -157,7 +157,7 @@ export class Worker {
     this.closeSocket("control");
     this.did.stop();
     this.looked.stop();
-    const alerts = this.alerts.stop();
+    const alerts = this.alerts.stop(why === "off");
     this.settings.stop();
     this.reads.stop();
     this.left.stop();

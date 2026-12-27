@@ -172,8 +172,12 @@ export class Book {
     return one(this.change((l) => { const p = one(l); return p ? fn(p) : false; })) ?? null;
   }
 
-  // The home network, or null: the switch is off.
-  home() { const h = this.same.of(this.file("home.json"), () => { try { return homeIn(JSON.parse(read(this.file("home.json"))), this.ranges); } catch { return null; } }); return h && { ...h }; }
+  // The home network, or null: the switch is off. Or its file couldn't be read just now, which isn't kept: the next look reads it again.
+  home() {
+    let h = null;
+    try { h = this.same.of(this.file("home.json"), () => homeIn(JSON.parse(read(this.file("home.json"))), this.ranges)); } catch {}
+    return h && { ...h };
+  }
   // fn gets what the file says then, and answers what it says from now on: null for off, undefined to leave it.
   changeHome(fn, most) {
     locked(this.lock, () => {

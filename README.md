@@ -1503,7 +1503,10 @@ still changes no size. A Fit that began because nobody was at the Mac runs `iore
 the screen is locked, and since when nobody touched the Mac). When a phone's connection froze, it ends
 what that connection left running here: its own script and that SSH session, by their numbers.
 Adding a phone runs `osascript` for the Touch ID window and reads this Mac's public SSH key (or
-asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. Nothing is sent
+asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. With alerts on
+(`herdr-ws-phone alerts on`; off until you do) each alert goes to Google's push service (`oauth2.googleapis.com` and
+`fcm.googleapis.com`), which brings it to your phone: its text is sealed for that phone, so Google gets the phone's address for
+alerts and when one comes, and nothing of what it says. Apart from that nothing is sent
 anywhere but to your phones, and nothing at all of a workspace you switched off,
 but for this: a workspace's root folder is shown whole, as its own settings write it, so a root that lies inside a switched-off
 workspace's folder names that folder. Turning it off unloads the job and removes the plist; `herdr-ws-phone
