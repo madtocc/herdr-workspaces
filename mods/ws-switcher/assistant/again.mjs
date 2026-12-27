@@ -30,7 +30,7 @@ import { session, GhError } from "../connectors/github.js";
 import { readConnections, readHolds, holdReads, appendUsage } from "../connectors/store.js";
 import { knownAgent } from "../vault/caller.js";
 import { identityMatches, holdFor, accessOf } from "../connfacts.js";
-import { parseAgentsFile, agentsPath, statePath, plainId, pinSource, isApproved, talkWords } from "../alwaysfacts.js";
+import { parseAgentsFile, agentsPath, statePath, plainId, pinSource, isApproved, talkWords, configName } from "../alwaysfacts.js";
 import { MESSAGE_MAX, long, assistantPath, parseAssistant, isAssistant, tasksPath, parseTasks, bodyPath, parseBody, refKey, canReadAgain, sameMessage } from "../assistfacts.js";
 
 const RUN_MS = 120e3;
@@ -54,9 +54,10 @@ function exec(cmd, args, { cwd, timeout = 60e3, input = "" } = {}) {
 
 // The config of a connected account's source, its connection and what stops a read: null when it mustn't be read.
 function connected(a, src, dir) {
-  const bytes = read(`${dir}/src-${src.id}.json`), sha = crypto.createHash("sha256").update(bytes ?? "").digest("hex");
+  // The file its command names: a source edited after it was added has a new one (src-<id>.<version>.json).
+  const file = configName(src), bytes = file ? read(`${dir}/${file}`) : null, sha = crypto.createHash("sha256").update(bytes ?? "").digest("hex");
   // The approval covers this file by its sum; one written since that was checked isn't it.
-  if (!bytes || !JSON.parse(src.approval.identity).script.split(";").some((x) => x.endsWith(`/src-${src.id}.json=${sha}`))) return null;
+  if (!bytes || !JSON.parse(src.approval.identity).script.split(";").some((x) => x.endsWith(`/${file}=${sha}`))) return null;
   const cfg = JSON.parse(bytes), cn = cfg.connector, service = src.meta.kind;
   if (!cn || cn.ws !== a.ws || cn.agent !== a.id || cn.source !== src.id || cn.connection !== src.meta.connection) return null;
   const conn = readConnections(a.ws).connections.find((c) => c.id === cn.connection);
