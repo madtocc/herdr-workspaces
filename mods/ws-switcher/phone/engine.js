@@ -7,13 +7,15 @@
 
 import fs from "node:fs";
 import net from "node:net";
+import { startOf } from "../phonestartfacts.js";
 
-const ASKS = ["hello", "events.subscribe", "terminal.list", "doc.get"]; // nothing else is ever sent
+const ASKS = ["hello", "events.subscribe", "terminal.list", "terminal.read", "doc.get"]; // nothing else is ever sent
 const AGAIN = 2000;      // how often a socket is tried
 const SILENT = 40000;    // it sends a heartbeat every 15 seconds
 const FRESH = 30000;     // where a program stands isn't always told as a change, so the list is read again this often
 const FADES = 5000;      // how long a removed one is still known
 const LONG = 64 * 1024 * 1024;
+const PASSES = 2000;     // Antigravity says "Sign in required" for a moment at each start: it counts once it has stood this long
 
 // Where the engine listens, as hc finds it (runner/herdr.js coreSocketPath()). In a home that isn't the account's own only
 // what its stand-in says, or a test would reach the person's.
@@ -43,14 +45,33 @@ const statusOf = (s) => (s && typeof s === "object" ? { state: str(s.state), app
 // Whether two keys are the same agent: Claude and Antigravity have one for their program and one for their reports.
 const PAIRS = [["claude", "claude-code"], ["agy", "antigravity"]];
 export const sameAgent = (a, b) => a === b || PAIRS.some((p) => p.includes(a) && p.includes(b));
+// The agent that a phone's start runs, from its command, for the moment in which the person's shell is still in front of it.
+function startedOf(argv) {
+  const words = (Array.isArray(argv) ? argv : []).map(str), at = words.findIndex((w) => plain(w) === "herdr-ws-agent");
+  if (at < 0) return agentIn(words);
+  let i = at + 1;
+  while (words[i]?.startsWith("-")) i += words[i] === "--skip-permissions" || words[i].includes("=") ? 1 : 2;
+  return i < words.length ? agentIn([words[i]]) : null;
+}
+// Whether a report is only that moment of Antigravity's.
+export const passing = (t, now = Date.now()) => t.status?.state === "blocked" && t.status.kind === "auth" && sameAgent(t.status.app, "agy") && t.at !== null && now - t.at < PASSES;
+// What an agent asks before it begins: "trust" (its folder), "asks" (something else), or null. Claude and Antigravity report it,
+// Codex leaves only a record of its own, and of the others only their screen tells: `seen` is what a look at it said.
+export function howOf(t, seen = null) {
+  const s = t.status;
+  if (s?.state && !passing(t)) return s.state === "blocked" && s.kind === "permission" && /^\s*trust this folder\s*\??\s*$/i.test(s.msg) ? "trust" : null;
+  return t.trust ? "trust" : seen;
+}
+const trustIn = (records) => records?.["startup/trust"]?.state === "blocked";
 // What's kept of a terminal. pid, size, front (the number of the program in front) and coder (an agent it is) are for the worker alone: sessions.js
-// makes a phone's record field by field, without them.
+// makes a phone's record field by field, without them. trust: Codex's own word that it asks about its folder. starts: the agent a phone started.
 function keep(t) {
   return {
     pid: num(t.pid), size: [num(t.cols), num(t.rows)], front: num(t.foreground?.pid), coder: coderOf(t.foreground),
     id: str(t.address), parent: str(t.parent) || null, live: t.state === "live", made: num(t.created_ms), name: str(t.name), title: str(t.title),
     labels: t.labels && typeof t.labels === "object" ? t.labels : {}, status: statusOf(t.status), at: num(t.status_ms), turn: num(t.turn) ?? 0,
     folder: str(t.foreground?.cwd) || str(t.cwd), began: str(t.cwd), program: str(t.foreground?.name),
+    trust: trustIn(t.records), starts: startOf(t.labels) ? startedOf(t.argv) : null,
   };
 }
 
@@ -58,7 +79,7 @@ export class Engine {
   // socket(): its path, or null. onChange(): something is different, asked for at most every 150 ms. titles(): whether a title
   // alone is something: a working agent turns its own each second, and with no phone there nobody reads it.
   constructor({ socket, onChange = () => {}, titles = () => true, log = () => {} }) {
-    Object.assign(this, { socket, onChange, titles, log, wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [], told: new Map(), blocked: new Map(), era: 0 });
+    Object.assign(this, { socket, onChange, titles, log, wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [], told: new Map(), blocked: new Map(), begun: new Map(), era: 0 });
   }
 
   start() {
@@ -99,6 +120,20 @@ export class Engine {
   reports(id) { return `${this.era} ${this.told.get(id) ?? 0}`; }
   // How often it said that it asks something. A gap in what was heard counts as many.
   questions(id) { return this.era * 1e6 + (this.blocked.get(id) ?? 0); }
+  // What a look at a new session's screen said (start.js, sessions.js): "trust", "asks", or "begins" and null for nothing. It counts for
+  // that very program, until it reports something itself or ends.
+  begins(id, how) {
+    const t = this.terminals.get(id), was = this.begun.get(id)?.how ?? null, is = t?.live && ["trust", "asks"].includes(how) && !(t.status?.state && !passing(t)) ? how : null;
+    if (is) this.begun.set(id, { how: is, made: t.made, front: t.front }); else this.begun.delete(id);
+    if (is || was) this.tell();
+  }
+  how(t) { const b = this.begun.get(t.id); return howOf(t, b && t.live && b.made === t.made && b.front === t.front ? b.how : null); }
+  // The screen of one, for that look alone: it's kept nowhere. Null: it can't be read.
+  async screen(id) { try { const r = await this.ask?.call("terminal.read", { terminal: id, lines: 0 }); return typeof r?.text === "string" ? r.text : null; } catch { return null; } }
+  // Something new of a terminal's reports: what was seen on its screen before that is over.
+  reported(t) {
+    if (passing(t)) setTimeout(() => this.tell(), PASSES + 50).unref(); else if (t.status?.state || !t.live) this.begun.delete(t.id);
+  }
   lost(state) {
     this.era++; // reports may be missed from here on
     for (const c of [this.hear, this.ask]) if (c) { c.over = true; c.s.destroy(); for (const w of c.calls.values()) w.no(new Error("the engine's connection ended")); c.calls.clear(); }
@@ -177,6 +212,7 @@ export class Engine {
   take(list) {
     this.listedAt = Date.now();
     this.terminals = new Map((Array.isArray(list) ? list : []).map(keep).filter((t) => t.id).map((t) => [t.id, t]));
+    for (const t of this.terminals.values()) this.reported(t);
     this.tell();
   }
   // The live ones again. Those that ended stay known, because a helper's place may come from its parent.
@@ -189,6 +225,7 @@ export class Engine {
       const live = new Map(r.terminals.map(keep).map((t) => [t.id, t]));
       this.listedAt = Date.now();
       this.terminals = new Map([...[...this.terminals].map(([id, t]) => [id, live.has(id) ? live.get(id) : { ...t, live: false }]), ...live]);
+      for (const t of live.values()) this.reported(t);
       this.tell();
     } catch {} finally { this.listing = false; }
   }
@@ -214,13 +251,13 @@ export class Engine {
     const t = this.terminals.get(p.terminal), d = p.data ?? {};
     switch (p.type) {
       case "created": case "restarted": if (d.address) { const n = keep(d); this.terminals.set(n.id, n); } else this.list(); break;
-      case "removed": if (t) this.fades(t); this.told.delete(p.terminal); this.blocked.delete(p.terminal); break;
-      case "finished": if (t) t.live = false; break;
-      case "status": this.told.set(p.terminal, (this.told.get(p.terminal) ?? 0) + 1); if (d.status?.state === "blocked") this.blocked.set(p.terminal, (this.blocked.get(p.terminal) ?? 0) + 1); if (t) { t.status = statusOf(d.status); t.at = num(d.status_ms); } break;
+      case "removed": if (t) this.fades(t); this.told.delete(p.terminal); this.blocked.delete(p.terminal); this.begun.delete(p.terminal); break;
+      case "finished": if (t) t.live = false; this.begun.delete(p.terminal); break;
+      case "status": this.told.set(p.terminal, (this.told.get(p.terminal) ?? 0) + 1); if (d.status?.state === "blocked") this.blocked.set(p.terminal, (this.blocked.get(p.terminal) ?? 0) + 1); if (t) { t.status = statusOf(d.status); t.at = num(d.status_ms); if ("records" in d) t.trust = trustIn(d.records); if (t.at !== null && !t.status?.state) this.begun.delete(t.id); this.reported(t); } break;
       case "turn": if (t) t.turn = num(d.turn) ?? t.turn; break;
       case "title": if (t) t.title = str(d.title); if (this.titles()) break; return;
       case "labels": if (t) t.labels = d.labels && typeof d.labels === "object" ? d.labels : {}; else if (d.record) { const n = keep(d.record); this.terminals.set(n.id, n); } break;
-      case "foreground": if (t) { t.program = str(d.name); t.front = num(d.pid); t.folder = str(d.cwd) || t.folder; t.coder = coderOf(d); } break;
+      case "foreground": if (t) { const b = this.begun.get(t.id); if (b?.front === t.front && !t.coder) b.front = num(d.pid); /* it was looked at before it was known here */ t.program = str(d.name); t.front = num(d.pid); t.folder = str(d.cwd) || t.folder; t.coder = coderOf(d); } break;
       case "size": if (t) t.size = [num(d.cols), num(d.rows)]; return;
       case "keep": return;
       default: this.list(); // a change nobody knew of when this was written

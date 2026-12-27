@@ -1,0 +1,16 @@
+  >_ OpenAI Codex (v0.180.0)
+     ~/acme
+
+› • Kitchen "double" 'single' $HOME backtick $(date)
+    second line
+    tabbed after a tab 🦊
+    Answer with the one word ok.
+
+• ok
+
+  Worked for 5s • 21:26
+
+  🔒  This conversation is open in another app                                                              r to retry
+      Close it there and press R to continue here.
+
+   r retry   f fork   ←/esc command center   ⌃c/q exit   ⌃t transcript

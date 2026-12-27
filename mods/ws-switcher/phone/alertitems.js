@@ -8,8 +8,10 @@
 
 import * as F from "../specfacts.js";
 import { short } from "./alertseal.js";
+import { startOf } from "../phonestartfacts.js";
 
 const MINUTE = 60000;  // done for this long, and nobody looked
+const EARLY = 10000;   // one that a phone started may be taken away again for so long (start.js): that phone hears of it by itself
 const STEPS = 20;      // up from a helper to those that started it
 const QUESTIONS = 50;  // of one spec
 const FAILED = ["failed", "check_failed", "timed_out", "no_outcome"], ASKS = ["needs_you", "needs_auth", "waiting"]; // "missed": nothing ran and nothing failed
@@ -24,14 +26,17 @@ export class AlertItems {
   constructor({ reads }) { Object.assign(this, { reads, up: new Map(), busy: new Map() }); }
 
   // on: the workspaces that are on, as gate.look() says at this moment; now: ms. Answers { items, unread, again }. unread: the
-  // workspaces whose specs and decisions aren't known now. again: when the next agent will have been done for a minute, or null.
+  // workspaces whose specs and decisions aren't known now. again: when the next agent will have been done for a minute, or
+  // is no longer one that has just started, or null.
   items(on, now) {
     const { needs, papers, sessions } = this.reads, { waits, finished } = needs.waiting(on), { ran, runs } = needs.bell(on, waits);
     const names = new Map(on.map((w) => [w.id, w.name])), records = new Map(on.flatMap((w) => (sessions.by.get(w.id) ?? []).map((r) => [nameOf(r.id, r.made), r])));
     const item = (kind, what, is, x, more) => ({ key: `${what} ${x.ws}/${x.id}`, kind, what, is, ws: x.ws, place: names.get(x.ws), name: x.title, since: x.since ?? null, turn: 0, sign: null, ...more });
     const items = [];
+    let early = null;
     for (const x of waits) {
-      if (x.kind === "agent") { const r = records.get(nameOf(x.id, x.made)), is = r?.state === "error" ? "failed" : r?.state === "asks" || x.ask ? "asks" : null; if (is && r) items.push(this.agent(item, "asks", is, x, r, is === "failed" ? String(r.since) : null)); }
+      if (x.kind === "agent" && this.isEarly(x, now)) early = Math.min(early ?? Infinity, x.made + EARLY);
+      else if (x.kind === "agent") { const r = records.get(nameOf(x.id, x.made)), is = r?.state === "error" ? "failed" : r?.state === "asks" || x.ask ? "asks" : null; if (is && r) items.push(this.agent(item, "asks", is, x, r, is === "failed" ? String(r.since) : null, r.ask === "trust")); }
       else if (x.kind === "questions") items.push(item("specs", "spec", "questions", x, { count: x.n, to: { kind: "round", ws: x.ws, item: x.id }, qs: this.questions(on, x) }));
       else items.push(item("specs", x.kind, "accept", x, { to: { kind: "item", of: x.kind, ws: x.ws, item: x.id }, sign: x.since == null ? null : String(x.since) }));
     }
@@ -41,12 +46,14 @@ export class AlertItems {
     }
     const { done, again } = this.done(on, now, finished, ran, runs);
     for (const [x, r] of done) items.push(this.agent(item, "done", "done", x, r, String(r.turn)));
-    return { items, unread: on.filter((w) => !papers.isRead(w.id)).map((w) => w.id), again };
+    return { items, unread: on.filter((w) => !papers.isRead(w.id)).map((w) => w.id), again: early === null ? again : Math.min(early, again ?? Infinity) };
   }
+  isEarly(x, now) { return Boolean(startOf(this.reads.engine.terminals.get(x.id)?.labels)) && now >= x.made && now - x.made < EARLY; }
 
+  // trust: it asks whether to trust its folder. That's a thing of its own, or a phone would keep its words under the next question.
   // stamp: all the engine says of its question, and how often it said that one is asked. The same again: there's nothing new to read on its screen (alerts.js).
-  agent(item, kind, is, x, r, sign) {
-    return item(kind, "agent", is, { ...x, since: x.since ?? r.since }, { key: `agent ${nameOf(x.id, x.made)}`, to: { kind: "session", ws: x.ws, session: x.id, made: x.made }, turn: r.turn, sign, stamp: JSON.stringify([r.state, r.ask, r.line, r.since, r.turn, this.reads.engine.questions(x.id)]) });
+  agent(item, kind, is, x, r, sign, trust = false) {
+    return item(kind, "agent", is, { ...x, since: x.since ?? r.since }, { key: `${trust ? "trust" : "agent"} ${nameOf(x.id, x.made)}`, ...(trust && { trust }), to: { kind: "session", ws: x.ws, session: x.id, made: x.made }, turn: r.turn, sign, stamp: JSON.stringify([r.state, r.ask, r.line, r.since, r.turn, this.reads.engine.questions(x.id)]) });
   }
   // A run that's kept from starting by the same thing as the time before (its check fails again, nobody allowed it yet) is logged
   // anew each time, with `times` one higher, and it's one alert: its key is the automation's, and its sign is when the first of them

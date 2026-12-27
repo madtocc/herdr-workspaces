@@ -16,7 +16,7 @@ const HEAD = 9;
 const MOST = 16 * 1024 * 1024;  // the engine's own limit for a frame
 const SILENT = 35;              // seconds without a byte; the engine sends a heartbeat every 15
 const LATE = 10000;             // for one answer
-const CALLS = ["events.subscribe", "terminal.get", "terminal.attach", "terminal.label", "terminal.read", "terminal.run", "terminal.kill", "terminal.rm"];
+const CALLS = ["events.subscribe", "terminal.get", "terminal.attach", "terminal.label", "terminal.read", "terminal.run", "terminal.kill", "terminal.rm", "machine.exec"];
 
 const num = (v) => (Number.isFinite(v) ? v : null), str = (v) => (typeof v === "string" ? v : null);
 const reportOf = (s) => (typeof s?.state === "string" ? { state: s.state, msg: str(s.msg) ?? "" } : null);

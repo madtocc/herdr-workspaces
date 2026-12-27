@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { wordsOf, hasAll, fold } from "./words.js";
 import { no, short } from "./homes.js";
+import { unpictured } from "../picfacts.js";
 
 const PAGE = 50, MOST = 200;       // rows of one answer
 const FIRST = 64 * 1024;           // of a first page
@@ -163,16 +164,18 @@ export class History {
     if (!v.folders.has(key)) v.folders.set(key, this.homes.shown(at, v.defs.get(ws), v.now.all) ?? "");
     return v.folders.get(key);
   }
-  title(x) { return short(x.r.title || x.r.first || "", 200); }
+  // What was asked, without the names of a phone's pictures: those are no words of the person's.
+  wrote(t) { return unpictured(t, `${this.homes.home}/.herdr/phone/pictures`); }
+  title(x) { return short(this.wrote(x.r.title || x.r.first || ""), 200); }
   helper(x) { const { helper: h, sub: s } = x.r; return h?.name || h?.preset ? { name: short(h.name || h.preset, 80), preset: short(h.preset, 80) } : x.sub || s ? { name: short(s?.type, 80), preset: "" } : h ? { name: "", preset: "" } : null; }
   name(x) { return this.helper(x)?.name || short(this.title(x), 60); }
   // What a part was asked for in short; "" when only its number is known (scan.js calls such a sub-agent by it).
-  askedFor(x) { const t = x.r.title || x.r.first || ""; return t === `sub-agent ${x.conv.split("/agent-")[1]?.slice(0, 8)}` ? "" : short(t, 200); }
+  askedFor(x) { const t = this.wrote(x.r.title || x.r.first || ""); return t === `sub-agent ${x.conv.split("/agent-")[1]?.slice(0, 8)}` ? "" : short(t, 200); }
   why(x) { return x.r.why || (NO_CHAT.includes(x.e.agent) ? "counts" : "calls"); }
   // Of a tree without a cost: its first one's own, but "never called" isn't so when something under it was.
   whyAll(x) { const why = this.why(x); return why === "calls" && x.price ? "price" : why; }
   asked(x) {
-    const which = !FIRST_ASKED.includes(x.e.agent) && (x.r.last || !x.r.first) ? "last" : "first", text = short(which === "last" ? x.r.last : x.r.first, 240);
+    const which = !FIRST_ASKED.includes(x.e.agent) && (x.r.last || !x.r.first) ? "last" : "first", text = short(this.wrote(which === "last" ? x.r.last : x.r.first), 240);
     const title = this.title(x), cut = title.endsWith("…") ? title.slice(0, -1).trimEnd() : null;
     return text === title || (cut && text.startsWith(cut)) ? { asked: "", which } : { asked: text, which };
   }
@@ -366,8 +369,8 @@ export class History {
   text(v, x) {
     const by = x.e.by?.who === "automation" ? x.e.by.name ?? "" : "", folder = this.folder(v, x), had = this.texts.get(x.conv);
     if (had?.r === x.r && had.by === by && had.folder === folder) return had;
-    const { r } = x, h = r.helper, of = [r.title, r.last?.slice(0, 240), folder, r.branch, r.model, NAMES[x.e.agent], x.e.agent, h?.name, h?.preset, r.sub?.type, by];
-    const one = { r, by, folder, text: fold(of.filter(Boolean).join("\n")), first: fold(r.first?.slice(0, 240)), id: fold(x.conv) };
+    const { r } = x, h = r.helper, of = [this.wrote(r.title), this.wrote(r.last)?.slice(0, 240), folder, r.branch, r.model, NAMES[x.e.agent], x.e.agent, h?.name, h?.preset, r.sub?.type, by];
+    const one = { r, by, folder, text: fold(of.filter(Boolean).join("\n")), first: fold(this.wrote(r.first)?.slice(0, 240)), id: fold(x.conv) };
     this.texts.set(x.conv, one);
     return one;
   }
@@ -403,7 +406,7 @@ export class History {
       found.push(x);
     }
     found.sort(byTime);
-    const { rows, more } = this.fill(v, before ? found.filter((x) => byTime(x, before) > 0) : found, most(args.most), before ? LONGEST : FIRST, (r, x) => (first.has(x) ? { ...r, asked: short(x.r.first, 240), which: "first" } : r));
+    const { rows, more } = this.fill(v, before ? found.filter((x) => byTime(x, before) > 0) : found, most(args.most), before ? LONGEST : FIRST, (r, x) => (first.has(x) ? { ...r, asked: short(this.wrote(x.r.first), 240), which: "first" } : r));
     return { words, read: this.readOf(ws), state: this.reading.is(), list: rows, more, count: found.length, loose: this.loose(v, ws), missing: this.lacks(v.now) ?? [], numbers: v.numbers };
   }
 
@@ -480,7 +483,7 @@ export class History {
     const { v, x, instead } = await this.one(found);
     if (instead) return instead;
     const { r } = x;
-    const out = { row: this.row(v, x), first: short(r.first, 240), last: short(r.last, 240), said: r.said ? short(r.said, 240) : null, from: x.began, to: num(r.at) ?? x.began };
+    const out = { row: this.row(v, x), first: short(this.wrote(r.first), 240), last: short(this.wrote(r.last), 240), said: r.said ? short(r.said, 240) : null, from: x.began, to: num(r.at) ?? x.began };
     if (!v.numbers) return { ...out, numbers: false };
     const all = [], seen = new Set();
     const visit = (y) => { if (seen.has(y)) return; seen.add(y); all.push(y); for (const k of [...y.kids].sort((a, b) => a.began - b.began || byTime(a, b))) visit(k); };

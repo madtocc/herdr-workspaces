@@ -32,6 +32,11 @@ import { Did } from "./did.js";
 import { Looked } from "./looked.js";
 import { openNow } from "./opennow.js";
 import { SetCalls } from "./setcalls.js";
+import { Starts } from "./starts.js";
+import { Start } from "./start.js";
+import { GoesOn } from "./goeson.js";
+import { PicPut } from "./picput.js";
+import { signedBy } from "./startsig.js";
 import { Outages, EVERY } from "./around.js";
 import { Alerts } from "./alerts.js";
 import { oneLook } from "./onelook.js";
@@ -100,6 +105,12 @@ export class Worker {
     this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
     this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
+    this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
+    this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
+    this.starting.verify = signedBy(this.book);
+    this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
+    this.pictures = new PicPut({ gate: this.gate, dir: this.book.file("pictures"), now: this.d.now, log: this.d.log, ...d.pictures });
+    this.lives.pictures = this.starting.pictures = this.reads.chats.pictures = this.pictures; // who hands them to an agent, and who shows them again
     this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), now: this.d.now, log: this.d.log, ...(d.desk ? { desk: d.desk } : {}), ...d.alerts });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
@@ -123,6 +134,7 @@ export class Worker {
     this.decides.look();
     this.nameMac();
     await this.settings.start();
+    this.starting.look();
     await this.listen("control", (s) => this.command(s));
     if (this.d.network) { // before see(), which may wait for Tailscale: a phone at home would hear meanwhile that it's shut
       await this.seeNetwork();
@@ -159,6 +171,7 @@ export class Worker {
     this.looked.stop();
     const alerts = this.alerts.stop(why === "off");
     this.settings.stop();
+    this.starting.stop();
     this.reads.stop();
     this.left.stop();
     this.d.awake?.set(false);
@@ -214,6 +227,7 @@ export class Worker {
     this.reads.look(rest);
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
+    this.pictures.look(list); // a removed phone's go, and what's too old
     this.alerts.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.wantsAwake);
     this.writeState();
@@ -427,6 +441,7 @@ export class Worker {
     this.nameMac();
     this.decides.look();
     this.settings.look();
+    this.starting.look();
     this.alerts.see();
     await this.seeAround(asked);
   }

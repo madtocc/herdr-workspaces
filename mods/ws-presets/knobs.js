@@ -79,7 +79,7 @@ export function words(line) {
 export const shellWord = (w) => (/^[A-Za-z0-9_./:=@%+,-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
 export const joinWords = (ws) => ws.map(shellWord).join(" ");
 
-// Where an argv's program word is: past `env`, VAR=x, and herdr-ws-agent with its --instructions FILE.
+// Where an argv's program word is: past `env`, VAR=x, and herdr-ws-agent with its --instructions FILE and --task-file FILE.
 function programAt(argv) {
   let i = 0;
   if (argv[i] === "env") i++;
@@ -87,7 +87,7 @@ function programAt(argv) {
   const launcher = base(argv[i] ?? "") === LAUNCHER ? i : -1;
   if (launcher >= 0) {
     i++;
-    while (argv[i] === "--instructions") i += 2;
+    while (argv[i] === "--instructions" || argv[i] === "--task-file") i += 2;
   }
   return { at: i, launcher };
 }

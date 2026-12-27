@@ -15,6 +15,7 @@ import { readPicture } from "./picture.js";
 import { isSecretName, mask } from "./secret.js";
 import { record } from "./sessions.js";
 import { Wire } from "./wire.js";
+import { unpictured } from "../picfacts.js";
 
 const APART = 50, BUSY = 250, CALM = 1000; // ms between two looks: until they agree, while it works or waits, and else
 const BEGUN = 4000;        // ms after a first message in which a phone waits for its conversation instead of hearing that nobody can tell
@@ -207,7 +208,7 @@ class Stand {
       pic = await this.v.snapshot(b.is.size).then((x) => readPicture(x, b.is.size), () => null);
     }
     const line = pic && lineOf(this.v?.agent ?? this.agent, pic);
-    return line ? { empty: line.empty, text: line.text === null || line.text.length > TEXT ? null : hide(visible(line.text), mask) } : null;
+    return line ? { empty: line.empty, text: line.text === null || line.text.length > TEXT ? null : hide(visible(unpictured(line.text, `${this.all.d.home}/.herdr/phone/pictures`)), mask) } : null;
   }
   // Whether its screen says the same as holds.js. Claude's own record is enough; a question may cover the others' words.
   async saysSame(b) {
@@ -229,6 +230,8 @@ class Stand {
     const other = !this.only && (h?.made !== this.made || h.is === "unknown" || (h.conv ?? null) !== this.conv);
     if (other && h?.made === this.made && h.is === "sure" && ties.may(h.conv, now)) { this.doubt = null; return { conv: h.conv, blank: true }; }
     if (!other && (this.seen || this.now?.ask)) { this.doubt = null; return { conv: null, blank: false }; }
+    // Its first conversation is no other one, however long it takes until somebody can tell which it is.
+    if (this.conv === null && this.all.isNew(this)) { this.doubt = null; return { conv: null, blank: other }; }
     this.doubt ??= Date.now();
     const said = Date.now() - this.doubt >= DOUBT;
     return { conv: said ? "" : null, blank: other || said };
@@ -241,7 +244,7 @@ class Stand {
     const others = this.conv ? holds.of(this.conv).filter((h) => h.id !== this.id && gate.sessionAt(h.id, h.made)) : [];
     return {
       session: this.id, made: this.made, ws: at.ws, name: r.name, state: ask ? "waits" : error ?? STATES[t.state] ?? "idle", since: t.since, works: this.works(), conv, ask,
-      line: blank ? null : this.text, also: others.map((h) => ({ session: h.id, made: h.made, name: sessions.named(h.id)?.name ?? "" })), quick: [...this.all.view.quick()],
+      line: blank ? null : this.text, also: others.map((h) => ({ session: h.id, made: h.made, name: sessions.named(h.id)?.name ?? "" })), quick: [...this.all.view.quick()], ...(t.pics && { pics: true }),
     };
   }
   marks() { return Boolean(this.v && !this.v.over && !this.v.changed && this.now); }
@@ -277,7 +280,7 @@ class Stand {
 export class ChatLives {
   // gate, ties, holds, sessions, engine, chats, home, log: as in reads.js. lives: live.js's Lives, put there by the worker.
   constructor({ log = () => {}, ...d }) {
-    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), seen: new Map(), lookedFor: new Set(), shown: new Set() });
+    Object.assign(this, { d: { ...d, log }, lives: null, by: new Map(), was: new Map(), seen: new Map(), lookedFor: new Set(), shown: new Set(), started: new Set() });
     this.unread = new Unread({ engine: d.engine, mask });
     this.view = new View({ home: d.home, log });
   }
@@ -392,6 +395,18 @@ export class ChatLives {
   // A phone's message went in: it stands in `unread` under n until the conversation has it.
   went(phone, session, message) { this.unread.went(phone, session, message); for (const s of this.all()) if (s.id === session.id) s.wake(); }
 
+  // --- one that a phone started (start.js) ---
+
+  // It's an agent's first moment, so it goes on with no conversation of before. app: as starts.js names it. Only of these is it
+  // ever known which conversation they hold (holds.js): any other one's chat would stay an empty one for good.
+  starts({ id, made }, app) { if (Object.values(NAMES).includes(app)) this.started.add(`${id} ${made}`); this.d.engine.tell(); }
+  // Whether that's all there is to know of it: nothing says yet which conversation it holds, but it has said nothing of itself, or its
+  // first message isn't in one yet. Then its chat is an empty one with that message, for whoever reads it. Nothing is typed by this: who() asks for more.
+  isNew({ id, made }) {
+    const t = this.started.has(`${id} ${made}`) ? this.d.engine.terminals.get(id) : null;
+    return Boolean(t?.live && t.made === made && (!t.status?.state || this.unread.pending({ id, made })));
+  }
+
   // --- for chats.js ---
 
   // Whether a phone's first message went into this session a moment ago: then nobody knows yet which conversation it holds, whoever's it is.
@@ -456,6 +471,7 @@ export class ChatLives {
   // Each second: whether another session, or none, would stand for what's followed now.
   look() {
     this.unread.look();
+    if (this.d.engine.state === "running") for (const key of this.started) { const [id, made] = key.split(" "), t = this.d.engine.terminals.get(id); if (!t?.live || String(t.made) !== made) this.started.delete(key); }
     this.tellTwo();
     for (const { line, key } of this.d.chats.follows()) {
       const l = this.by.get(line);

@@ -8,6 +8,7 @@
 import { knows, lineOf, atItsEnd, visible } from "./asks.js";
 import { readPicture } from "./picture.js";
 import { agree, same } from "./asked.js";
+import { takes, withPictures } from "../picfacts.js";
 import { WHY, WORD, notIn, gone, ended, meant, barred, away, old, clean, marksPastes, drawn } from "./acts.js";
 
 const LOOK = 50, HOLDS = 1000, MOST = 3000; // ms: between two looks, until nothing counts as "it did nothing", and at most
@@ -184,12 +185,17 @@ async function lineNow(live) {
 }
 
 // onto: what to do when the line holds text already. null: say so, both: behind it, aside: put that text away (Claude).
-export async function message(live, { mark, text, onto = null }, { done }) {
-  const agent = knows(live.agent);
+// pics: pictures that go with it, get(pic) one of them as picput.js has it, or null. They're a part of the text (picfacts.js),
+// so all of it goes in or nothing does.
+export async function message(live, { mark, text, onto = null, pics = null }, { done, get = () => null }) {
+  const agent = knows(live.agent), brings = Boolean(pics?.length), files = brings && takes(agent) ? pics.map((p) => get(p)?.file ?? null) : [];
+  if (brings && !takes(agent)) return notIn("no-pictures");
   if (!agent) return notIn("agent");
+  const lacks = () => pics.filter((p, i) => !files[i] || get(p)?.file !== files[i]), without = (list) => ({ ...notIn("pictures"), pics: list });
+  if (brings && lacks().length) return without(lacks());
   // Behind a name it would open a list, and Enter would only pick from that.
-  let said = clean(text), free;
-  if (/(^|\s)@\S*$/.test(said)) said += " ";
+  let said = clean(brings ? withPictures(agent, text, files) : text), free;
+  if (brings || /(^|\s)@\S*$/.test(said)) said += " ";
   if (!said.trim()) return notIn("refused");
   const { talk } = live;
   let T, front, l;
@@ -201,6 +207,7 @@ export async function message(live, { mark, text, onto = null }, { done }) {
   if (l.now.q !== null) return notIn("question");
   if (enter === null) return notIn("keys");
   if (!l.marks && said.includes("\n")) return notIn("lines");
+  if (brings && lacks().length) return without(lacks()); // one may have gone while the screen was read
   // Ctrl S doesn't need to read what it puts away. It only has to be sure that something's there, and afterwards nothing.
   const draft = l.line?.empty === false ? l.line : null, had = l.line?.empty ? "" : l.line?.text ?? null, aside = had !== "" && onto === "aside";
   if (had !== "") {

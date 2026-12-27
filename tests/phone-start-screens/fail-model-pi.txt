@@ -1,0 +1,32 @@
+[Skills]
+  plan, review
+
+[Extensions]
+  state.ts
+
+ Warning: Model "nope-9" not found for provider "acme". Using custom model id.
+
+ MARKF answer ok
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Update Available
+ New version 1.12.0 is available. Run pi update
+ Changelog: https://pi.dev/changelog
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Package Updates Available
+ Package updates are available. Run pi update --extensions
+ Packages:
+ - pi-review
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ Error: 403: {"message":"The requested model alias is not granted to this identity. GET /v1/models lists the model
+ aliases available to this key.","type":"permission_error","param":"model","code":"model_not_granted"}
+ If this looks like a pi bug, /bug sends a report to the developers.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/work/shop (master)
+0.7%/1.1M (auto)                                                                             (acme) nope-9 • max

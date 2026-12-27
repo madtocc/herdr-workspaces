@@ -23,22 +23,23 @@ export class Unread {
   // engine: engine.js, how a session stands. mask(text): secret.js.
   constructor({ engine, mask = () => [], now = Date.now }) { Object.assign(this, { engine, now, texts: new Rows({ mask }), by: new Map(), ids: 0 }); }
 
-  // A message went in (live.js act()). phone: { id }. session: { id, made, conv }. text: as the phone sent it.
-  went(phone, { id, made, conv = null }, { n, text, at }) {
+  // A message went in (live.js act()). phone: { id }. session: { id, made, conv }. text: as the phone sent it. first: the session was
+  // started with it (start.js), so its conversation is a new one, and it takes a while until that's read. pics: the pictures it brought.
+  went(phone, { id, made, conv = null }, { n, text, at, first = false, pics = [] }) {
     const key = keyOf({ id, made }), kept = this.by.get(key) ?? { id, made, list: [], at: this.now() }, whole = typed(text).trim(), { text: words, more } = this.texts.text(whole, LONG);
-    if (!words.trim() || kept.list.some((x) => x.phone === phone.id && x.n === n)) return;
+    if ((!words.trim() && !pics.length) || kept.list.some((x) => x.phone === phone.id && x.n === n)) return;
     // turn: the engine's. busy: when it was last seen at work. waits: its id in the file's own `unread`. row: that of the conversation.
-    kept.list.push({ id: `p.${++this.ids}`, phone: phone.id, n, conv, text: words, more, ...(more > 0 && { parts: partsIn(this.texts.text(whole, Infinity).text) }), at, turn: this.terminal(kept)?.turn ?? 0, busy: this.now(), waits: null, row: null, lost: false });
+    kept.list.push({ id: `p.${++this.ids}`, phone: phone.id, n, conv, first, pics, text: words, more, ...(more > 0 && { parts: partsIn(this.texts.text(whole, Infinity).text) }), at, turn: this.terminal(kept)?.turn ?? 0, busy: this.now(), waits: null, row: null, lost: false });
     if (kept.list.length > MOST) kept.list.splice(Math.max(0, kept.list.findIndex((x) => x.row !== null)), 1);
     this.by.set(key, kept);
   }
 
-  // What the process is told with `chat`, for it to find their rows: [{ n, text, more, parts, at, row }], oldest first, or undefined.
+  // What the process is told with `chat`, for it to find their rows: [{ n, text, more, parts, pics, at, row }], oldest first, or undefined.
   // n: a name of this file's own, not the phone's. text: masked and cut as a row's, more: how many characters are missing.
   // row: the one it was given before, else left out; its words aren't kept any longer then.
   sent(where) {
     const list = this.of(where).sort((a, b) => a.at - b.at);
-    return list.length ? list.map((x) => ({ n: x.id, text: x.text, more: x.more, ...(x.parts && { parts: x.parts }), at: x.at, ...(x.row !== null && { row: x.row }) })) : undefined;
+    return list.length ? list.map((x) => ({ n: x.id, text: x.text, more: x.more, ...(x.parts && { parts: x.parts }), ...(x.pics.length && { pics: x.pics }), at: x.at, ...(x.row !== null && { row: x.row }) })) : undefined;
   }
 
   // Whether one went in since sent() said these.
@@ -59,11 +60,16 @@ export class Unread {
     const own = (is) => list.find((x) => x.phone === phone.id && is(x))?.n ?? null;
     const there = new Set(unread.map((u) => u.id)), mine = list.filter((x) => x.row === null && !there.has(x.waits));
     return {
-      rows: rows.map((r) => { const n = r.k === "me" ? own((x) => x.row === r.id) : null; return n === null ? r : { ...r, n }; }),
+      // Who began a conversation is written down a while after it began. What a phone sent is the person's, whichever phone it was.
+      rows: rows.map((r) => {
+        if (r.k !== "me" || !list.some((x) => x.row === r.id)) return r;
+        const { unsure, ...row } = r, n = own((x) => x.row === r.id);
+        return n === null ? row : { ...row, n };
+      }),
       unread: [
         ...unread.map((u) => ({ ...u, n: own((x) => x.waits === u.id), ...(list.some((x) => x.waits === u.id) && { by: "me" }) })),
         // Before the whole file is read nobody knows that it isn't there.
-        ...mine.map((x) => ({ id: x.id, n: x.phone === phone.id ? x.n : null, by: "me", text: x.text, at: x.at, pics: 0, lost: x.lost && (came !== null || where.conv === null) })),
+        ...mine.map((x) => ({ id: x.id, n: x.phone === phone.id ? x.n : null, by: "me", text: x.text, at: x.at, pics: x.pics.length, lost: x.lost && (came !== null || where.conv === null) })),
       ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)),
     };
   }
@@ -107,12 +113,12 @@ export class Unread {
   judge(kept) {
     const t = kept && this.engine.state === "running" ? this.terminal(kept) : null, now = this.now();
     if (!t) return;
-    const blind = now - kept.at > GAP, works = BUSY.has(t.status?.state);
+    const blind = now - kept.at > GAP, works = BUSY.has(t.status?.state) || Boolean(this.engine.how?.(t)); // it asks something before it begins: its first message waits
     kept.at = now;
     for (const x of kept.list) {
       if (x.row !== null || x.lost) continue;
       if (blind || works || x.waits !== null) x.busy = now;
-      else if (now - x.busy >= (t.turn > x.turn ? REST : SILENT)) x.lost = true;
+      else if (now - x.busy >= (t.turn > x.turn && !(x.first && x.conv === null) ? REST : SILENT)) x.lost = true;
     }
   }
 }

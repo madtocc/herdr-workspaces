@@ -24,11 +24,11 @@ const SKIPS = {
 const base = (p) => String(p ?? "").split(/[\\/]/).pop().replace(/\.(cmd|exe)$/i, "");
 // The launcher's own options before the agent, each with a value, and its one without
 // (herdr-ws-agent --skip-permissions adds the flag below itself, by skipStart).
-const LAUNCHER_TAKES = ["--account", "--remote", "--model", "--effort", "--instructions", "--task"];
+const LAUNCHER_TAKES = ["--account", "--remote", "--model", "--effort", "--instructions", "--task", "--task-file"];
 const LAUNCHER_SKIP = "--skip-permissions";
 
 // Where a run command's program word is: past `env`, VAR=x, and herdr-ws-agent with its options.
-function programAt(argv) {
+export function programAt(argv) {
   let i = argv[0] === "env" ? 1 : 0;
   while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i] ?? "")) i++;
   if (base(argv[i]) === "herdr-ws-agent") {

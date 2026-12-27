@@ -22,7 +22,7 @@ import { partsOf, otherVersion, sentenceOk } from "../changefacts.js";
 import { instructionsStarter, briefStarter } from "../rulesfacts.js";
 import { PR_STARTER_WS } from "../prdrafter.js";
 import { no as stop } from "./homes.js";
-import { onList } from "./book.js";
+import { keyOf } from "./book.js";
 import { opened, dress, part, sumOf, EDIT_MOST } from "./texts.js";
 import { gets, getsRule } from "./told.js";
 import { putRule } from "./ruleput.js";
@@ -79,7 +79,7 @@ export class Changes {
     // ~/.herdr/phone/line by itself and speak as the phone. One that lies about the address isn't stopped by this.
     const came = Boolean(line?.from) && line.from !== "?";
     if (unsigned && (p.do === "face" || !came || faceOf(this.book, phone.id) !== false)) return no("signature");
-    const key = this.keyOf(phone.id);
+    const key = keyOf(this.book, phone.id);
     if (!key) return no("phone");
     if (!unsigned && !S.verified(bytes, S.unbase64(sig), key)) return no("signature");
     if (this.used(p.n)) return no("number");
@@ -100,12 +100,6 @@ export class Changes {
     return typed.includes("\0") || sumOf(typed) !== p.to ? "text" : null;
   }
   mac() { try { return fs.readFileSync(`${this.dir}/hostkey`, "utf8").trim().split(/\s+/)[1] ?? null; } catch { return null; } }
-  // The key a phone signs with, while it's on the list.
-  keyOf(id) {
-    let p;
-    try { p = this.book.phones().find((x) => x.id === id); } catch { throw stop("failed", "the list of phones can't be read"); }
-    return p && onList(p) ? p.signKey : null;
-  }
 
   // Under its number: from here on whatever becomes of it is kept.
   async make(x, p, message, typed, key) {
@@ -139,7 +133,7 @@ export class Changes {
     if (!this.sets.on(x.ws)) return "not_there";
     const shut = this.refuses(x.phone);
     if (shut) return shut === "removed" ? "phone" : "stopped";
-    try { if (this.keyOf(x.phone) !== key) return "phone"; } catch { return unsigned ? "signature" : "stopped"; }
+    try { if (keyOf(this.book, x.phone) !== key) return "phone"; } catch { return unsigned ? "signature" : "stopped"; }
     return unsigned && faceOf(this.book, x.phone) !== false ? "signature" : null;
   }
   // What the page Phone may say of it: what was changed, and for a choice what to. Never a text, a rule or a typed name.

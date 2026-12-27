@@ -23,6 +23,7 @@ import { no } from "./chatfile.js";
 import { cutAt } from "./chatrows.js";
 import { base, dotted, hide, kindIn, locksIn, sizeOf, unslashed } from "./chatwords.js";
 import { isSecretName, mask } from "./secret.js";
+import { picturesIn } from "../picfacts.js";
 
 const PIECE = 60000;          // characters of a text at a time
 const ROOM = 62 * 1024;       // bytes of an answer, without its small fields
@@ -243,11 +244,16 @@ export async function wholeOf(c, x) {
   const t = c.agent.textAt(await lineAt(c, at), at.i);
   return typeof t === "string" ? t : null;
 }
+// The same as it was written: without the lines that name a phone's pictures.
+export async function writtenOf(c, x) {
+  const t = await wholeOf(c, x);
+  return t !== null && (x.is === "me" || x.is === "put") ? picturesIn(t, c.rows.pictured).text : t;
+}
 export async function restOf(c, { row, from = 0, show = false }) {
   const x = c.rows.found(row), yes = show === true;
   if (!x || x.id !== row) throw no("changed");
   if (x.big === "question") return { row, asks: yes ? x.row.asks : sealed(x.row.asks), ...(yes ? { opened: { of: "text", id: row, on: "" } } : {}) };
-  const whole = await wholeOf(c, x);
+  const whole = await writtenOf(c, x);
   if (whole === null) throw no("changed");
   const { text, from: at, all, masked } = pieceOf(whole, from, ROOM, yes);
   return { row, from: at, text, all, more: all - at - text.length, masked, ...(yes ? { opened: { of: "text", id: row, on: "" } } : {}) };
@@ -259,14 +265,14 @@ const measured = (b) => { const s = sizeOf(b.subarray(0, 192 << 10).toString("ba
 
 // Whether a picture opens: the one rule, for the rows and steps that offer it and for the tap, whichever agent it is. p: { data },
 // or { path, size, at } as shown() takes it, where size null is whatever the disk says. Answers what's read of it, or null. own: it
-// lies in the folder the agent keeps for this very conversation.
+// lies in the folder the agent keeps for this very conversation. sent: it came from a phone, [phone, pic], in Herdr's own folder.
 function drawn(c, p) {
   let disk = null;
   try { disk = p.data ? null : shown({ ...p, size: p.size ?? fs.statSync(p.path).size }); } catch { return null; }
   const start = p.data ? p.data.subarray(0, 256 << 10) : disk.start, kind = kindIn(start);
   if (!kind) { disk?.close(); return null; }
   return {
-    kind, ...measured(start), size: p.data ? p.data.length : disk.size, at: disk?.at ?? null, own: disk !== null && inOwn(c, disk.at),
+    kind, ...measured(start), size: p.data ? p.data.length : disk.size, at: disk?.at ?? null, own: disk !== null && inOwn(c, disk.at), sent: p.sent ?? null,
     read: async (at, most) => (p.data ? p.data.subarray(at, at + most) : disk.read(at, most)),
     check: () => (disk ? disk.check() : null),
     close: () => disk?.close(),
@@ -275,16 +281,16 @@ function drawn(c, p) {
 function inOwn(c, at) { try { return c.agent.keeps?.(c.id, at) === true; } catch { return false; } }
 
 // What isn't there any more, was written anew or is no picture is taken out of an answer before it leaves; a step's row only has
-// their number. step: whose answer it is, when it has no rows. `lies`: [{ row, pic, real, own }], where the others are, for the
+// their number. One that a phone sent stays, and says that it's gone. step: whose answer it is, when it has no rows. `lies`: [{ row, pic, real, own, sent }], where the others are, for the
 // worker alone, which knows whose folders those are and takes more out.
 export function offered(c, said, step = null) {
   const lies = [];
   const only = (row, x) => {
     const all = x.pics === undefined ? undefined : c.rows.lies.get(row);
     if (!all) return x;
-    const here = new Map(all.map((p) => [p.pic, drawn(c, p)]));
-    for (const [pic, d] of here) if (d) { d.close(); lies.push({ row, pic, real: d.at, own: d.own }); }
-    return { ...x, pics: Array.isArray(x.pics) ? x.pics.filter((p) => here.get(p.pic) !== null).map((p) => { const d = here.get(p.pic); return d ? { ...p, w: p.w ?? d.w, h: p.h ?? d.h, size: p.size ?? d.size } : p; }) : x.pics - [...here.values()].filter((d) => !d).length };
+    const here = new Map(all.map((p) => [p.pic, drawn(c, p)])), sent = new Set(all.filter((p) => p.sent).map((p) => p.pic));
+    for (const [pic, d] of here) if (d) { d.close(); lies.push({ row, pic, real: d.at, own: d.own, ...(d.sent && { sent: d.sent }) }); }
+    return { ...x, pics: Array.isArray(x.pics) ? x.pics.filter((p) => here.get(p.pic) !== null || sent.has(p.pic)).map((p) => { const d = here.get(p.pic); return d === null ? { ...p, gone: true } : d ? { ...p, w: p.w ?? d.w, h: p.h ?? d.h, size: p.size ?? d.size } : p; }) : x.pics - [...here.values()].filter((d) => !d).length };
   };
   const out = step === null ? said : only(step, said);
   return { said: Array.isArray(out.rows) ? { ...out, rows: out.rows.map((r) => only(r.id, r)) } : out, lies };
@@ -292,15 +298,16 @@ export function offered(c, said, step = null) {
 
 // A picture that a row or a step of this very conversation shows: { head, at, read(at, most), check(), close() }, as bytes.js
 // takes it. Everything else is not_there, whatever the phone made up. `at`: where it lies on the disk, else null, and `own` as in
-// drawn(); both stay inside the Mac, and whoever sends it asks first whether that folder may be seen. `opened`: as in a step when it was locked,
+// drawn(), and `sent`; they stay inside the Mac, and whoever sends it asks first whether that folder may be seen. `opened`: as in a step when it was locked,
 // else null.
 export async function picture(c, { pic, show = false }) {
-  const [, where, file, nth] = /^([0-9a-z]{1,11})-(f?)(\d{1,4})$/.exec(String(pic)) ?? [], pos = parseInt(where, 36), n = Number(nth);
+  const [, where, file, nth] = /^([0-9a-z]{1,11})-([fp]?)(\d{1,4})$/.exec(String(pic)) ?? [], pos = parseInt(where, 36), n = Number(nth);
   if (!where) throw no("not_there");
   const mine = c.rows.entries.filter((x) => (x.picsAt ?? x).pos === pos || x.res?.pos === pos || x.also?.some((l) => l.pos === pos));
   let found = null, name = "picture", locks = [];
   for (const x of mine) {
     if (found) break;
+    if (file === "p") { found = c.rows.lies.get(x.id)?.find((p) => p.sent && p.pic === pic) ?? null; continue; }
     if (x.is !== "call") { if (!file && x.row?.pics?.some?.((p) => p.pic === pic)) found = c.agent.pictures(await lineAt(c, x.picsAt ?? x))[n] ?? null; continue; }
     const at = c.rows.placeOf(x.id), also = at.also.find((l) => l.pos === pos);
     if (!isStep(x) || (!also && (at.result ?? at).pos !== pos)) continue;
@@ -313,10 +320,10 @@ export async function picture(c, { pic, show = false }) {
   }
   const p = found && drawn(c, found);
   if (!p) throw no("not_there");
-  const { kind, w, h, size, at, own, read, check, close } = p;
+  const { kind, w, h, size, at, own, sent, read, check, close } = p;
   return {
     head: { name: `${over(name)}.${kind === "jpeg" ? "jpg" : kind}`, kind: "picture", type: `image/${kind}`, size, mark: String(pic), width: w, height: h },
-    at, own, read, check, close,
+    at, own, sent, read, check, close,
     opened: locks.length ? { of: "step", on: locks.join(", ") } : null,
   };
 }

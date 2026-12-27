@@ -169,9 +169,10 @@ function addRow(step, now) {
   }
 }
 
-// Why an update was refused, in the person's words. install.js names the folder or file that others can change.
+// Why an update was refused, in the person's words. install.js names the folder or file that others can change, also when it was
+// the new files' own test that met it (phone/main.js restComes()).
 function updateWhy(said, home) {
-  const at = /^others on this Mac can change (.+)$/.exec(said)?.[1];
+  const at = /^(?:the new files don't run: Error: )?others on this Mac can change (.+)$/.exec(said)?.[1];
   if (!at) return "The new version didn't start. Its reason is in ~/.herdr/phone/worker.log.";
   const short = home && `${at}/`.includes(`${home}/`) ? `~${at.slice(at.indexOf(home) + home.length)}` : at;
   return `Other accounts on this Mac can change the folder it comes from: ${short}. Allow only yourself to write there.`;

@@ -5,6 +5,8 @@
 // The engine tells of every title, and a working agent's turns each second. So of the terminals one word is made: which of
 // them ask, stopped with an error, or finished unseen. The same word as before: nothing more is done.
 
+import { passing } from "./engine.js";
+
 const TRIES = 20;    // how often it's looked whose a session is before it's left for a second
 const LATER = 1000;
 
@@ -14,12 +16,17 @@ const LATER = 1000;
 // a helper is at work counts, and since when it isn't.
 // Where it says it is counts too: one that asks may be moved, and a new one is told of before its space is.
 // So does how often one said that it asks: a second question straight behind the first changes nothing else.
+// Not all of them say that they ask whether to trust their folder (engine.js how()), and Antigravity says for a moment that it has
+// nobody signed in (passing()). An agent that has said nothing yet counts too, or nobody would look at its screen (sessions.js looks()).
 export function wordOf(engine) {
   const { era, terminals, spaces } = engine, all = [], place = (l) => [l["ws.drawer"], l["ws.run"], l["herdr.space"], (spaces ?? []).some((s) => s.id === l["herdr.space"])];
   for (const t of terminals.values()) {
-    if (!t.live || t.id.includes("/") || !t.status?.state) continue;
+    if (!t.live || t.id.includes("/")) continue;
+    const how = engine.how?.(t) ?? null;
+    if (how || (t.coder && !t.status?.state)) all.push(JSON.stringify([t.id, t.made, "begins", how, ...place(t.labels)]));
+    if (!t.status?.state) continue;
     const { state, kind, msg } = t.status, seen = t.labels["herdr.seen"];
-    if (state === "blocked" || state === "error") all.push(JSON.stringify([t.id, t.made, state, kind, msg, t.turn, t.at, engine.questions(t.id), ...place(t.labels)]));
+    if (state === "blocked" || state === "error") all.push(JSON.stringify([t.id, t.made, state, kind, msg, t.turn, t.at, engine.questions(t.id), passing(t), ...place(t.labels)]));
     else if (state !== "working" && (/^\d+$/.test(seen ?? "") ? t.turn > Number(seen) : seen === undefined && t.turn > 0)) all.push(JSON.stringify([t.id, t.made, "finished", t.turn, ...place(t.labels)]));
     if (t.parent) all.push(JSON.stringify([t.id, t.made, "helper", state === "working" || state === "blocked" ? null : t.at]));
   }

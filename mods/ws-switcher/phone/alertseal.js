@@ -108,6 +108,9 @@ function joined(found) {
 // Titles that are the program's own words. Another one may hold a part of what's asked (an extension's holds what it likes).
 const SAYS = /^(?:Bash command|Edit file|Create file|Command|Would you like to (?:run the following command|make the following edits)\?|⚠\ufe0f? Dangerous command:)$/u;
 
+// Of an agent that asks whether to trust its folder. Nobody answers that from an alert, so nothing is read on its screen.
+export const trustWords = (s) => ({ q: "trust", s, kind: "trust", title: "", text: "Do you trust this folder?", masked: false, cut: false, answers: [], open: true });
+
 // q: what asks.js read. s: which asking it is (asking.js). Keys are covered in the whole of each text before it's cut: half a key isn't found any more. The
 // answers are those that don't last and aren't one's own words, and none with more than three of them. None at all where something is covered, missing or to be
 // ticked: nobody says yes to what they can't read. A step that names a file with secrets, which the app keeps behind Show,

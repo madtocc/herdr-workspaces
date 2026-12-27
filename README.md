@@ -856,8 +856,8 @@ ours at the end, after Privacy:
   decisions, files and changes, finds every agent's conversations and what they cost, reads
   one of Claude Code, Codex, Antigravity or Pi back as a chat with its steps and changes and
   follows it while its agent works, answers that agent or writes to it from the chat,
-  opens a session live, types into it, and accepts, declines or asks for changes to a
-  spec or decision, also with Herdr's window closed.
+  opens a session live, types into it, starts an agent or a preset, and accepts, declines
+  or asks for changes to a spec or decision, also with Herdr's window closed.
   It also shows a workspace's settings, and changes its name, color, group, place in the
   list, whether it's hidden and which projects show in the sidebar. With Face ID it also
   changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
@@ -888,6 +888,20 @@ ours at the end, after Privacy:
   - **An answer from a chat counts only for what the phone showed**: if the agent asks
     something else by then, or its session went on in another conversation, nothing goes
     in. A question that can't be shown whole is answered in the terminal.
+  - **Starting an agent**: those of the + menu and your presets, in the workspace's folder, a
+    project or a worktree, with a task and, if you like, another model or effort. It gets the
+    same instructions and account as one you start here, and stands in Agents under its
+    workspace. It starts once or not at all, whatever happens to the line. The phone says
+    whether an agent asks before it acts. One that doesn't, or where the Mac can't be sure,
+    takes Face ID (a fingerprint on Android) each time, whatever that phone's switch says.
+  - **Going on with an old conversation**: one of Claude Code, Codex, Antigravity or Pi, in its
+    old folder, as Resume in History does. One that's open already isn't opened a second time:
+    the phone gets the way to that session. It comes back in the mode its conversation had,
+    which the Mac mostly can't tell beforehand, so it nearly always takes Face ID.
+  - **Pictures from the phone**: up to four with a message or a new agent's task, for Claude
+    Code, Codex, Antigravity and Pi. They go in with the text or not at all, and the chat
+    shows them under what you wrote. This Mac keeps them for 30 days after they were last
+    sent, never in a project.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things and, for 30 days, every setting a phone
@@ -1447,7 +1461,9 @@ your account only; a conversation you wipe goes from there at once: only its id 
 it started, or may have started, is still there, when it was and in which folders, never a word of it), which settings phones changed, for 30 days (`sets.jsonl`: so that a press counts
 once when the line drops; of the values, before and after, only fingerprints, so nothing you typed, but for a change made with
 Face ID, or without it while that phone's switch is off: of that the whole signed message, in which a rule's sentence stands,
-and never a text), the same message of a choice under Specs for good (`changed.jsonl`), what stood in a text before a phone
+and never a text), each start of an agent from a phone in the same file for as long (which one, in which folder, and a fingerprint of the task),
+that task itself until the agent has it, a minute at most (`tasks/`), the pictures phones sent to agents (`pictures/`, a folder for each phone, readable by
+your account only: 30 days from when one was last sent, one that never came whole a day, a removed phone's go at once), the same message of a choice under Specs for good (`changed.jsonl`), what stood in a text before a phone
 changed it, for 30 days (`before/`), whether a phone stopped asking for Face ID (in `phones.json`), a group that only
 workspaces use which are off for phones, as it was typed (`spelled.json`), the checks of connected accounts that phones asked for (`checks.json`, and
 `check-….out` while one runs), and its
@@ -1492,7 +1508,10 @@ Once a minute, also with no phone, it asks Herdr's core which session holds whic
 A session you open on a phone is shown there live, what you type or paste into it goes in as if typed
 here, and Fit changes its size until the phone leaves. Nothing you type into a session is written down, and of Fit only
 the sizes; what you ask an agent stands in its own conversation, as when you type it here, and so it can be the
-last question kept in `history/`. A setting changed on a phone changes that one value in the workspace's `workspace.jsonc`, or in
+last question kept in `history/`. A picture you send with it is read by the agent from `~/.herdr/phone/pictures`; its conversation may
+keep a copy of its own, as of any picture it reads, and that one doesn't go after 30 days. Once a day, also with the phone part
+off, Herdr takes the ones that are too old out of that folder (`herdr-ws-phone --tidy`), as long as there are any. An agent you start from a phone runs here as one from the + menu does, on its account and its
+plan; its task is on its command line, where other accounts on this Mac can read it while it runs, as with any start here. A setting changed on a phone changes that one value in the workspace's `workspace.jsonc`, or in
 `~/.herdr/workspaces/.order.json`. With Face ID a phone also writes a workspace's instructions, `BRIEF.md` and `PR.md`,
 a rule into those instructions or into the guide every agent gets (`~/.herdr/AGENTS.md`), the projects and the choices under
 Specs in `workspace.jsonc`, and the build style for every workspace in `~/.herdr/settings.jsonc`. No phone is ever sent the
@@ -1514,8 +1533,8 @@ anywhere but to your phones, and nothing at all of a workspace you switched off,
 but for this: a workspace's root folder is shown whole, as its own settings write it, so a root that lies inside a switched-off
 workspace's folder names that folder. Turning it off unloads the job and removes the plist; `herdr-ws-phone
 --uninstall`, which `install.sh --uninstall` runs, also takes all its lines out of
-`authorized_keys` and deletes what it read of your conversations (`~/.herdr/phone/history`) and your phones' keys for
-alerts (`alerts.json`). What's left is
+`authorized_keys` and deletes what it read of your conversations (`~/.herdr/phone/history`), your phones' pictures
+(`~/.herdr/phone/pictures`) and your phones' keys for alerts (`alerts.json`). What's left is
 the rest of `~/.herdr/phone`, also what stood in your texts before a phone changed them (`before/`) and the signed
 messages (`sets.jsonl`, `changed.jsonl`): move it to the Trash yourself. **Before you take the mods out by hand, run
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on
