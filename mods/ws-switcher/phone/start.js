@@ -112,7 +112,7 @@ export class Start {
     let r = null;
     try {
       r = await this.tries(run);
-      if (r?.is === "no") x.more = { ...(r.said !== undefined && { said: r.said }), ...(r.code !== undefined && { code: r.code }), ...(r.open && { open: r.open }) };
+      if (r?.is === "no") x.more = { ...(r.said !== undefined && { said: r.said }), ...(r.code !== undefined && { code: r.code }), ...(r.open !== undefined && { open: r.open }) };
       return r;
     } catch (e) {
       // Once it's begun no error may say that it wasn't: a word would make the press one that never counted.
@@ -139,7 +139,7 @@ export class Start {
       if (i === AGAIN) return no("changed");
       def = this.on(x.ws);
       f = await run.kind.find(def, p, phone);
-      if (f.why) return no(f.why, f.open && { open: f.open });
+      if (f.why) return no(f.why, f.open !== undefined && { open: f.open });
       const { row } = f;
       if (row.sum !== p.sum || row.asks !== p.asks || !as(p.model, row.model, row.models) || !as(p.effort, row.effort, row.efforts) || (run.task && row.task === "after")) return no("changed");
       if (row.sign && !run.signed) return no("signature");
@@ -231,12 +231,13 @@ export class Start {
         try { [t, screen] = await Promise.all([run.wire.get(it.id), run.wire.read(it.id)]); } catch (e) { if (e?.kind === "not_found") there = false; }
         if (t && t.made === it.made) {
           worked ||= t.report?.state === "working" || engine.terminals.get(it.id)?.status?.state === "working";
-          const r = this.lookOf({ screen, task, live: t.live, shellInFront: t.front !== null && t.front === t.pid, report: t.report, worked, before, now: clock() });
+          const o = { screen, task, live: t.live, shellInFront: t.front !== null && t.front === t.pid, report: t.report, worked, before, now: clock() };
+          const r = (await run.kind.look?.(o, run.p, it)) ?? this.lookOf(o);
           if (r.why) {
             const said = saidOf(screen, { task, home: this.reads.home, mask });
             engine.begins(it.id, null);
             await this.clear(run, it);
-            return no(r.why, { said, ...(r.why === "ended" && { code: r.code }) });
+            return no(r.why, r.open !== undefined ? { open: r.open } : { said, ...(r.why === "ended" && { code: r.code }) });
           }
           before = r.seen;
           how = r.how;

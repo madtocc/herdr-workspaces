@@ -7,19 +7,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ANN, BEN, MAC, PRESET, StandIn, TIMES, home, mac, number, sha, until, wait } from "./phone-start-world.mjs";
+import { ANN, BEN, MAC, PRESET, StandIn, TIMES, home, keys, mac, number, sha, until, wait } from "./phone-start-world.mjs";
 import { SetCalls } from "../mods/ws-switcher/phone/setcalls.js";
 import { signedBy } from "../mods/ws-switcher/phone/startsig.js";
 import { messageOf, partsOf } from "../mods/ws-switcher/startsigned.js";
 
 const VECTORS = JSON.parse(fs.readFileSync(new URL("./phone-start-vectors.json", import.meta.url), "utf8"));
-// A phone's key as phones.json has it, and as the phone holds it.
-function keys() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }), { x, y } = publicKey.export({ format: "jwk" });
-  const part = (b) => { const n = Buffer.alloc(4); n.writeUInt32BE(b.length); return Buffer.concat([n, b]); };
-  const point = Buffer.concat([Buffer.from([4]), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]);
-  return { signKey: `ecdsa-sha2-nistp256 ${Buffer.concat([part(Buffer.from("ecdsa-sha2-nistp256")), part(Buffer.from("nistp256")), part(point)]).toString("base64")}`, privateKey };
-}
 const A = keys(), B = keys(), sign = (text, k = A) => crypto.sign("sha256", Buffer.from(text, "base64"), k.privateKey).toString("base64");
 const NEVER = PRESET.replace("--model opus", "--model opus --dangerously-skip-permissions");
 

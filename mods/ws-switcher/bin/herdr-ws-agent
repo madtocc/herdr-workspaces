@@ -18,6 +18,8 @@
 #   --model M, --effort E start on that model and effort, in place of the ones the preset's command names
 #   --skip-permissions    start the agent with its own flag for not asking (as the + menu's right-click)
 #   HERDR_WS_AGENT_DRY=1  print the command, one word per line, instead of running it
+#   HERDR_WS_ONCE=1       with an agent's own words for going on with a conversation: only when no other
+#                         session has it that was started so (herdr-ws-once); else a line, and exit 75
 #
 # Finds the workspace whose root or folders hold the current folder (a herdr
 # worktree goes by its repo's name) and starts the agent with:
@@ -433,6 +435,38 @@ for w in "$@"; do
     opencode:--session | opencode:--session=* | opencode:--continue | opencode:-c) resumed=1 ;;
   esac
 done
+# HERDR_WS_ONCE=1 (History's Resume, a phone's Continue): the conversation it goes on with is taken first
+# (herdr-ws-once), for as long as this process lives, which is the agent's in the end. Somebody else has it:
+# no agent, and exit 75. A fork is a new conversation. The word is for this start, not for what the agent starts.
+if [ -n "${HERDR_WS_ONCE:-}" ] && [ -z "$mode" ]; then
+  unset HERDR_WS_ONCE
+  conv= some= fork= next=
+  for w in "$@"; do
+    if [ -n "$next" ]; then
+      next=
+      case "$w" in -*) ;; *) conv=$w; continue ;; esac
+    fi
+    case "${agent##*/}:$w" in
+      *:--) break ;;
+      claude:--resume | claude:-r | codex:resume | agy:--conversation | pi:--session | grok:--resume | opencode:--session) some=1 next=1 ;;
+      claude:--resume=* | agy:--conversation=* | pi:--session=* | grok:--resume=* | opencode:--session=*) some=1 conv=${w#*=} ;;
+      claude:--continue | claude:-c | pi:--continue | pi:-c | pi:--resume | pi:-r | opencode:--continue | opencode:-c) some=1 ;;
+      claude:--fork-session | codex:fork | pi:--fork | pi:--fork=* | opencode:--fork) fork=1 ;;
+    esac
+  done
+  if [ -n "$some" ] && [ -z "$fork$printing${HERDR_WS_AGENT_DRY:-}" ]; then
+    [ -n "$conv" ] || { echo "herdr-ws-agent: can't tell which conversation this goes on with, so not whether it's open already" >&2; exit 2; }
+    at=$("$(dirname "$self")/herdr-ws-once" take "${agent##*/}" "$conv" $$ "${HC_TERMINAL_ID:-}")
+    case $? in
+      0) ;;
+      75)
+        [ "$at" = - ] && at=
+        echo "That conversation is open already${at:+, in $at}" >&2
+        exit 75 ;;
+      *) echo "herdr-ws-agent: can't make sure that conversation isn't open already, so it isn't opened a second time" >&2; exit 2 ;;
+    esac
+  fi
+fi
 # An instructions file that can't be read stops a new start: the agent would start without them. A
 # conversation brought back (the file was renamed or removed since) goes on without it, and says so.
 if [ -z "$mode" ]; then

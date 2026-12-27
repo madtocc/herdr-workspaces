@@ -59,7 +59,7 @@ async function listed(folder) {
 }
 // One look at everything: what it reads, and what each file and folder was right before it was read. same(): whether all of
 // them are still that, at once.
-class Look {
+export class Look {
   constructor() { this.was = new Map(); }
   async mark(path) { if (!this.was.has(path)) this.was.set(path, stampOf(await told(fs.promises.stat(path, { bigint: true })))); }
   async text(file) { await this.mark(file); return text(file); }

@@ -20,6 +20,13 @@ export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function until(fn, ms = 5000) { for (const end = Date.now() + ms; ; await wait(10)) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`waited for ${fn}`); } }
 export const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 export const number = () => crypto.randomBytes(8).toString("hex");
+// A phone's key as phones.json has it, and as the phone holds it.
+export function keys() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }), { x, y } = publicKey.export({ format: "jwk" });
+  const part = (b) => { const n = Buffer.alloc(4); n.writeUInt32BE(b.length); return Buffer.concat([n, b]); };
+  const point = Buffer.concat([Buffer.from([4]), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]);
+  return { signKey: `ecdsa-sha2-nistp256 ${Buffer.concat([part(Buffer.from("ecdsa-sha2-nistp256")), part(Buffer.from("nistp256")), part(point)]).toString("base64")}`, privateKey };
+}
 
 // --- the engine ---
 

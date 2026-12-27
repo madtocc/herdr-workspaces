@@ -23,7 +23,7 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
-  "presetfacts.js", "startsigned.js", "asksfacts.js", "skipfacts.js", "agentargv.js", "phonestartfacts.js", // what a phone starts
+  "presetfacts.js", "startsigned.js", "asksfacts.js", "skipfacts.js", "agentargv.js", "phonestartfacts.js", "bin/herdr-ws-once", // what a phone starts
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.
 const MAYBE = ["filesfacts.js"];

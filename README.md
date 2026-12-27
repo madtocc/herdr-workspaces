@@ -891,6 +891,10 @@ ours at the end, after Privacy:
     workspace. It starts once or not at all, whatever happens to the line. The phone says
     whether an agent asks before it acts. One that doesn't, or where the Mac can't be sure,
     takes Face ID (a fingerprint on Android) each time, whatever that phone's switch says.
+  - **Going on with an old conversation**: one of Claude Code, Codex, Antigravity or Pi, in its
+    old folder, as Resume in History does. One that's open already isn't opened a second time:
+    the phone gets the way to that session. It comes back in the mode its conversation had,
+    which the Mac mostly can't tell beforehand, so it nearly always takes Face ID.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things and, for 30 days, every setting a phone

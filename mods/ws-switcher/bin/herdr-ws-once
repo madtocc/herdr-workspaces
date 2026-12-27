@@ -1,0 +1,140 @@
+#!/bin/sh
+# One conversation, one session: who goes on with an old conversation now. No agent keeps a second
+# one out of a conversation that's open: both take messages, and its file goes on in two branches.
+#
+#   herdr-ws-once take <agent> <id> <pid> [terminal]
+#       Process <pid> goes on with that conversation, from terminal [terminal]. herdr-ws-agent asks it
+#       before it starts the agent, with its own pid: it ends in exec, so that's the agent's too.
+#       Somebody has it: exit 75, and its terminal on stdout (-: none, or another herdr-core's).
+#   herdr-ws-once who <agent> <id>
+#       Who has it, on one line: its terminal (-: none), a tab, its herdr-core. Nobody: exit 1.
+#
+# <agent> is the program (claude, codex, agy, pi, ...). <id> is the conversation's, of the signs
+# 0-9 A-Z a-z _ . - alone. Pi's is its file: the name counts, without the folder.
+# Exit 2, with a line on stderr: it can't tell, or can't write it down (a full disk). Then the
+# conversation mustn't be gone on with.
+#
+# Kept in ~/.herdr/resume/going (HERDR_WS_RESUME_DIR moves ~/.herdr/resume), a file each, named
+# <agent>-<id>, four lines: pid, when that process started, herdr-core, terminal. A Pi file's name
+# with any other sign in it is "pi-=" and the name's bytes in hex. It counts while that process
+# lives: the same number with another start is somebody else's. The files of dead ones go when the
+# next one is taken. One at a time: lockf (macOS), flock (Linux) on going/.lock.
+# After /clear or /resume in Claude Code its session holds another conversation: the note beside it
+# (<core>/<terminal>.session, herdr-ws-resume --hook), when it's newer than the file here, says so.
+set -u
+
+dir=${HERDR_WS_RESUME_DIR:-$HOME/.herdr/resume}
+going=$dir/going
+
+fail() { echo "herdr-ws-once: $*" >&2; exit 2; }
+usage() { fail "usage: herdr-ws-once take <agent> <id> <pid> [terminal] | who <agent> <id>"; }
+
+# When process $1 started, "" when there's none. On Linux ps works the time out anew each time and can
+# be a second off, so there it's the kernel's own count, with the boot it counts from.
+started() {
+  case $1 in '' | *[!0-9]*) return 0 ;; esac
+  if [ -r /proc/self/stat ]; then
+    [ -r "/proc/$1/stat" ] || return 0
+    set -- "$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20)"
+    [ -z "$1" ] || echo "$1 $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+  else
+    # Unquoted: one blank between its words.
+    echo $(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null)
+  fi
+}
+
+# The file for conversation $2 of agent $1, in $file.
+name() {
+  case $1 in '' | *[!0-9A-Za-z_.-]*) fail "\"$1\" isn't an agent" ;; esac
+  id=$2
+  if [ "$1" = pi ]; then
+    id=${id##*/}
+    case $id in *[!0-9A-Za-z_.-]*) id="=$(printf '%s' "$id" | od -An -v -tx1 | tr -d ' \n')" ;; esac
+    file=$going/pi-$id
+  else
+    case $id in *[!0-9A-Za-z_.-]*) fail "\"$id\" isn't a conversation's id" ;; esac
+    file=$going/$1-$id
+  fi
+  [ -n "$id" ] || fail "which conversation?"
+}
+
+# Whether the process in file $1 lives; its lines in $pid, $start, $core and $term.
+lives() {
+  pid= start= core= term=
+  [ -e "$1" ] || return 1
+  [ -r "$1" ] || fail "can't read $1"
+  { IFS= read -r pid; IFS= read -r start; IFS= read -r core; IFS= read -r term; } < "$1"
+  [ -n "$start" ] && [ "$(started "$pid")" = "$start" ]
+}
+# The same for conversation $2 of agent $1, and that it's still the one it holds.
+held() {
+  lives "$file" || return 1
+  if [ "$1" = claude ] && [ "$term" != - ] && [ "$dir/$core/$term.session" -nt "$file" ]; then
+    now=
+    IFS= read -r now 2>/dev/null < "$dir/$core/$term.session"
+    case $now in '' | *[!0-9A-Za-z-]*) ;; "$2") ;; *) return 1 ;; esac
+  fi
+  return 0
+}
+
+mycore() {
+  c=${HC_TERMINAL_SOCKET:-}
+  c=${c##*/}
+  c=${c%.sock}
+  echo "${c:-default}"
+}
+
+# take, with the lock held: 0, 10 (somebody has it), else it couldn't.
+locked() {
+  name "$1" "$2"
+  mine=$3 at=${4:--} here=$(mycore)
+  if held "$1" "$2" && [ "$pid" != "$mine" ]; then
+    if [ "$core" = "$here" ]; then echo "$term"; else echo -; fi
+    exit 10
+  fi
+  when=$(started "$mine")
+  [ -n "$when" ] || fail "there's no process $mine"
+  for f in "$going"/*; do
+    [ -r "$f" ] && [ "$f" != "$file" ] && ! lives "$f" && rm -f "$f"
+  done
+  new=$going/.new
+  # Read again: on a full disk it can end up empty or cut short without a word.
+  { printf '%s\n' "$mine" "$when" "$here" "$at" > "$new"; } 2>/dev/null &&
+    [ "$(cat "$new" 2>/dev/null)" = "$(printf '%s\n' "$mine" "$when" "$here" "$at")" ] &&
+    mv -f "$new" "$file" 2>/dev/null && exit 0
+  rm -f "$new"
+  fail "can't write $file"
+}
+
+case ${1:-} in
+  take)
+    [ $# -eq 4 ] || [ $# -eq 5 ] || usage
+    name "$2" "$3"
+    case $4 in '' | *[!0-9]*) usage ;; esac
+    case ${5:-} in *[!0-9A-Za-z_.-]*) usage ;; esac
+    umask 077
+    mkdir -p "$going" 2>/dev/null || fail "can't make $going"
+    lock=$going/.lock
+    PATH=$PATH:/usr/bin:/bin
+    shift
+    # lockf ends with 75 itself when it waited too long, so what's inside says 10.
+    if command -v lockf >/dev/null 2>&1; then said=$(lockf -k -s -t 20 "$lock" sh "$0" --locked "$@"); rc=$?
+    elif command -v flock >/dev/null 2>&1; then said=$(flock -w 20 "$lock" sh "$0" --locked "$@"); rc=$?
+    else fail "neither lockf nor flock is here"
+    fi
+    case $rc in
+      0) ;;
+      10) echo "$said"; exit 75 ;;
+      2) exit 2 ;; # it said why
+      *) fail "can't lock $lock" ;;
+    esac
+    ;;
+  --locked) shift; locked "$@" ;;
+  who)
+    [ $# -eq 3 ] || usage
+    name "$2" "$3"
+    held "$2" "$3" || exit 1
+    printf '%s\t%s\n' "$term" "$core"
+    ;;
+  *) usage ;;
+esac

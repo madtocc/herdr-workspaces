@@ -1069,10 +1069,14 @@ export default class History extends View {
   // Continues a conversation in a new tab, in the folder it ran in: in the space
   // that sits in that folder, else in a new space there. Started through `herdr-app
   // do`, which says which terminal it made, so the row can say it's open there.
+  // One that a phone or another History goes on with already is gone to instead (holder()),
+  // and the launcher keeps two starts at the same moment apart (HERDR_WS_ONCE; lost()).
   resume(s, cx) {
     const a = this.agent(s.provider);
-    const argv = resumeArgv(s, a?.run);
-    if (!argv || this.starting) return;
+    const words = resumeArgv(s, a?.run);
+    if (!words || this.starting) return;
+    const once = window()?.platform !== "windows" && words.some((w) => base(w) === "herdr-ws-agent");
+    const argv = once ? ["env", "HERDR_WS_ONCE=1", ...words] : words;
     const name = presetOf(s) || a?.name || PROVIDERS[s.provider].name;
     const def = this.owner(s.cwd);
     const assigned = shared("workspaces.assigned") ?? {};
@@ -1084,7 +1088,10 @@ export default class History extends View {
     cx.notify();
     // The dialog closes only after: its tasks end when it does.
     cx.spawn(async (cx) => {
+      let held = null;
       try {
+        held = await this.holder(s);
+        if (held) throw new Error(held.terminal ? "" : "It's open already, in another Herdr.");
         const r = await exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 20000 });
         const made = JSON.parse(r.stdout || "{}");
         if (made.error || !made.terminal) throw new Error(made.error || String(r.stderr ?? "").trim() || "Herdr didn't say what it made");
@@ -1092,13 +1099,44 @@ export default class History extends View {
         const live = new Set(liveTerms().map((x) => x.address));
         const kept = Object.fromEntries(Object.entries(shared(RESUMED) ?? {}).filter(([, address]) => live.has(address)));
         setShared(RESUMED, { ...kept, [keyOf(s)]: made.terminal });
+        held = once ? await this.lost(s, made.terminal) : null;
+        if (held) {
+          setShared(RESUMED, kept);
+          const left = panes().find((p) => p.terminal === made.terminal);
+          if (left) run("pane.close", { pane: left.pane });
+          throw new Error(held.terminal ? "" : "It's open already, in another Herdr.");
+        }
         this.leave();
       } catch (e) {
-        notify({ title: "Couldn't resume that conversation", body: message(e), level: "error" });
+        if (!held?.terminal) notify({ title: "Couldn't resume that conversation", body: message(e), level: "error" });
       }
       this.starting = null;
       cx.notify();
+      if (held?.terminal) this.goTo(held.terminal);
     });
+  }
+
+  // Who goes on with this conversation now, by the launcher's note (bin/herdr-ws-once):
+  // { terminal }, null there for one this Herdr doesn't have. Null: nobody, or it can't say
+  // (then the launcher asks again, and starts nothing when it can't tell either).
+  async holder(s) {
+    if (window()?.platform === "windows") return null;
+    const program = s.provider === "antigravity" ? "agy" : PROVIDERS[s.provider].program;
+    const r = await exec(`${appHome()}/mods/ws-switcher/bin/herdr-ws-once`, ["who", program, PROVIDERS[s.provider].resume(s).at(-1)], { timeout: 5000 }).catch(() => null);
+    const [terminal, core] = r?.code === 0 ? r.stdout.trim().split("\t") : [];
+    return terminal ? { terminal: terminal !== "-" && core === this.core ? terminal : null } : null;
+  }
+
+  // Whether the terminal just made for it came too late, looked at for 3 s: who has the conversation
+  // (as holder() says it), or null: this one, or nobody yet. The launcher's end can't be waited for:
+  // Herdr runs it in the person's shell, which stays at its prompt in that terminal.
+  async lost(s, mine) {
+    for (const until = Date.now() + 3000; Date.now() < until; await exec("sleep", ["0.1"])) {
+      const held = await this.holder(s);
+      if (held) return held.terminal === mine ? null : held;
+      if (terminals().find((x) => x.address === mine)?.state === "finished") return null;
+    }
+    return null;
   }
 
   render() {

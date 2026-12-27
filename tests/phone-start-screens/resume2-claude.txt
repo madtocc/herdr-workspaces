@@ -1,0 +1,21 @@
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Max
+ ▝▝   ▝▝   ~/acme
+
+❯ - Kitchen "double" 'single' $HOME backtick $(date)
+    second line
+      tabbed after a tab 🦊
+    Answer with the one word ok.
+
+⏺ ok
+
+✻ Brewed for 0s · done 9:25 PM
+
+∷ This conversation is also open in another terminal ("Shell quoting and special characters",
+  ~/acme), and the two can't see each other's work
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent
