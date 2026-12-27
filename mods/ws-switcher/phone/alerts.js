@@ -18,6 +18,7 @@ import { Sender, sweep } from "./alertsend.js";
 import { Setup } from "./alertsetup.js";
 import { onList } from "./book.js";
 import { no } from "./homes.js";
+import { oneLook } from "./onelook.js";
 import { NOTIF_FILE } from "../notif.js";
 
 const GATHER = 2000;       // from the first change until it's planned: what comes meanwhile goes in one message
@@ -260,9 +261,11 @@ export class Alerts {
 
   // All that waits, as it's known at this moment: { items, unread, again } (alertitems.js), or null while it isn't.
   found() {
-    const { gate, engine, homes, sessions } = this.reads, now = gate.look();
-    if (engine.state !== "running" || !now.sure || !homes.known(now.all) || !sessions.seen()) return null;
-    return this.list.items(now.on, this.now());
+    return oneLook(!this.reads.on, () => {
+      const { gate, engine, homes, sessions } = this.reads, now = gate.look();
+      if (engine.state !== "running" || !now.sure || !homes.known(now.all) || !sessions.seen()) return null;
+      return this.list.items(now.on, this.now());
+    });
   }
 
   // --- the words ---
@@ -416,7 +419,7 @@ export class Alerts {
     return null;
   }
   // Of what stood in the lists that aren't read: only what's in a workspace that's on now.
-  stillHeld() { const on = new Set(this.reads.gate.look().on.map((w) => whose(w.id))); return this.held.filter((x) => on.has(x.w)); }
+  stillHeld() { if (!this.held.length) return []; const on = new Set(this.reads.gate.look().on.map((w) => whose(w.id))); return this.held.filter((x) => on.has(x.w)); }
 
   // A message that changes nothing, to see that alerts come through. `why` when it didn't go: a word of the sender's, or off,
   // phone (it never turned them on), changed (it said another address meanwhile), not-on, emptied, removed, phones-off.

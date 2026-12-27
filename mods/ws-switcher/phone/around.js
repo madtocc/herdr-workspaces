@@ -51,7 +51,9 @@ export async function lookAround(user, all = true) {
 
 // The networks this Mac is in, for homenet.js. key(): another text as soon as an address here changed, asked each second.
 // look(): what scutil says of them ({ text, name }: the Mac's own .local name, or null), or null for no answer.
-const NETWORKS = "show (State:/Network/(Global/IPv4|Service/[^/]+/IPv[46])|Setup:/Network/(Global/IPv4|HostNames)) pattern\n";
+// watch(changed): one scutil that stays and says when any of that changed, also where the address stays the same. Its `on` is
+// true once it said that it listens, and `over` once it ended. It ends with this process, whose end of its input closes then.
+const KEYS = ["State:/Network/(Global/IPv4|Service/[^/]+/IPv[46])", "Setup:/Network/(Global/IPv4|HostNames)"], NETWORKS = `show (${KEYS.join("|")}) pattern\n`;
 export const network = {
   key() { try { return JSON.stringify(os.networkInterfaces()); } catch { return ""; } },
   look: () => new Promise((done) => {
@@ -62,6 +64,19 @@ export const network = {
     c.stdin.on("error", () => {});
     c.stdin.end(NETWORKS);
   }),
+  watch(changed, start = () => spawn("/usr/sbin/scutil", [], { stdio: ["pipe", "pipe", "ignore"] })) {
+    const c = start(), w = { on: false, over: false, end() { over(); c.kill(); } }, over = () => { w.on = false; w.over = true; };
+    let said = "";
+    c.on("exit", over).on("error", over);
+    c.stdin.on("error", () => {});
+    c.stdout.on("data", (d) => {
+      if (w.over) return;
+      if (!w.on) { said = (said + d).slice(-4000); w.on = KEYS.every((k) => said.includes(`= ${k}\n`)); } // it lists what it listens for
+      if (w.on) changed(); // the first time, too: something may have changed since the last look
+    });
+    c.stdin.write(`${KEYS.map((k) => `n.add ${k} pattern\n`).join("")}n.list pattern\nn.watch\n`);
+    return w;
+  },
 };
 
 export const EVERY = 10000;

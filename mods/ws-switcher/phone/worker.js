@@ -50,6 +50,7 @@ const EMPTY = 10000;            // how long authorized_keys has to be empty or g
 const CONFIRM = 90000;          // how long a phone that was added has to come in with its own key
 const LINES = 8;                // open lines of one phone
 const NETWORK = 3000;           // how often the networks are looked at while nothing seems to have changed
+const WATCHED = 5000;           // the same while macOS itself says when they change (watchNetwork()): should it ever fall silent, another network is still noticed within 15 seconds
 const IDLE = 30000;             // the same while the home network is switched off: only the page shows them then
 const WHOLE = 5000;             // how long a network just joined may take to say which one it is
 const DEAF = 10000;             // how long there may be no answer about the networks before home is closed
@@ -174,6 +175,8 @@ export class Worker {
     this.starting.stop();
     this.reads.stop();
     this.left.stop();
+    this.netWatch?.end();
+    this.netWatch = null;
     this.d.awake?.set(false);
     await back;
     await alerts;
@@ -212,7 +215,8 @@ export class Worker {
     }
     if (this.d.network) {
       const on = Boolean(this.book.home());
-      if (((this.deaf || this.unsure) && (on || Math.abs(now - this.movedAt) < DEAF || (this.deaf && Math.abs(now - this.deaf) < DEAF))) || Math.abs(now - this.netAt) >= (on ? NETWORK : IDLE) || this.d.network.key() !== this.netKey) this.seeNetwork().then(() => this.weigh());
+      this.watchNetwork(on, now);
+      if (((this.deaf || this.unsure) && (on || Math.abs(now - this.movedAt) < DEAF || (this.deaf && Math.abs(now - this.deaf) < DEAF))) || Math.abs(now - this.netAt) >= (!on ? IDLE : this.netWatch?.on ? WATCHED : NETWORK) || this.d.network.key() !== this.netKey) this.seeNetwork().then(() => this.weigh());
       this.weigh();
     }
     this.noteLast();
@@ -244,6 +248,14 @@ export class Worker {
 
   // --- the home network ---
 
+  // While the home network is on, macOS says when something of the networks changed, and the next look asks what. Without that
+  // they're asked every NETWORK ms, and it's begun again after a while.
+  watchNetwork(on, now) {
+    if (!on) { this.netWatch?.end(); this.netWatch = null; return; }
+    if (!this.d.network.watch || (this.netWatch && !(this.netWatch.over && Math.abs(now - this.watchedAt) >= IDLE))) return;
+    this.watchedAt = now;
+    try { this.netWatch = this.d.network.watch(() => { this.netAt = -Infinity; }); } catch (e) { this.netWatch = { over: true, end() {} }; this.d.log("watching the networks:", said(e)); }
+  }
   // Asks which networks this Mac is in: at once when an address changed, and by itself, never behind Tailscale's command.
   // One that doesn't come back is no answer either, since it was asked, and the next look asks anew.
   seeNetwork() {

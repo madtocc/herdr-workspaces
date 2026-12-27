@@ -6,6 +6,7 @@
 // them ask, stopped with an error, or finished unseen. The same word as before: nothing more is done.
 
 import { passing } from "./engine.js";
+import { oneLook } from "./onelook.js";
 
 const TRIES = 20;    // how often it's looked whose a session is before it's left for a second
 const LATER = 1000;
@@ -86,10 +87,13 @@ export class Guard {
       const word = this.word();
       if (!this.on || reads.on || this.old(word)) return true; // a phone that came meanwhile: moved() goes on with it
       if (word === null) { this.tell(null); return true; }
-      if (!homes.known(gate.look().all) || !sessions.seen()) continue;
-      reads.tellSessions(true); // nobody is there to be nudged, so it needn't be known which conversations a phone may see
-      this.made(word);
-      return true;
+      const done = oneLook(true, () => { // no phone is there, or it had returned above
+        if (!homes.known(gate.look().all) || !sessions.seen()) return false;
+        reads.tellSessions(true); // nobody is there to be nudged, so it needn't be known which conversations a phone may see
+        this.made(word);
+        return true;
+      });
+      if (done) return true;
     }
     return false;
   }
