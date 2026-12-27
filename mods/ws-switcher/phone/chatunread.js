@@ -60,7 +60,12 @@ export class Unread {
     const own = (is) => list.find((x) => x.phone === phone.id && is(x))?.n ?? null;
     const there = new Set(unread.map((u) => u.id)), mine = list.filter((x) => x.row === null && !there.has(x.waits));
     return {
-      rows: rows.map((r) => { const n = r.k === "me" ? own((x) => x.row === r.id) : null; return n === null ? r : { ...r, n }; }),
+      // Who began a conversation is written down a while after it began. What a phone sent is the person's, whichever phone it was.
+      rows: rows.map((r) => {
+        if (r.k !== "me" || !list.some((x) => x.row === r.id)) return r;
+        const { unsure, ...row } = r, n = own((x) => x.row === r.id);
+        return n === null ? row : { ...row, n };
+      }),
       unread: [
         ...unread.map((u) => ({ ...u, n: own((x) => x.waits === u.id), ...(list.some((x) => x.waits === u.id) && { by: "me" }) })),
         // Before the whole file is read nobody knows that it isn't there.

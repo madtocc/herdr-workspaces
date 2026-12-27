@@ -3,7 +3,7 @@
 // by folder:
 //
 //   Claude       its own record of that process, ~/.claude/sessions/<pid>.json
-//   Codex        the conversation's file that process, or one it started, holds open, when it's only one, and of two the one
+//   Codex        the conversation's file that process, or one it started, holds open to write, when it's only one, and of two the one
 //                whose last words stand on its screen (chatlive.js which()), for as long as that's seen
 //   Pi           its note in ~/.herdr/agents/<core>/<terminal>.json, written by that process
 //   Antigravity  the launcher's note, ~/.herdr/resume/<core>/<terminal>.session, when it's that process's
@@ -168,9 +168,14 @@ export class Holds {
     if (!programs) return UNKNOWN; // on a busy Mac: then nobody knows whether a child of it holds one
     const up = programs.split("\n").map((l) => l.trim().split(/\s+/)), pids = [String(t.front)];
     for (let i = 0; i < pids.length; i++) for (const [pid, of] of up) if (of === pids[i] && !pids.includes(pid)) pids.push(pid);
-    const out = await this.ask("/usr/sbin/lsof", ["-nP", "-Fn", "-p", pids.join(",")]), found = new Map();
+    const out = await this.ask("/usr/sbin/lsof", ["-nP", "-Fan", "-p", pids.join(",")]), found = new Map();
     if (!out) return UNKNOWN;
+    let how = "";
     for (const l of out.split("\n")) {
+      if (l[0] === "f") how = "";
+      if (l[0] === "a") how = l.slice(1);
+      // As it starts it looks through older ones, each open for some 100 ms and only to read. Its own it has open to write as well.
+      if (how === "r") continue;
       // Once somebody went back to an earlier message it goes on in <its id>_<another id>.jsonl, and holds that one alone.
       const m = /^n(\/.*\/rollout-[^/]*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl)$/.exec(l);
       if (m) found.set(m[2], m[1]);

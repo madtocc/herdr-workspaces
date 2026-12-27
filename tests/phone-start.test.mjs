@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { ANN, BEN, MAC, TIMES, PRESET, StandIn, home, mac, number, until, wait } from "./phone-start-world.mjs";
+import { Holds } from "../mods/ws-switcher/phone/holds.js";
 import { Unread } from "../mods/ws-switcher/phone/chatunread.js";
 import { startOf } from "../mods/ws-switcher/phonestartfacts.js";
 
@@ -251,6 +252,53 @@ test("its chat has the task from the first moment, while nobody can tell yet whi
   e.says(other, "idle");
   await until(() => m.reads.sessions.by.get("acme").some((s) => s.id === other.address));
   assert.deepEqual([(await m.ask(l, "chat", { session: other.address, made: other.created_ms })).none, m.reads.sessions.by.get("acme").find((s) => s.id === other.address).convIs], ["unknown", "unknown"]);
+});
+// What the app says under the first message goes by `live.conv`: "" there would be another conversation that it isn't told of.
+test("a session that a phone just started never went on with another conversation, however long nobody can tell its first; behind that one it did", async () => {
+  const { h, e, m, l } = await world({ chat: "real", times: { ...TIMES, looks: 1000 } });
+  e.plays = (t, p) => { t.foreground = { pid: t.pid, name: "zsh", cwd: p.cwd }; };
+  const a = await m.asks(l, "agent claude", { task: "Mend the form" }), r = await m.ask(l, "start", a), at = { session: r.session, made: r.made };
+  const chat = () => m.ask(l, "chat", { ...at, follow: true }), over = async (ms) => { const all = []; for (const end = Date.now() + ms; Date.now() < end; await wait(100)) { const c = await chat(); all.push(JSON.stringify([c.none ?? c.conv, c.live?.conv])); } return [...new Set(all)]; };
+  assert.deepEqual(await over(2500), ['["empty",null]'], "its program isn't there yet");
+  const t = e.terminals.get(r.session);
+  t.foreground = { pid: 5001, name: "claude", cwd: t.cwd };
+  e.tell("foreground", t.address, t.foreground);
+  e.says(t, "working");
+  assert.deepEqual(await over(2500), ['["empty",null]'], "it works, and has named none");
+  const holds = (id) => {
+    fs.mkdirSync(`${h}/.claude/sessions`, { recursive: true });
+    fs.mkdirSync(`${h}/.claude/projects/-acme`, { recursive: true });
+    fs.writeFileSync(`${h}/.claude/projects/-acme/${id}.jsonl`, `${JSON.stringify({ type: "user", uuid: `${id}-1`, parentUuid: null, timestamp: new Date().toISOString(), cwd: t.cwd, sessionId: id, message: { role: "user", content: "Mend the form" } })}\n`);
+    fs.writeFileSync(`${h}/.claude/sessions/5001.json`, JSON.stringify({ pid: 5001, sessionId: id, cwd: t.cwd, startedAt: Date.now() }));
+  };
+  holds("aaaaaaaa-0000-4000-8000-000000000001");
+  const first = await until(async () => { const c = await chat(); return c.conv && c; });
+  assert.deepEqual([first.conv, first.live.conv, first.unread, first.rows.filter((x) => x.k === "me").length], ["claude:aaaaaaaa-0000-4000-8000-000000000001", null, [], 1]);
+  // It's the person's, long before the launcher has written down who began the conversation, and on their other phone too.
+  const mine = (c) => c.rows.filter((x) => x.k === "me").map((x) => [x.text, x.n ?? null, x.unsure ?? false]);
+  assert.deepEqual([mine(first), mine(await m.ask(m.line(BEN), "chat", { conv: first.conv }, BEN))], [[["Mend the form", a.n, false]], [["Mend the form", null, false]]]);
+  // /clear at the Mac: whoever reads the first one hears which it is now, and "" once nobody can tell.
+  holds("bbbbbbbb-0000-4000-8000-000000000002");
+  const old = (want) => until(async () => { await m.reads.holds.look(); return (await m.ask(l, "chat", { conv: first.conv, ...at, follow: true })).live?.conv === want; }); // the worker looks once a second
+  await old("claude:bbbbbbbb-0000-4000-8000-000000000002");
+  fs.unlinkSync(`${h}/.claude/sessions/5001.json`);
+  await old("");
+});
+// Seen with 0.180.0: up to three older ones for some 100 ms each, before the first message is in one of its own.
+test("a Codex that looks through older conversations as it starts holds none of them, and after /clear or /resume it holds both", async () => {
+  const id = (n) => `01a2b5c3-1bd2-7362-88cf-${String(n).padStart(12, "0")}`, conv = (n) => `codex:${id(n)}`, file = (n, how) => `f${50 + n}\na${how}\nn/x/sessions/2026/12/27/rollout-2026-12-27T01-29-52-${id(n)}.jsonl\n`;
+  const t = { id: "t1", live: true, made: 5, front: 100, turn: 0, coder: "codex", status: { state: "idle", app: "codex" }, folder: "/x" }, asked = [];
+  let open = "";
+  const holds = new Holds({ engine: { terminals: new Map([["t1", t]]), socket: () => "/x/e.sock" }, home: "/nonexistent", ask: async (file, args) => { asked.push(args); return file === "/bin/ps" ? " 100 1\n" : `p100\nfcwd\na \nn/x\n${open}`; } });
+  const now = async () => { const { conv, is } = await holds.now("t1", 5); return [conv, is, holds.several("t1", 5)]; };
+  open = file(1, "r") + file(2, "r");
+  assert.deepEqual(await now(), [null, "none", []]);
+  t.status.state = "working";
+  open = file(1, "r") + file(3, "u");
+  assert.deepEqual(await now(), [conv(3), "sure", []]);
+  open = file(3, "u") + file(4, "u");
+  assert.deepEqual(await now(), [null, "unknown", [conv(3), conv(4)]]);
+  assert.ok(asked.some((a) => a.includes("-Fan")), "lsof is asked how each is open");
 });
 test("one whose conversations nobody here can read has no empty chat: the app goes to its terminal", async () => {
   const { h, e, m, l } = await world({ chat: "real" }), is = async (r) => [(await m.ask(l, "chat", { session: r.session, made: r.made })).none, m.reads.sessions.by.get("acme").find((s) => s.id === r.session).convIs];

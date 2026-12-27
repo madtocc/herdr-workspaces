@@ -230,6 +230,8 @@ class Stand {
     const other = !this.only && (h?.made !== this.made || h.is === "unknown" || (h.conv ?? null) !== this.conv);
     if (other && h?.made === this.made && h.is === "sure" && ties.may(h.conv, now)) { this.doubt = null; return { conv: h.conv, blank: true }; }
     if (!other && (this.seen || this.now?.ask)) { this.doubt = null; return { conv: null, blank: false }; }
+    // Its first conversation is no other one, however long it takes until somebody can tell which it is.
+    if (this.conv === null && this.all.isNew(this)) { this.doubt = null; return { conv: null, blank: other }; }
     this.doubt ??= Date.now();
     const said = Date.now() - this.doubt >= DOUBT;
     return { conv: said ? "" : null, blank: other || said };
