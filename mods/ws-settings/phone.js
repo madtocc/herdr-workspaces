@@ -24,6 +24,7 @@ const RENAME = "wsx-ph-rename", ASK = "wsx-ph-ask", MENU = "wsx-ph-menu", INNER 
 // A window narrower than this has no room for a line of both lists beside its workspace and phone: the dialog is 880 wide
 // at most, and its menu, edges and those two take the rest.
 const NARROW = 820;
+const EACH = 30000;       // ms between two asks for a fresh look at Tailscale and Remote Login, within the worker's minute (worker.js ASKED)
 const AGAIN = 10000;      // ms until looked.json is tried again when its text took too long, or was too long to be read the usual way
 const PX = 4, EDGE = 4;   // of the code: 4 px a module, 4 modules of white around it
 const dir = () => `${home()}/.herdr/phone`;
@@ -52,7 +53,7 @@ export function phoneInit(view, cx) {
     just: null,      // the phone that was just added, until it has its name
     named: null,     // the phone whose name is in the field: one field for the new phone and for Rename
     who: null,       // the phone whose menu, rename field or question is open (with picking)
-    gone: null, taken: [], kept: [], missing: [], lost: [], awakeAsk: null, wsAsk: {}, looseAsk: null, faceAsk: {}, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, from: 0, blank: null, closedAt: 0, drawnAt: 0,
+    gone: null, taken: [], kept: [], missing: [], lost: [], awakeAsk: null, wsAsk: {}, looseAsk: null, faceAsk: {}, homeAsk: null, homeBad: null, shown: false, hid: false, did: null, didText: undefined, didBad: false, most: DID_STEP, from: 0, blank: null, askedAt: 0, closedAt: 0, drawnAt: 0,
     seen: undefined, seenText: undefined, triedAt: 0, // looked.json as kept() has it (null: it can't be read), the text that was, and when a try began
     name: InputState.new({ value: "", placeholder: "A name for it" }), nameFocused: false,
   };
@@ -72,7 +73,7 @@ function switchesIn(opts, switched) {
 }
 
 // The page came up.
-export function phoneShown(view, cx) { view.wsx.ph.shown = true; look(view, cx, true); }
+export function phoneShown(view, cx) { Object.assign(view.wsx.ph, { shown: true, askedAt: 0 }); look(view, cx, true); }
 
 // The page was left, or Settings closed: a code nobody scanned ends (a phone that already scanned it is still added),
 // and what the page said about the last visit goes.
@@ -101,11 +102,21 @@ function look(view, cx, now = false) {
     if (more) { const l = did.t === null ? [] : json(did.t)?.list; Object.assign(ph, { didText: did.t, didBad: Boolean(did.bad), did: Array.isArray(l) && !did.bad ? l : null }); }
     ph.read = { on: (sw.t ?? "").trim() === "on", used: sw.t !== null, state: st, phones: Array.isArray(book) ? book : null, awake: opt?.awake === true, ...(st?.trouble?.switches && Date.now() - st.at < FRESH ? { off: null, loose: false } : switchesIn(opts, switched)), homeOn: Boolean(house.t && json(house.t)?.on === true), noNode: (why.t ?? "").trim() === "no-node", notices: (desk.t ?? "").split("\n")[0] !== "off", kept: (kept.t && json(kept.t)?.names) || [], missing: (kept.t && json(kept.t)?.missing) || [], lost: (kept.t && json(kept.t)?.lost) || [] };
     if (view.section === "phone") follow(view, cx);
+    askNow(view);
     takeLooked(view, cx, looked);
     const alive = Boolean(st && Date.now() - st.at < FRESH), code = codeStep(ph.code, st);
     const text = JSON.stringify([ph.read.on, ph.read.used, ph.read.homeOn, { ...st, at: 0 }, ph.read.phones, opt, why.t, ph.read.notices, ph.kept, ph.missing, ph.lost, alive, code?.k === "show" ? leftWords(code.end - Date.now()) : code, shared("workspaces.runner")?.on]);
     if (!was || more || text !== ph.text || Date.now() - ph.drawnAt > 30000) { ph.text = text; ph.drawnAt = Date.now(); cx.notify(); }
   });
+}
+
+// While the page is shown its folder's program looks at Tailscale and Remote Login as often as the page needs; with nobody there
+// only once a minute. So it's asked at once, and again every EACH; what it finds is in state.json at the next read.
+function askNow(view) {
+  const ph = view.wsx.ph;
+  if (!ph.shown || view.section !== "phone" || !ph.read.on || win()?.visible === false || Math.abs(Date.now() - ph.askedAt) < EACH) return;
+  ph.askedAt = Date.now();
+  call(["look"], 15000);
 }
 
 // looked.json, for both lists: taken apart only when its text changed. A full one can take longer than the 500 ms a timer has

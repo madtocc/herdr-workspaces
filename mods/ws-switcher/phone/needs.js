@@ -67,26 +67,37 @@ export class Needs {
     return n;
   }
 
-  // on: the workspaces that are on, and nothing here looks at another one.
-  answer(on) {
-    const { sessions, papers, engine, gate } = this.reads, now = gate.look(), store = this.file(`${this.home}/${NOTIF_FILE}`, parseStore, { read: {}, dismissed: {}, events: [] });
-    const features = this.file(`${this.home}/.herdr/settings.jsonc`, (t) => parseJsonc(t)?.features, {}), gone = I.agentDismissals(store.dismissed);
+  // What the bell keeps: what was closed in it, what was read.
+  store() { return this.file(`${this.home}/${NOTIF_FILE}`, parseStore, { read: {}, dismissed: {}, events: [] }); }
+  // What waits for an answer, and the agents that finished unseen: for a phone's Needs you, and for its alerts (alerts.js).
+  // on: the workspaces that are on, and nothing here looks at another one. now: what gate.look() said. byHand: how many specs of
+  // each wait to be built by hand, which only Needs you counts.
+  waiting(on, now = this.reads.gate.look()) {
+    const { sessions, papers } = this.reads, gone = I.agentDismissals(this.store().dismissed);
     // Closed in the bell since it began to wait: it stays away. (The bell forgets its marks itself, but only in a window.)
     const closed = (s, ...keys) => keys.some((k) => gone[k] >= (s.since ?? 0));
-    const waits = [], finished = [], tries = {};
+    const waits = [], finished = [], byHand = {};
     for (const w of on) {
       for (const s of sessions.by.get(w.id) ?? []) {
         if ((s.state === "asks" || s.state === "error") && !closed(s, `agent:${s.id}:null:blocked`, `sub:${s.id}:blocked`, `sub:${s.id}:error`)) waits.push({ kind: "agent", ws: w.id, id: s.id, made: s.made, title: s.name, ...(s.line ? { line: s.line } : {}), since: s.since });
         else if (s.state === "finished" && !closed(s, `agent:${s.id}:null:done`)) finished.push({ ws: w.id, id: s.id, made: s.made, name: s.name, since: s.since });
       }
       const p = papers.of(w, now), row = (kind, r, more = {}) => waits.push({ kind, ws: w.id, id: r.id, title: r.title, since: r.since, ...more });
-      let hand = 0;
-      for (const { r, hand: byHand } of p.specs) {
+      byHand[w.id] = 0;
+      for (const { r, hand } of p.specs) {
         if (r.group === "unreadable") continue;
-        if (r.status === "proposed") { if (!r.asked) row("spec", r); } else if (r.status === "shaping" && r.unanswered) row("questions", r, { n: r.unanswered }); else if (r.status === "accepted" && byHand) hand++;
+        if (r.status === "proposed") { if (!r.asked) row("spec", r); } else if (r.status === "shaping" && r.unanswered) row("questions", r, { n: r.unanswered }); else if (r.status === "accepted" && hand) byHand[w.id]++;
       }
       for (const { r } of p.decisions) if (r.group !== "unreadable" && r.status === "proposed" && !r.asked) row("decision", r);
-      const n = hand + (features.board === false ? 0 : this.toTry(w, now));
+    }
+    return { waits, finished, byHand };
+  }
+
+  answer(on) {
+    const { sessions, papers, engine, gate } = this.reads, now = gate.look(), store = this.store(), gone = I.agentDismissals(store.dismissed);
+    const features = this.file(`${this.home}/.herdr/settings.jsonc`, (t) => parseJsonc(t)?.features, {}), { waits, finished, byHand } = this.waiting(on, now), tries = {};
+    for (const w of on) {
+      const n = byHand[w.id] + (features.board === false ? 0 : this.toTry(w, now));
       if (n) tries[w.id] = n;
     }
     const ids = new Set(on.map((w) => w.id)), waiting = new Set(waits.map((w) => w.id)), late = (a, b) => (b.since ?? 0) - (a.since ?? 0);

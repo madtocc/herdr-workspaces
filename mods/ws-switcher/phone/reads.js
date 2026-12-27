@@ -5,13 +5,15 @@
 // Only while a phone is there: the engine's connections, the watch on ~/.herdr/workspaces and the reading of specs all
 // begin with the first line and end a minute after the last. Before that and after it one thing here runs: once a minute the
 // engine is asked for a moment which session holds which conversation, so that it's written down (holds.js). And the first
-// time Phone is on, all conversations are read (histread.js), so a phone finds them there.
+// time Phone is on, all conversations are read (histread.js), so a phone finds them there. While alerts are on (guard()) the
+// engine's connections and the watch stay open with no phone there too, and nothing else does (guard.js).
 
 import fs from "node:fs";
 import { Gate } from "./gate.js";
 import { Homes } from "./homes.js";
 import { Engine } from "./engine.js";
 import { Sessions } from "./sessions.js";
+import { Guard } from "./guard.js";
 import { Holds } from "./holds.js";
 import { Ties } from "./ties.js";
 import { Papers } from "./papers.js";
@@ -38,7 +40,8 @@ export class Reads {
   constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {}, chats = {} }) {
     this.homes = new Homes(home);
     this.gate = new Gate({ options, homes: this.homes, log });
-    this.engine = new Engine({ socket, log, onChange: () => { this.holds.moved(); this.moved(); } });
+    this.engine = new Engine({ socket, log, titles: () => this.on, onChange: () => { if (this.guards.same()) return; this.holds.moved(); this.moved(); } });
+    this.guards = new Guard(this);
     this.needs = new Needs({ home, appHome, reads: this });
     const runs = () => this.needs.runner().runs;
     this.holds = new Holds({ engine: this.engine, home, stand: () => this.sessions.stand(this.gate.look()), isRead: (c) => this.ties.isRead(c), readTo: (c, f) => this.ties.readTo(c, f), seen: (c) => this.ties.seen(c), root: (c) => this.ties.root(c), began: (c) => this.ties.by.get(c)?.began, onChange: () => this.moved(), log });
@@ -87,22 +90,38 @@ export class Reads {
   come(line) {
     this.lines++;
     clearTimeout(this.leaving);
-    line.onEnd(() => { this.lines--; if (!this.lines) { clearTimeout(this.leaving); this.leaving = setTimeout(() => this.stop(), this.linger); } });
+    line.onEnd(() => { this.lines--; if (!this.lines) { clearTimeout(this.leaving); this.leaving = setTimeout(() => this.rest(), this.linger); } });
     this.histread.come();
+    if (this.holds.calm) { this.holds.calm = false; this.holds.again(); } // also of one that's being looked at now
     if (this.on) return;
+    // What was open all along knows a conversation as of the last minute, and lists the sessions as of the last one that asked.
+    if (this.guards.on) { this.holds.again(); this.adrift(); if (this.settled()) this.tellSessions(); }
     this.on = true;
-    this.engine.start();
+    this.open();
     this.homes.look().then(() => this.moved());
-    try { this.watcher = fs.watch(this.homes.root, { recursive: true }, (_e, f) => this.touch(f)); this.watcher.on("error", (e) => { this.log("watching the workspaces:", String(e.message)); this.watcher = null; }); } catch (e) { this.log("the workspaces can't be watched:", String(e.message)); }
     this.papers.start();
   }
-  stop() {
-    clearTimeout(this.leaving);
-    this.on = false;
-    this.minuteAt = Date.now();
+  // From now on, with no phone there too, fn() is called when what waits may have changed, and fn(null) when the engine isn't
+  // running. null: no more.
+  guard(fn) { this.guards.set(fn); }
+  // What a phone needs and alerts do: the engine and the watch. What's open already stays as it is.
+  open() {
+    this.engine.start();
+    if (!this.watcher) try { this.watcher = fs.watch(this.homes.root, { recursive: true }, (_e, f) => this.touch(f)); this.watcher.on("error", (e) => { this.log("watching the workspaces:", String(e.message)); this.watcher = null; }); } catch (e) { this.log("the workspaces can't be watched:", String(e.message)); }
+  }
+  shut() {
     this.engine.stop();
     this.watcher?.close();
     this.watcher = null;
+  }
+  // The worker ends: nothing stays.
+  stop() { this.guards.set(null); this.rest(); }
+  // The last phone is gone: all sleeps but what alerts need.
+  rest() {
+    clearTimeout(this.leaving);
+    this.on = false;
+    this.minuteAt = Date.now();
+    if (!this.guards.on) this.shut();
     for (const t of this.touched.values()) clearTimeout(t);
     this.touched.clear();
     clearTimeout(this.later);
@@ -116,15 +135,17 @@ export class Reads {
     this.names.forget();
     this.settings.forget();
     this.was = {};
+    this.guards.emptied();
   }
   async ready() { await Promise.all([this.homes.settle(() => this.gate.look().all), this.engine.known(), this.histread.looked()]); await this.sessions.see(); await this.holds.ready(); await this.ties.asked(); }
   // With no phone there: the engine is asked once, what's known of its sessions is written down, and it's let go. A phone
-  // that comes meanwhile keeps the connection.
+  // that comes meanwhile keeps the connection, and so do alerts: then the one that's open is used.
   async glance() {
     this.minuteAt = Date.now();
-    this.engine.start();
+    this.holds.calm = !this.on;
+    if (this.guards.on) { this.open(); this.holds.again(); } else this.engine.start();
     try { if (await this.engine.known() === "running") { if (!this.homes.known(this.gate.look().all)) await this.homes.settle(() => this.gate.look().all); await this.sessions.see(); await this.holds.ready(); } }
-    finally { if (!this.on) this.engine.stop(); }
+    finally { if (!this.on && !this.guards.on) this.engine.stop(); }
   }
   // Whether every workspace's folders are read as they're written now, and it's known whose the sessions' folders are. While they aren't, nothing is compared, so a phone
   // hears nothing of a change that's only being read; once they are, it's looked at again.
@@ -141,8 +162,9 @@ export class Reads {
   // A file of a workspace changed. herdr-ws-spec writes some of its own there, also when it only reads: those say nothing new.
   touch(f) {
     if (!f || /(^|\/)(\.(seen|specs)\.json(\.\d+\.tmp)?|\.answers\.lock[^/]*|signed\.jsonl)$/.test(f)) return;
-    this.settings.file(f);
     const ws = f.split("/")[0];
+    if (!this.on) return void this.needs.cards.delete(ws); // kept open for alerts: all else is read when a phone comes
+    this.settings.file(f);
     clearTimeout(this.touched.get(ws));
     this.touched.set(ws, setTimeout(() => {
       this.touched.delete(ws);
@@ -156,23 +178,28 @@ export class Reads {
   }
   // Something about the sessions changed.
   moved() {
-    if (!this.on || !this.settled()) return;
+    if (!this.on) return this.guards.heard();
+    if (!this.settled()) return;
     this.tellSessions();
+    this.guards.after();
     this.look();
   }
   // Whether it's known which conversations a phone may see. For a moment it isn't while a folder is looked up or whether
   // something went on. Compared then, a session's conversation would be unknown and be back right after, and phones would hear
   // of what only a workspace that's off did. So nothing is, and moved() comes once it's known (onAsked, onDoubt).
   knows() { return this.ties.all() !== undefined; }
-  tellSessions(all = this.knows()) { if (all) for (const ws of this.sessions.make()) this.gate.nudge("sessions", ws); }
+  // Where each stood counts only while a phone is there: without one nobody looks each second whether it was moved.
+  adrift() { for (const m of Object.values(this.sessions.stood)) m.clear(); }
+  tellSessions(all = this.knows()) { if (all && !this.on) this.adrift(); if (all) for (const ws of this.sessions.make()) this.gate.nudge("sessions", ws); }
   // For a call: the sessions as they are now.
   async sessionsNow() { let i = 0; do await this.ready(); while (!(this.knows() && this.sessions.seen()) && ++i < 20); this.tellSessions(true); }
 
   // Each second, from the worker's own look: whoever changed a file or a switch, the phones hear within a second or two.
-  look() {
+  // rest: nobody is there, and it was looked a moment ago whose the folders are.
+  look(rest = false) {
     this.histread.look();
     if (!this.on) {
-      this.settled(); // the page Phone says how many belong to no workspace
+      if (!rest) this.settled(); // the page Phone says how many belong to no workspace
       if (Math.abs(Date.now() - this.minuteAt) >= this.minute) this.glance().catch((e) => this.log("who holds what:", String(e?.stack ?? e)));
       return;
     }

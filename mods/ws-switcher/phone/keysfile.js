@@ -23,6 +23,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { locked, read, write } from "./book.js";
 import { isNet } from "./homenet.js";
+import { SameFile } from "./samefile.js";
 
 const OURS = /^(?![ \t]*#).* herdr-phone:([cp][0-9a-f]{10})\r?$/;
 // One of ours that was altered on the way: it starts our `line` for an id of ours, whatever stands behind it.
@@ -57,13 +58,15 @@ function target(file) {
   return file;
 }
 
+const kept = new SameFile(), says = (real) => kept.of(real, () => (read(real) ?? Buffer.alloc(0)).toString("latin1"));
+
 // What the file says now: our lines (id -> line), whether there's nothing in it (or it isn't there), and a stamp that's
 // another one after any change. One that can't be read throws.
 export function look(file) {
   const real = target(file), lines = new Map();
   let st = null;
   try { st = fs.statSync(real, { bigint: true }); } catch (e) { if (e.code !== "ENOENT") throw e; }
-  const text = (read(real) ?? Buffer.alloc(0)).toString("latin1");
+  const text = says(real);
   for (const l of text.split("\n")) { const id = OURS.exec(l)?.[1]; if (id && !lines.has(id)) lines.set(id, l); }
   return { lines, empty: !text.trim(), stamp: st ? `${st.ino} ${st.mtimeNs} ${st.size} ${text.length}` : "none" };
 }
@@ -102,7 +105,7 @@ export function withRange(text, phones, range, how) {
     return e && e.net !== range ? bytes(lineFor({ id: p.id, key: p.lineKey, kind: e.kind, dir: how.dir, from: opened(how.from ?? FROM, range) })) : l;
   }).join("\n");
 }
-export const textOf = (file) => (read(target(file)) ?? Buffer.alloc(0)).toString("latin1");
+export const textOf = (file) => says(target(file));
 
 // want: Map id -> line (null: take it out). Ids not in it stay as they are. The same id twice (someone copied the line)
 // becomes one.

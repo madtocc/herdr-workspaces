@@ -5,6 +5,8 @@
 //   herdr-ws-phone --off             turn it off: no phone gets in. Your phones stay on the list
 //   herdr-ws-phone --start           start it if it's on and doesn't run (Herdr does this when it opens)
 //   herdr-ws-phone status [--json]   what's on, what's off, and the phones
+//   herdr-ws-phone look              look at Tailscale and Remote Login now, and more often for a minute (the page does while
+//                                    it's shown: with nobody there they're looked at once a minute)
 //   herdr-ws-phone code [--json] [--as WORD]   ask for Touch ID or your password, then make a code for one phone
 //   herdr-ws-phone code --stop ID    end that code (or the one asked for with --as ID)
 //   herdr-ws-phone rename ID NAME    a phone's name
@@ -18,8 +20,10 @@
 //   herdr-ws-phone awake on|off      keep this Mac awake while it's plugged in
 //   herdr-ws-phone workspace ID on|off   whether phones get anything of a workspace. Each is on until you switch it off
 //   herdr-ws-phone loose on|off      whether phones get the conversations that belong to no workspace. Off until you switch it on
+//   herdr-ws-phone alerts on|off     whether this Mac sends alerts to phones that turned them on. Off until you switch it on
+//   herdr-ws-phone alerts test ID    send a test alert to that phone
 //   herdr-ws-phone --uninstall       off, out of launchd, all its lines out of ~/.ssh/authorized_keys, and what it
-//                                    kept of your conversations deleted (~/.herdr/phone/history)
+//                                    kept of your conversations (~/.herdr/phone/history) and for alerts deleted
 //
 // Its files are in ~/.herdr/phone. A phone comes in over Remote Login, with a key of its own that can only start
 // ~/.herdr/phone/line. What runs is a copy of ../phone (install.js), never the package itself.
@@ -144,6 +148,8 @@ try {
     // its reader, which may still write a last file while this goes on.
     let said = null;
     try { fs.rmSync(book.file("history"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (e) { said = `what it kept of your conversations, ~/.herdr/phone/history, couldn't be deleted: ${e.message}`; }
+    // Each phone's address and the key its alerts are sealed with, also in one put aside or of a write that was cut.
+    try { for (const n of fs.readdirSync(at.dir)) if (/^alerts\.json(\.broken|\.\d+-[0-9a-f]{6})?$/.test(n)) fs.rmSync(book.file(n)); } catch (e) { said = [said, `your phones' keys for alerts, ~/.herdr/phone/alerts.json, couldn't be deleted: ${e.message}`].filter(Boolean).join(". And "); }
     const mine = [...ours(at.keysFile).keys()];
     if (mine.length) change(at.keysFile, new Map(mine.map((i) => [i, null])), book.lock);
     book.changeHome(() => null);
@@ -159,6 +165,9 @@ try {
       ...list.filter((p) => !p.removed).map((p) => `${p.id}  ${p.name}  ${p.online ? "connected now" : p.last ? `last connected ${new Date(p.last).toLocaleString()}` : ""}`)].join("\n");
     const { awake, off, loose } = book.options();
     out({ ok: true, on: book.on(), running: here, state: s, awake, off: off && [...off], loose: loose === true, phones: list }, text); // off: null when it can't be read, so none is on
+  } else if (word[0] === "look") {
+    const r = await tell({ op: "look" }, 8000);
+    out(r ? { ok: true } : { ok: false, why: "not-running" }, r ? "looked" : "it isn't running");
   } else if (word[0] === "code" && word[1] === "--stop") {
     const r = await tell({ op: "stop", id: word[2] });
     out(r ?? { ok: false, why: "not-running" }, r?.stopped ? "ended" : "no such code");
@@ -209,6 +218,13 @@ try {
     if (r.why === "unanswered") r.why = "unknown"; // of the network; a part from before says "unknown" of the command itself
     const WHY = { public: "this network gives out public addresses", ipv6: "this network has only IPv6 addresses", router: "this network has no router to know it by", none: "this Mac is in no network", unknown: "macOS doesn't say which network this is, try again in a moment", "not-running": "the part for phones isn't running, or is one from before an update", keys: "this Mac's list for Remote Login can't be changed" };
     out(r, !r.ok ? `not done: ${WHY[r.why] ?? r.said ?? r.why}` : r.home.on ? `on: phones on your list get in ${r.home.open ? "from this network" : "from your home network, which this Mac isn't in now"}` : "off: phones get in over Tailscale only");
+  } else if (word[0] === "alerts" && ["on", "off"].includes(word[1])) {
+    const r = await tell({ op: "alerts", to: word[1] }, 10000) ?? { ok: false, why: "not-running" }; // only the worker writes them down
+    const { state, why } = r.alerts ?? {};
+    out(r, !r.ok ? `not done: ${r.said ?? r.why}` : word[1] === "off" ? "phones get no alerts" : state === "setup" ? "on, but the two secrets alerts need aren't both in Herdr's Secrets: herdr-alerts-google and herdr-alerts-app" : state === "trouble" ? `on, but no alert goes out now: ${why}` : "phones that turned alerts on get them");
+  } else if (word[0] === "alerts" && word[1] === "test") {
+    const p = one(word[2]), r = await tell({ op: "alerts", to: "test", phone: p.id }, 90000) ?? { ok: false, why: "not-running" }; // signing in with Google may take half a minute
+    out(r, r.ok ? `a test alert is on its way to ${p.name}` : `not sent: ${{ off: "alerts are off", phone: `${p.name} hasn't turned them on`, "not-on": `${p.name} doesn't show alerts`, changed: `${p.name} has just changed its alerts, so try again`, emptied: "authorized_keys is empty or gone, so no phone is let in", removed: `${p.name} was removed`, "phones-off": "Herdr on your phone is off" }[r.why] ?? r.said ?? r.why}`);
   } else if (word[0] === "awake" && ["on", "off"].includes(word[1])) {
     book.setOptions({ awake: word[1] === "on" }, folders);
     await tell({ op: "look" });
