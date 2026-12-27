@@ -864,6 +864,9 @@ ours at the end, after Privacy:
   for all), which folders are its projects, and its choices under Specs. What you change on
   the Mac at the same moment stays. What your always-on agents found and your
   assistant's tasks stay on the Mac for now.
+  - **Alerts** (also experimental): an Android phone rings when something waits for you,
+    with the app closed, once you've set up a free Google project of your own. The page
+    Alerts walks you through it.
   - **Add a phone** shows a code after Touch ID or your password. It works once and
     ends after 5 minutes. Your phones are listed, to rename or remove; a removed one
     is cut off at once.
@@ -1482,7 +1485,8 @@ line stays and only says so. Your other lines are never touched, and a line you 
 back. When Herdr changes that file, the one from before keeps a second name in `~/.herdr/phone/keys-old/` for 10 minutes
 (longer while Herdr's part for phones is off, until `herdr-ws-phone` runs again). A key that a program with that one still open
 adds to it goes into the new file while Herdr has watched it all the time. After a crash or a sleep, or when another program
-saved a file of its own there in the same microseconds, Settings > Phone says that a key may be missing, or that that change was lost. While on, every 3 seconds (every 30 while your home network is switched off) it asks `scutil` which networks this Mac is in, and every 10 seconds
+saved a file of its own there in the same microseconds, Settings > Phone says that a key may be missing, or that that change was lost. While on, every 3 seconds (every 30 while your home network is switched off) it asks `scutil` which networks this Mac is in, and once a minute
+(every 10 seconds while a phone is connected or being added, Settings > Phone is shown, or something just went off; `pmset` also while it keeps this Mac awake)
 it runs `tailscale status`, `netstat`, `dseditgroup` (whether Remote Login lets your account in) and `pmset -g batt`, and it reads `~/.herdr/settings.jsonc`;
 while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
 cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`; `workspace.jsonc`, `PR.md`, the
@@ -1521,13 +1525,16 @@ still changes no size. A Fit that began because nobody was at the Mac runs `iore
 the screen is locked, and since when nobody touched the Mac). When a phone's connection froze, it ends
 what that connection left running here: its own script and that SSH session, by their numbers.
 Adding a phone runs `osascript` for the Touch ID window and reads this Mac's public SSH key (or
-asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. Nothing is sent
+asks it with `ssh-keyscan` on 127.0.0.1); Keep this Mac awake runs `caffeinate`. With alerts on
+(`herdr-ws-phone alerts on`; off until you do) each alert goes to Google's push service (`oauth2.googleapis.com` and
+`fcm.googleapis.com`), which brings it to your phone: its text is sealed for that phone, so Google gets the phone's address for
+alerts and when one comes, and nothing of what it says. Apart from that nothing is sent
 anywhere but to your phones, and nothing at all of a workspace you switched off,
 but for this: a workspace's root folder is shown whole, as its own settings write it, so a root that lies inside a switched-off
 workspace's folder names that folder. Turning it off unloads the job and removes the plist; `herdr-ws-phone
 --uninstall`, which `install.sh --uninstall` runs, also takes all its lines out of
-`authorized_keys` and deletes what it read of your conversations (`~/.herdr/phone/history`) and your phones' pictures
-(`~/.herdr/phone/pictures`). What's left is
+`authorized_keys` and deletes what it read of your conversations (`~/.herdr/phone/history`), your phones' pictures
+(`~/.herdr/phone/pictures`) and your phones' keys for alerts (`alerts.json`). What's left is
 the rest of `~/.herdr/phone`, also what stood in your texts before a phone changed them (`before/`) and the signed
 messages (`sets.jsonl`, `changed.jsonl`): move it to the Trash yourself. **Before you take the mods out by hand, run
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on

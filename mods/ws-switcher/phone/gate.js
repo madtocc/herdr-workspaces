@@ -9,12 +9,13 @@
 
 import { LONGEST, message, packed } from "./line.js";
 import { no } from "./homes.js";
+import { inLook } from "./onelook.js";
 
 const KINDS = ["none", "all", "one", "session"]; // and those of kind()
 // What an error may say. A sentence could hold a name, so its reason only goes to worker.log.
 const WORDS = new Set(["not_there", "too_long", "unreadable", "failed", "removed", "busy", "changed", "not_asked"]);
 // What each names: nothing, a workspace, or a conversation.
-const NUDGES = { workspaces: null, needs: null, home: null, sessions: "ws", specs: "ws", history: null, chat: "conv", files: "ws", changes: "ws", settings: "ws" };
+const NUDGES = { workspaces: null, needs: null, home: null, sessions: "ws", specs: "ws", history: null, chat: "conv", files: "ws", changes: "ws", settings: "ws", alerts: null };
 const ALWAYS = ["workspaces", "needs", "home", "sessions", "specs"]; // with every watch
 const APART = 500;        // ms between two nudges that say the same
 const AGAIN = 100;        // ms until it's asked again whether a phone may hear of a conversation
@@ -36,7 +37,8 @@ export class Gate {
 
   // Every workspace, which of them are on, and whether what belongs to none may be seen (loose), all read now. A list of
   // what's off that can't be read, or folders that can't be listed: none is on, and `sure` is false.
-  look() {
+  look() { return inLook(this, () => this.lookNow()); }
+  lookNow() {
     try {
       const { off, was, loose } = this.options(), all = this.homes.view(off, was);
       for (const id of all.lost) if (!this.told.has(id)) {

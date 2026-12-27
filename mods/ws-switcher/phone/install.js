@@ -15,6 +15,8 @@ import { execFile } from "node:child_process";
 import { write, read } from "./book.js";
 
 export const LABEL = "dev.herdr.ws-phone";
+// What a phone starts, and its pictures. An updater from before knows of none of these: main.js then brings them by itself.
+export const START = ["presetfacts.js", "startsigned.js", "asksfacts.js", "skipfacts.js", "agentargv.js", "phonestartfacts.js", "bin/herdr-ws-once", "picfacts.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
@@ -23,7 +25,8 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
-  "presetfacts.js", "startsigned.js", "asksfacts.js", "skipfacts.js", "agentargv.js", "phonestartfacts.js", "bin/herdr-ws-once", "picfacts.js", // what a phone starts, and its pictures
+  ...START,
+  "vaultfacts.js", "vault/cli.js", "vault/base.js", "vault/run.js", "vault/use.js", "vault/store.js", "vault/broker.js", // the alerts' key out of Secrets
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.
 const MAYBE = ["filesfacts.js"];
@@ -32,6 +35,7 @@ const HISTORY = ["scan.js", "forget.js", "histfacts.js", "treefacts.js", "totalf
 // The + menu's rules for what a phone may start, from the New menu mod: menu/<name>.
 const MENU = ["hidefacts.js", "modelfacts.js", "knobs.js"];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const HOUR = 3600000;
 
 // A file or folder by what it is and not by its name: macOS takes a path in small letters, and one
 // through /System/Volumes/Data, for the same folder. null: it isn't there.
@@ -83,25 +87,38 @@ function trusted(mod, names) {
   }
 }
 
-// The files a copy is made of: [name in the copy, its text].
-function files(mod) {
+// Which files a copy is made of: `all`, the names in the mod's folder, and `others`, what comes from the package's other mods that are there.
+function parts(mod) {
   const own = fs.readdirSync(`${mod}/phone`).filter((n) => n.endsWith(".js") || n === "line" || n === "serve").sort().map((n) => `phone/${n}`);
   const beside = [...BESIDE, ...MAYBE.filter((n) => fs.existsSync(`${mod}/${n}`))];
   const all = [...new Set([...beside.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
+  // Without the History or the New menu mod a copy is made too: a phone then gets no history, or can't start anything.
+  const others = [["ws-history", "history", HISTORY], ["ws-new-menu", "menu", MENU]].map(([name, dir, names]) => ({ from: path.join(path.dirname(path.resolve(mod)), name), dir, names }));
+  return { all, others: others.filter((o) => fs.existsSync(o.from)) };
+}
+// The files a copy is made of: [name in the copy, its text].
+function files(mod) {
+  const { all, others } = parts(mod);
   trusted(mod, [...new Set([...all, ...all.map((n) => path.dirname(n))])]);
   const list = all.map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
-  // Without the History or the New menu mod a copy is made too: a phone then gets no history, or can't start anything.
-  const other = (name, dir, files) => {
-    const from = path.join(path.dirname(path.resolve(mod)), name);
-    if (!fs.existsSync(from)) return [];
-    trusted(from, [...files, "."]);
-    return files.map((n) => [`${dir}/${n}`, fs.readFileSync(`${from}/${n}`)]);
-  };
-  return [...list, ...other("ws-history", "history", HISTORY), ...other("ws-new-menu", "menu", MENU)];
+  for (const { from, dir, names } of others) {
+    trusted(from, [...names, "."]);
+    list.push(...names.map((n) => [`${dir}/${n}`, fs.readFileSync(`${from}/${n}`)]));
+  }
+  return list;
 }
 const hashOf = (list) => { const h = crypto.createHash("sha256"); for (const [n, b] of list) h.update(`${n} ${b.length}\n`).update(b); return h.digest("hex").slice(0, 16); };
 // The package's files as one word, or null while they can't be read (gone, or being replaced).
 export function packageHash(mod) { try { return hashOf(files(mod)); } catch { return null; } }
+// How the files of a copy are without reading them: another word once one is written, replaced, added, gone or given other
+// rights. null while that can't be told.
+function packageStat(mod) {
+  try {
+    const { all, others } = parts(mod);
+    const list = [...all.map((n) => `${mod}/${n}`), ...others.flatMap((o) => o.names.map((n) => `${o.from}/${n}`))];
+    return list.map((f) => { const s = fs.statSync(f, { bigint: true }); return `${f} ${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}`; }).join("\n");
+  } catch { return null; }
+}
 // Why the package can't be used although it's there: null when it can.
 export function packageBad(mod) { try { files(mod); return null; } catch (e) { return e.code === "OTHERS" ? e.message : null; } }
 // Where updates come from from now on. A package moved, or --on was once run from another copy.
@@ -151,7 +168,16 @@ export async function install(mod, dir, node = process.execPath) {
 // The Node it runs on is looked at as well: once an update of Node took that one away, no program can be started with it any
 // more, the reader of files neither. When `serve` finds another one, the worker changes over to that.
 export class Updates {
-  constructor({ dir, node, now = Date.now, log = () => {} }) { Object.assign(this, { dir, node, now, log, seen: null, bad: null, alone: false, ready: false, since: 0, why: null }); }
+  constructor({ dir, node, now = Date.now, log = () => {} }) { Object.assign(this, { dir, node, now, log, seen: null, bad: null, alone: false, ready: false, since: 0, why: null, was: null }); }
+  // The package's hash. Its files are read again only once one isn't as it was, and anyway after an hour. One that gave no
+  // hash is read at each look.
+  hash(mod) {
+    const stat = packageStat(mod), was = this.was;
+    if (was && stat === was.stat && Math.abs(this.now() - was.at) < HOUR) return was.hash;
+    const hash = packageHash(mod);
+    this.was = hash && stat ? { stat, hash, at: this.now() } : null; // the stat from before it was read
+    return hash;
+  }
   // True once a new copy is in place, or its Node is gone: the worker then ends and the new one starts.
   async look() {
     if (this.ready) return true;
@@ -166,7 +192,7 @@ export class Updates {
       this.log("the Node this runs on is gone: it changes over to another one");
       return true;
     }
-    const mod = read(`${this.dir}/source`)?.toString().trim(), hash = mod ? packageHash(mod) : null;
+    const mod = read(`${this.dir}/source`)?.toString().trim(), hash = mod ? this.hash(mod) : null;
     if (!hash) { this.seen = null; this.why = (mod && packageBad(mod)) || null; return false; }
     if (hash === installedHash(this.dir)) { this.seen = null; this.why = null; return false; }
     if (hash === this.bad) return false; // tried already

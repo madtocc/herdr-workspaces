@@ -76,9 +76,10 @@ function keep(t) {
 }
 
 export class Engine {
-  // socket(): its path, or null. onChange(): something is different, asked for at most every 150 ms.
-  constructor({ socket, onChange = () => {}, log = () => {} }) {
-    Object.assign(this, { socket, onChange, log, wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [], told: new Map(), blocked: new Map(), begun: new Map(), era: 0 });
+  // socket(): its path, or null. onChange(): something is different, asked for at most every 150 ms. titles(): whether a title
+  // alone is something: a working agent turns its own each second, and with no phone there nobody reads it.
+  constructor({ socket, onChange = () => {}, titles = () => true, log = () => {} }) {
+    Object.assign(this, { socket, onChange, titles, log, wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [], told: new Map(), blocked: new Map(), begun: new Map(), era: 0 });
   }
 
   start() {
@@ -254,7 +255,7 @@ export class Engine {
       case "finished": if (t) t.live = false; this.begun.delete(p.terminal); break;
       case "status": this.told.set(p.terminal, (this.told.get(p.terminal) ?? 0) + 1); if (d.status?.state === "blocked") this.blocked.set(p.terminal, (this.blocked.get(p.terminal) ?? 0) + 1); if (t) { t.status = statusOf(d.status); t.at = num(d.status_ms); if ("records" in d) t.trust = trustIn(d.records); if (t.at !== null && !t.status?.state) this.begun.delete(t.id); this.reported(t); } break;
       case "turn": if (t) t.turn = num(d.turn) ?? t.turn; break;
-      case "title": if (t) t.title = str(d.title); break;
+      case "title": if (t) t.title = str(d.title); if (this.titles()) break; return;
       case "labels": if (t) t.labels = d.labels && typeof d.labels === "object" ? d.labels : {}; else if (d.record) { const n = keep(d.record); this.terminals.set(n.id, n); } break;
       case "foreground": if (t) { const b = this.begun.get(t.id); if (b?.front === t.front && !t.coder) b.front = num(d.pid); /* it was looked at before it was known here */ t.program = str(d.name); t.front = num(d.pid); t.folder = str(d.cwd) || t.folder; t.coder = coderOf(d); } break;
       case "size": if (t) t.size = [num(d.cols), num(d.rows)]; return;

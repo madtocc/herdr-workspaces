@@ -8,10 +8,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { place, Updates, installedHash } from "./install.js";
-import { parseList } from "./book.js";
+import { place, Updates, installedHash, install, START } from "./install.js";
+import { parseList, read, Book } from "./book.js";
 import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
 import { qr } from "./qr.js";
@@ -19,12 +20,34 @@ import { Frames, message } from "./line.js";
 import { lookAround, network, Awake, EVERY } from "./around.js";
 import { readNetworks, isNet } from "./homenet.js";
 import { ask, verdict } from "./ask.js";
-import { Worker } from "./worker.js";
-import { socketOf } from "./engine.js";
+import { command, KEY, whole } from "./alertsend.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// The updater of a version from before copied these files by its own shorter list, so the worker can't be loaded. Then this only
+// brings the rest, with the list of its own install.js. When just some are missing it's a broken copy, which mustn't pass.
+const part = START.every((n) => !fs.existsSync(path.join(here, "..", n)));
+const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
 
-function selftest() {
+// The alerts' key: sealed into a vault of this test's own, taken out again and signed with, as the worker has it done. The
+// vault's own key is a file there, so macOS's Keychain isn't asked.
+async function signs(is) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-"));
+  const env = { HOME: dir, TMPDIR: dir, PATH: "/usr/bin:/bin", HERDR_VAULT_DIR: path.join(dir, "vault"), HERDR_VAULT_KEY: "file" };
+  try {
+    Object.assign(process.env, { HERDR_VAULT_DIR: env.HERDR_VAULT_DIR, HERDR_VAULT_KEY: "file" });
+    const { masterKey, seal, writeEnc, writeMeta } = await import("../vault/store.js");
+    const pair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+    const id = `global/${KEY}`;
+    writeEnc({ v: 1, entries: { [id]: seal(masterKey(), id, JSON.stringify({ type: "service_account", client_email: "selftest@example.com", project_id: "selftest", private_key: pair.privateKey })) } });
+    writeMeta([{ name: KEY, scope: "global", tier: "standard", mode: "http+cli" }]);
+    const r = spawnSync(process.execPath, command([]), { env, cwd: dir, encoding: "utf8", timeout: 15000 });
+    let jwt = [];
+    try { jwt = JSON.parse(r.stdout).jwts[0].split("."); } catch {}
+    is(jwt.length === 3 && crypto.verify("RSA-SHA256", Buffer.from(`${jwt[0]}.${jwt[1]}`), pair.publicKey, Buffer.from(jwt[2], "base64url")), "the alerts' key");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+async function selftest() {
   const is = (x, what) => { if (!x) throw new Error(`selftest: ${what}`); };
   const id = newId("p"), { key, seed } = oneTimeKey();
   const line = lineFor({ id, key, kind: "live", dir: "/tmp/x" });
@@ -33,7 +56,7 @@ function selftest() {
   is(new Frames().feed(message({ call: "hello" })).length === 1, "frames");
   is(parseList('{"v":1,"phones":[]}').length === 0 && verdict('{"can":true,"ok":true}').ok && !verdict("").ok, "the list");
   is(isNet("192.168.1.0/24") && !isNet("0.0.0.0/0") && readNetworks("<dictionary> {\n}\n").rows.length === 0, "the home network");
-  is(typeof Worker === "function", "the worker");
+  is(part || typeof Worker === "function", "the worker");
   // The reader is a process of its own, so only starting it says whether its files are there. It ends after a millisecond.
   execFileSync(process.execPath, [fileURLToPath(new URL("./filereader.js", import.meta.url)), "1"], { timeout: 15000, stdio: ["ignore", "ignore", "pipe"] });
   const spec = fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url));
@@ -41,6 +64,7 @@ function selftest() {
   // Asked for something it doesn't know, it does nothing and says so.
   const cli = fileURLToPath(new URL("../connectors/cli.js", import.meta.url));
   is(/^\{"ok":false,/.test(spawnSync(process.execPath, [cli, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "the connected accounts");
+  if (whole) await signs(is); // else the rest of this copy is still to come (alertsend.js)
   // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
   const reader = fileURLToPath(new URL("../history/scan.js", import.meta.url));
   if (!fs.existsSync(reader)) return;
@@ -82,6 +106,17 @@ function alone(file) {
   catch (e) { if (e.code === "EAGAIN") return false; throw e; }
 }
 
+// The rest of an update, right at the start. While the package can't be read (it's being replaced) it's tried again.
+async function bringRest({ dir, standin }) {
+  log("the rest of this update is brought now");
+  for (let said = null; new Book(dir).on(); await new Promise((r) => setTimeout(r, standin?.updates ?? 10000))) {
+    try { const { hash } = await install(read(`${dir}/source`)?.toString().trim() ?? "", dir); log(`an update is in place (${hash})`); return 3; }
+    catch (e) { const why = String(e?.message ?? e); if (why !== said) log("the rest of the update can't be brought:", said = why); }
+  }
+  log("it's off");
+  return 0;
+}
+
 async function main() {
   process.umask(0o077);
   const p = place(), s = p.standin ?? null; // s: only in a home that isn't the account's own
@@ -90,20 +125,22 @@ async function main() {
     if (i >= 20) { log("another one is running"); process.exit(3); }
     await new Promise((r) => setTimeout(r, 500));
   }
+  if (part) process.exit(await bringRest(p));
   // The stand-in is read again at each look, so a test can switch Tailscale off in it.
   const now = () => place().standin ?? {};
   const w = new Worker({
+    own: p.own, google: s?.google ?? null, // where alerts go: Google, or a test's stand-in for it
     dir: p.dir, keysFile: p.keysFile, settingsFile: p.settingsFile, user: p.user, build: installedHash(p.dir), log,
     home: p.home, appHome: `${p.home}/.config/herdr-app`, socket: () => socketOf({ ...p, standin: p.own ? null : now() }),
     ...(s ? {
-      port: s.port ?? 22, ...(s.from ? { from: s.from } : {}), ...(s.ranges ? { ranges: s.ranges } : {}),
+      port: s.port ?? 22, ...(s.every ? { every: s.every } : {}), ...(s.from ? { from: s.from } : {}), ...(s.ranges ? { ranges: s.ranges } : {}),
       // network: { text (as scutil prints it), name }, or null for no answer. Without it there's no home network.
       ...("network" in s ? { network: { key: () => JSON.stringify(now().network ?? null), look: async () => now().network ?? null } } : {}), hostKey: async () => now().hostKey ?? "", tellText: true,
       ask: async ({ signal }) => { const a = now().ask ?? { ok: false, why: "refused" }; for (let t = 0; t < (a.after ?? 0) && !signal.aborted; t += 50) await new Promise((r) => setTimeout(r, 50)); return signal.aborted ? { ok: false, why: "refused" } : a; },
       around: async () => ({ tailscale: null, remoteLogin: null, plugged: null, ...now().around }),
       notify: (title, body) => fs.appendFileSync(`${p.dir}/notified`, `${JSON.stringify({ at: Date.now(), title, body })}\n`),
       awake: { set: (on) => { if (on !== w.wasAwake) { w.wasAwake = on; fs.writeFileSync(`${p.dir}/awake`, String(on)); } } },
-    } : { ask, hostKey: () => hostKey(22), around: () => lookAround(p.user), network, notify: notifier(p.home), awake: new Awake() }),
+    } : { ask, hostKey: () => hostKey(22), around: (all) => lookAround(p.user, all), network, notify: notifier(p.home), awake: new Awake() }),
   });
   const updates = new Updates({ dir: p.dir, node: process.execPath, log });
   // Every fitted size is given back first, for which the engine gets 2 seconds. Then the last words go out.
@@ -117,6 +154,7 @@ async function main() {
   if (!w.book.on()) { log("it's off"); w.stop("off"); process.exit(0); }
   await w.start();
   log(`running (pid ${process.pid}, ${w.d.build ?? "no copy"})`);
+  if (!whole) log("alerts can't go yet: the rest of this update comes in a few minutes");
   const busy = (fn) => { let on = false; return async () => { if (w.stopped) return ended(); if (on) return; on = true; try { await fn(); } catch (e) { log("a look failed:", String(e?.message ?? e)); } on = false; ended(); }; };
   setInterval(busy(() => { w.look(); if (updates.due(w.idle())) end(3); }), 1000);
   setInterval(busy(() => w.see()), s?.every ?? EVERY);
@@ -125,5 +163,5 @@ async function main() {
 }
 
 if (process.argv[2] === "--selftest") {
-  try { selftest(); console.log("ok"); } catch (e) { console.error(String(e?.stack ?? e)); process.exit(1); }
+  try { await selftest(); console.log("ok"); } catch (e) { console.error(String(e?.stack ?? e)); process.exit(1); }
 } else main().catch((e) => { log("couldn't start:", String(e?.stack ?? e)); process.exit(1); });

@@ -6,7 +6,8 @@
 // of its own here. Both are made on the Mac, so a phone never says who it is.
 //
 // look() runs each second and is what keeps everything true, whoever changed it: the switch, the experiment, the list
-// (the command writes it too), and authorized_keys (a person may edit it). see() runs every 10 seconds, for what's around.
+// (the command writes it too), and authorized_keys (a person may edit it). see() runs every 10 seconds, and
+// asks what's around at each while somebody needs the answer, else each minute (needed()).
 //
 // A phone comes in over Tailscale, and from one home network while the person's switch for that is on and this Mac is in it
 // (home.json, homenet.js). Then that network's range stands in the phones' entries in authorized_keys. weigh() decides it.
@@ -36,7 +37,10 @@ import { Start } from "./start.js";
 import { GoesOn } from "./goeson.js";
 import { PicPut } from "./picput.js";
 import { signedBy } from "./startsig.js";
-import { Outages } from "./around.js";
+import { Outages, EVERY } from "./around.js";
+import { Alerts } from "./alerts.js";
+import { oneLook } from "./onelook.js";
+import { SameFile } from "./samefile.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
 export const CODE_FOR = 300000; // a code ends after 5 minutes
@@ -51,16 +55,19 @@ const WHOLE = 5000;             // how long a network just joined may take to sa
 const DEAF = 10000;             // how long there may be no answer about the networks before home is closed
 const TRIES = 4;                // how often a look waits 25 ms for another program that holds the lock: it has lines to end
 const HELD = 10000;             // how long another program may hold it before the page says that authorized_keys can't be changed
+const LISTED = 10000;           // how often it's looked which workspaces there are and which are on, while nobody needs it
+const ASKED = 60000;            // how long after the page asked what's around is still looked at each time: it asks each 30 seconds
 const BEAT = 10000;             // state.json is written at least this often: the page takes an older one for a stopped worker
 
 const said = (e) => e?.code ?? String(e?.message ?? e);
 
 export class Worker {
-  // d: { dir, keysFile, settingsFile, user, port, hostKey(), ask({ signal }), around(), notify(title, body, group), awake,
+  // d: { dir, keysFile, settingsFile, user, port, hostKey(), ask({ signal }), around(all), every, notify(title, body, group), awake,
   //      now, log, build, from, confirm, silence, crash, network: { key(), look() } (around.js; without it there's no home network),
-  //      ranges (what a home network has to be in, for a test) } and what reads.js takes: { home, appHome, socket(), bin, node, linger }
+  //      ranges (what a home network has to be in, for a test) } what reads.js takes: { home, appHome, socket(), bin, node, linger },
+  //      and what alerts.js takes: { own, google }
   constructor(d) {
-    this.d = { now: Date.now, log() {}, notify() {}, port: 22, from: FROM, confirm: CONFIRM, ...d };
+    this.d = { now: Date.now, log() {}, notify() {}, port: 22, from: FROM, confirm: CONFIRM, every: EVERY, ...d };
     this.book = new Book(d.dir, d.ranges);
     this.net = null;          // the home network's range while phones may come in from it
     this.home = { open: false, hand: [], free: new Set(), turn: 0, looking: false, lost: false }; // open, hand: what the entries say. free: phones that are let in as sshd does. looking, lost: weigh()
@@ -81,13 +88,18 @@ export class Worker {
     this.experiment = false;
     this.unread = 0;
     this.things = { tailscale: { state: "off", ends: null, address: null }, remoteLogin: { on: false, allowed: true }, plugged: false };
+    this.same = new SameFile();
+    this.listedAt = -Infinity; // when it was last looked which workspaces are on
+    this.wantsAwake = false;   // Keep awake, as of then
+    this.wholeAt = this.askedAt = -Infinity; // when all of what's around was last asked, and when the page last wanted it
+    this.again = false;       // the last such look has no answer, or none from Tailscale
     this.reads = new Reads({ home: path.resolve(d.dir, "../.."), appHome: path.resolve(d.dir, "../../.config/herdr-app"), socket: () => null, node: process.execPath, bin: fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url)), ...d, options: () => this.book.options(), log: this.d.log });
     this.reads.homes.keep = (found) => { try { this.book.keep(found); } catch {} }; // what one that's off was seen to have, tried again
     this.gate = this.reads.gate.add("hello", "none", (phone) => this.hello(phone)); // the only way to an answer
     const socket = () => this.reads.engine.socket(), typing = () => this.trial.typing();
     this.trial = new Trial({ socket, file: this.book.file("engine.json"), left: () => [...this.reads.engine.terminals.values()].filter(isTrial).map((t) => t.id), log: this.d.log });
     const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
-    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), chat: this.reads.chatlive, did: (x) => { this.did.session(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), chat: this.reads.chatlive, did: (x) => { this.did.session(x); this.alerts.did(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
     this.reads.chatlive.lives = this.lives;
     this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
     this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
@@ -99,6 +111,7 @@ export class Worker {
     this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
     this.pictures = new PicPut({ gate: this.gate, dir: this.book.file("pictures"), now: this.d.now, log: this.d.log, ...d.pictures });
     this.lives.pictures = this.starting.pictures = this.reads.chats.pictures = this.pictures; // who hands them to an agent, and who shows them again
+    this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), now: this.d.now, log: this.d.log, ...(d.desk ? { desk: d.desk } : {}), ...d.alerts });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -117,6 +130,7 @@ export class Worker {
     try { if (this.book.phones().some((p) => !p.confirmed && !p.removed)) this.book.change((l) => l.filter((p) => p.confirmed || p.removed)); } catch {}
     this.did.start();
     this.looked.start();
+    this.alerts.start();
     this.decides.look();
     this.nameMac();
     await this.settings.start();
@@ -155,12 +169,14 @@ export class Worker {
     this.closeSocket("control");
     this.did.stop();
     this.looked.stop();
+    const alerts = this.alerts.stop(why === "off");
     this.settings.stop();
     this.starting.stop();
     this.reads.stop();
     this.left.stop();
     this.d.awake?.set(false);
     await back;
+    await alerts;
   }
 
   // --- looking ---
@@ -168,7 +184,8 @@ export class Worker {
   // Whether anyone may come in now, checked at each new line and each call.
   open() { return !this.stopped && this.book.on() && this.experiment && !this.trouble.list; }
 
-  look() {
+  look() { oneLook(!this.reads.on, () => this.lookNow()); }
+  lookNow() {
     if (this.stopped) return;
     const now = this.d.now();
     this.lookBack();
@@ -199,12 +216,20 @@ export class Worker {
       this.weigh();
     }
     this.noteLast();
-    this.trouble.switches = this.book.options().off ? null : "unread"; // then no workspace is on, and the page says so
-    this.reads.look();
+    // Whoever presses something on the page or runs the command asks for a look, which is a whole one (watched()).
+    const rest = !this.reads.on && !this.watched(now) && Math.abs(now - this.listedAt) < LISTED;
+    if (!rest) {
+      const { off, awake } = this.book.options();
+      this.listedAt = now;
+      this.trouble.switches = off ? null : "unread"; // then no workspace is on, and the page says so
+      this.wantsAwake = awake;
+    }
+    this.reads.look(rest);
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
     this.pictures.look(list); // a removed phone's go, and what's too old
-    this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
+    this.alerts.look();
+    this.d.awake?.set(this.open() && this.things.plugged === true && this.wantsAwake);
     this.writeState();
   }
 
@@ -339,7 +364,7 @@ export class Worker {
   // (an editor may be writing it).
   readExperiment() {
     let s = null;
-    try { s = parseSettings(fs.readFileSync(this.d.settingsFile, "utf8")); } catch {}
+    try { s = this.same.of(this.d.settingsFile, () => parseSettings(fs.readFileSync(this.d.settingsFile, "utf8"))); } catch {}
     if (s && !s.error) { this.unread = 0; this.experiment = experimentOn(s, "phone"); }
     else if (++this.unread >= 2) this.experiment = false;
   }
@@ -410,20 +435,40 @@ export class Worker {
 
   keys(want, add = false, most = undefined) { return change(this.d.keysFile, want instanceof Map ? want : new Map(want), this.book.lock, { add, most, now: this.d.now }); }
 
-  async see() {
+  // asked: somebody waits for the answer.
+  async see(asked = false) {
     if (this.stopped) return;
     this.nameMac();
     this.decides.look();
     this.settings.look();
     this.starting.look();
-    const r = await this.d.around();
+    this.alerts.see();
+    await this.seeAround(asked);
+  }
+
+  // Whether the timer's look asks for all of what's around: while a phone is there or a code is out, in the minute after the
+  // page asked, while something is off and nothing was said of it yet, after no answer from Tailscale, and else each minute.
+  // Math.abs: a clock that's set back makes no wait longer.
+  needed(now) {
+    return this.watched(now) || this.again || Math.abs(now - this.wholeAt) >= 5.5 * this.d.every
+      || (this.outages.open(this.onNow()) && this.listedNow().length > 0);
+  }
+  // Whether a phone is there or being added, or the page was looked at in the last minute.
+  watched(now) { return !this.idle() || Math.abs(now - this.askedAt) < ASKED; }
+  onNow() { return { tailscale: this.things.tailscale.state === "on", login: this.things.remoteLogin.on }; }
+  listedNow() { try { return this.open() ? this.book.phones().filter(onList) : []; } catch { return []; } }
+
+  // Each program costs, so Tailscale and Remote Login are asked only when needed, and power alone only for Keep awake.
+  async seeAround(asked = false) {
+    const now = this.d.now(), slept = !asked && this.outages.tick(now), all = asked || slept || this.needed(now);
+    if (all) { this.wholeAt = now; this.again = true; }
+    const r = all || this.book.options().awake ? await this.d.around(all) : {};
     if (this.stopped) return;
-    for (const k of ["tailscale", "remoteLogin", "plugged"]) if (r[k] !== null && r[k] !== undefined) this.things[k] = r[k];
+    if (all) this.again = r.tailscale === null;
+    for (const k of all ? ["tailscale", "remoteLogin", "plugged"] : ["plugged"]) if (r[k] !== null && r[k] !== undefined) this.things[k] = r[k];
     if (this.code && this.codes.has(this.code.id) && !this.code.got && this.cannot()) this.dropCode();
-    let phones = [];
-    try { if (this.open()) phones = this.book.phones().filter(onList); } catch {}
-    const { tailscale, remoteLogin } = this.things;
-    for (const k of this.outages.look(this.d.now(), { tailscale: tailscale.state === "on", login: remoteLogin.on }, phones.length > 0)) {
+    const phones = all && !asked ? this.listedNow() : []; // three of the timer's looks in a row: one in between counts for none
+    for (const k of all && !asked ? this.outages.look(this.d.now(), this.onNow(), phones.length > 0) : []) {
       const home = k === "tailscale" && this.atHome(phones);
       this.d.notify(k === "tailscale" ? "Tailscale is off on this Mac" : "Remote Login is off on this Mac", home ? "Your phones get in only at home now, and you can't switch it on from away." : "Your phones can't reach it, and you can't switch it on from away.", `phone-${k}`);
     }
@@ -439,7 +484,7 @@ export class Worker {
       code: c ? { id: c.id, by: c.by, state: c.state, end: c.end ?? null, kind: c.kind ?? null, why: c.why ?? null, phone: c.phone ?? null } : null,
       online: [...this.lines].filter(([, set]) => [...set].some((l) => l.hello && !l.over)).map(([id]) => id),
       emptied: this.emptied, typing: this.trial.typing(), trouble: Object.values(this.trouble).some(Boolean) ? this.trouble : null, told: this.outages?.told ?? {}, home: this.homeState(),
-      history: this.reads.history.state(),
+      history: this.reads.history.state(undefined, this.watched(this.d.now())), alerts: this.alerts.state(),
     };
   }
   writeState() {
@@ -490,6 +535,7 @@ export class Worker {
     if (no) return line.end(no);
     this.lines.set(id, set);
     set.add(line);
+    if (Math.abs(this.d.now() - this.wholeAt) >= this.d.every) this.seeAround(true).catch((e) => this.d.log("what's around:", said(e)));
     line.onEnd(() => { set.delete(line); if (line.hello) this.last.set(id, this.d.now()); });
     let first = true;
     line.onFrame = (f) => this.lives.frame(line, f);
@@ -526,6 +572,9 @@ export class Worker {
       return this.emptied ? "not-running" : null; // an SSH connection from before could start another line
     } catch { return "not-running"; }
   }
+  // The same for alerts, which go to a phone that isn't here: with authorized_keys empty none goes, from the first look that
+  // finds it so. A phone never hears this word.
+  bars(id) { const word = this.refuse(id); return this.emptySince !== null && !this.stopped && (word === null || word === "not-running") ? "emptied" : word; }
 
   async hello(phone) {
     const now = this.d.now(), was = Math.max(phone.last ?? 0, this.last.get(phone.id) ?? 0);
@@ -574,7 +623,7 @@ export class Worker {
   // Asks for Touch ID or the password, then makes a code. by: a word of the page's own, so it knows its code again.
   async newCode(by = null) {
     this.look();
-    await this.see();
+    await this.see(true);
     const no = this.cannot();
     if (no) return { ok: false, why: no };
     if (this.code?.state === "asking") return { ok: false, why: "busy" }; // one window of macOS's at a time
@@ -727,7 +776,12 @@ export class Worker {
       return { ok: true, stopped: mine };
     }
     if (o.op === "home" && ["on", "off", "here"].includes(o.to)) return this.setHome(o.to);
-    if (o.op === "look") { this.look(); if (!this.stopped) await this.see(); return { ok: true, state: this.state() }; }
+    if (o.op === "alerts") {
+      const r = await this.alerts.setup.ask(o.to, word(o.phone));
+      this.writeState();
+      return r;
+    }
+    if (o.op === "look") { this.askedAt = this.d.now(); this.look(); if (!this.stopped) await this.see(true); return { ok: true, state: this.state() }; }
     return { ok: false, why: "unknown" };
   }
 

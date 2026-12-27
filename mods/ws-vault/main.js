@@ -1,5 +1,6 @@
 // Vault: secrets agents use by name, without ever seeing them. A dialog the sidebar footer's
-// "Vault" row (ws-chrome) opens with props { workspace } (null: no workspace shown). Opened with
+// "Vault" row (ws-chrome) opens with props { workspace } (null: no workspace shown), and fresh
+// { every, ttl } beside it says how a new secret's form begins (the page Alerts in Settings). Opened with
 // props { cookies } (Settings > Browser's Add cookies…), it's that dialog instead: cookies.js.
 //
 // The list is the shown workspace's secrets, then every workspace's, from ~/.herdr/vault/meta.json
@@ -432,7 +433,8 @@ export default class Vault extends View {
     if (key === null) {
       const s = shared("workspaces.settings");
       this.sel = null;
-      this.load(newForm({ ws: this.ws, tier: vaultSetting(s, "default-tier"), ttl: vaultSetting(s, "default-ttl"), mac: macHere() }));
+      const fresh = props()?.fresh; // whoever opened this may know what a new secret has to be
+      this.load(newForm({ ws: fresh?.every ? null : this.ws, tier: vaultSetting(s, "default-tier"), ttl: fresh?.ttl ?? vaultSetting(s, "default-ttl"), mac: macHere() }));
       this.nameIn.focus();
     } else {
       this.sel = key;

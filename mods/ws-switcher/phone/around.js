@@ -1,5 +1,6 @@
-// What a phone needs around the worker, looked at every 10 seconds: Tailscale, Remote Login, whether this account may use
-// it, and power. It only reads. And what follows: one notification when something went off, and keeping the Mac awake.
+// What a phone needs around the worker: Tailscale, Remote Login, whether this account may use it, and power. The worker
+// looks every 10 seconds while somebody needs the answer, else each minute (worker.js needed()). It only reads.
+// And what follows: one notification when something went off, and keeping the Mac awake.
 // Which network it's in is looked at by itself (network), because Tailscale's command hangs just when that changes.
 
 import fs from "node:fs";
@@ -27,22 +28,24 @@ export const readListening = (out, port = 22) => new RegExp(`^tcp\\S*\\s+\\d+\\s
 // macOS 27 hands it no connection at all when Homebrew's Node 26 starts it, with no error.
 export const readLogin = (job, net) => (job.code === 0 || readListening(net.out) ? true : job.code === 113 || /^tcp/m.test(net.out) ? false : null);
 
-// A look that took too long says nothing: null, and the last answer stays.
-export async function lookAround(user) {
+// A look that took too long says nothing: null, and the last answer stays. all: false asks for power alone.
+export async function lookAround(user, all = true) {
+  const power = async () => { const r = await run("/usr/bin/pmset", ["-g", "batt"]); return r.late || !r.out ? null : /'AC Power'/.test(r.out); };
+  if (!all) return { plugged: await power() };
   const cli = TAILSCALE.find((f) => fs.existsSync(f));
-  const [ts, job, net, may, power] = await Promise.all([
+  const [ts, job, net, may, plugged] = await Promise.all([
     cli ? run(cli, ["status", "--json", "--peers=false"], { TAILSCALE_BE_CLI: "1" }) : null,
     run("/bin/launchctl", ["print", "system/com.openssh.sshd"]),
     run("/usr/sbin/netstat", ["-an", "-p", "tcp"]),
     // Without this group every account may use Remote Login: 64 is "no such group", 67 "not in it".
     run("/usr/sbin/dseditgroup", ["-o", "checkmember", "-m", user, "com.apple.access_ssh"]),
-    run("/usr/bin/pmset", ["-g", "batt"]),
+    power(),
   ]);
   const on = readLogin(job, net);
   return {
     tailscale: !cli ? { state: "missing", ends: null, address: null } : ts.late ? null : readTailscale(ts.out),
     remoteLogin: on === null || may.late ? null : { on, allowed: may.code !== 67 },
-    plugged: power.late || !power.out ? null : /'AC Power'/.test(power.out),
+    plugged,
   };
 }
 
@@ -69,10 +72,18 @@ const LOOKS = 3;
 // told: what was said before this worker started ({ tailscale, login }), so an update of ours doesn't say it twice.
 export class Outages {
   constructor(now, told = {}) { this.told = { tailscale: told.tailscale === true, login: told.login === true }; this.count = { tailscale: 0, login: 0 }; this.at = now; this.from = now + SETTLE; }
+  // At each turn of the timer, also one that asks for nothing: whether the Mac slept since the last one.
+  tick(now) {
+    const slept = now - this.at > 2 * EVERY + 5000;
+    if (slept) { this.from = now + SETTLE; this.count = { tailscale: 0, login: 0 }; }
+    this.at = now;
+    return slept;
+  }
+  // Whether something is off that nothing was said of yet.
+  open(on) { return ["tailscale", "login"].some((k) => !on[k] && !this.told[k]); }
   // on: { tailscale, login } as this look found them; phones: whether anyone is on the list. Answers what to say now.
   look(now, on, phones) {
-    if (now - this.at > 2 * EVERY + 5000) { this.from = now + SETTLE; this.count = { tailscale: 0, login: 0 }; } // it slept
-    this.at = now;
+    this.tick(now);
     const say = [];
     for (const k of ["tailscale", "login"]) {
       if (on[k]) { this.count[k] = 0; this.told[k] = false; continue; }

@@ -28,6 +28,8 @@ import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { parseJsonc } from "../specfacts.js";
 import { homeIn } from "./homenet.js";
+import { inLook } from "./onelook.js";
+import { SameFile } from "./samefile.js";
 
 export const fold = (id) => String(id).normalize("NFC").toLowerCase();
 
@@ -138,7 +140,7 @@ export function parseList(text) {
 
 export class Book {
   // ranges: what a home network's range has to be in, for a test (homenet.js).
-  constructor(dir, ranges) { this.dir = dir; this.ranges = ranges; this.lock = `${dir}/lock`; this.seen = null; this.list = []; this.recs = new Map(); }
+  constructor(dir, ranges) { this.dir = dir; this.ranges = ranges; this.lock = `${dir}/lock`; this.seen = null; this.list = []; this.recs = new Map(); this.same = new SameFile(); }
   file(name) { return `${this.dir}/${name}`; }
 
   // The list as the file has it now (read again only when the file changed). No file: no phones yet. Throws when it
@@ -170,8 +172,12 @@ export class Book {
     return one(this.change((l) => { const p = one(l); return p ? fn(p) : false; })) ?? null;
   }
 
-  // The home network, or null: the switch is off.
-  home() { try { return homeIn(JSON.parse(read(this.file("home.json"))), this.ranges); } catch { return null; } }
+  // The home network, or null: the switch is off. Or its file couldn't be read just now, which isn't kept: the next look reads it again.
+  home() {
+    let h = null;
+    try { h = this.same.of(this.file("home.json"), () => homeIn(JSON.parse(read(this.file("home.json"))), this.ranges)); } catch {}
+    return h && { ...h };
+  }
   // fn gets what the file says then, and answers what it says from now on: null for off, undefined to leave it.
   changeHome(fn, most) {
     locked(this.lock, () => {
@@ -182,11 +188,12 @@ export class Book {
     }, most);
   }
 
-  on() { return (read(this.file("switch"))?.toString() ?? "").trim() === "on"; }
+  on() { return this.same.of(this.file("switch"), () => (read(this.file("switch"))?.toString() ?? "").trim() === "on"); }
   // { awake, off, was, loose }: off is a Set of ids, or null when the files don't say which are off. Then none is on: a file that
   // can't be read never opens a workspace. was: marks, as above. loose: there
   // only when the file says true, so a file that can't be read never opens those either. What it finds renamed or newer is written down here.
-  options() {
+  options() { return inLook(this, () => this.optionsNow()); }
+  optionsNow() {
     // Asked at every look of the gate, so it's worked out again only when a file it comes from changed.
     const present = this.present(), of = (file) => stampOf(file, fs.lstatSync) + stampOf(file, fs.statSync);
     const key = [of(this.file("options.json")), of(this.file("switched.json")), ...present.map((p) => `${p.k} ${p.stamp}`)].join("\n");
@@ -341,7 +348,8 @@ export class Book {
 // Every workspace's id, by its folder in ~/.herdr/workspaces: the ones the switcher lists (a link to a folder isn't one
 // there either). Throws when that folder is there and can't be read.
 export const isId = (id) => typeof id === "string" && /^[^./\p{Cc}][^/\p{Cc}]*$/u.test(id);
-export function workspaceIds(root) {
+export function workspaceIds(root) { return inLook(`ids ${root}`, () => idsNow(root)); }
+function idsNow(root) {
   return entries(root).filter((d) => isId(d.name) && d.isDirectory() && fs.existsSync(`${root}/${d.name}/workspace.jsonc`)).map((d) => d.name).sort();
 }
 // Every folder there, a workspace or not at this moment: what a repair of options.json switches off.

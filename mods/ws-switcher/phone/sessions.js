@@ -236,7 +236,7 @@ export class Sessions {
     return (this.engine.spaces ?? []).find((s) => !s.id.includes("/") && s.name !== "Automations" && maps.some((m) => m?.[s.id] === def.id) && p.space(s.id) === def.id && real(p.folder(s.id)) === want)?.id ?? null;
   }
 
-  // Looks at the screens of agents that have reported nothing, only in workspaces that are on, while a phone is there (reads.js, each second).
+  // Looks at the screens of agents that have reported nothing, only in workspaces that are on, while a phone is there or alerts are on (reads.js, each second).
   looks(now = Date.now()) {
     const there = new Map();
     for (const id of this.where?.keys() ?? []) {
