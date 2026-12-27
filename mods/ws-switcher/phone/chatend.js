@@ -48,7 +48,9 @@ async function lines(file) {
 }
 
 // Which row each of these messages became: { n: its id }, or the id in `unread` while it only waits there. went, oldest first:
-// [{ n, text, more, parts, at, row }], the text as a row has it. parts: of a long one, what partsIn() says of all of it. row: what this said of it before, so that no second message with the
+// [{ n, text, more, parts, pics, at, row }], the text as a row has it. pics: the pictures it brought, whose names are
+// nobody else's: the row that has them all is that message's, whatever became of its words.
+// parts: of a long one, what partsIn() says of all of it. row: what this said of it before, so that no second message with the
 // same words gets that row too. A row can hold several messages, or older words above one that was put behind them: each
 // stands on lines of its own. What a reader took apart, or gave to somebody else because nothing in the file says that a
 // person typed it (it begins with a tag, quotes another agent, or is the first in a session that an agent opened), is held
@@ -66,10 +68,17 @@ export function came(rows, went) {
   let from = rows.entries.length;
   while (from > 0 && !(rows.entries[from - 1].at < first)) from--;
   const news = rows.entries.slice(from).filter((x) => !taken.has(x.id) && (x.is === "me" || x.is === "command"));
+  for (const w of open.filter((w) => w.pics?.length)) {
+    // The same pictures twice are two messages, and two messages with others may have become one row.
+    const free = (id) => !went.some((o) => out[o.n] === id && String(o.pics) === String(w.pics));
+    const has = (x, id, at) => w.pics.every((p) => x.sent?.includes(p)) && late(at, w) && free(id);
+    const x = rows.entries.slice(from).find((x) => (x.is === "me" || x.is === "put") && has(x, x.id, x.at)), q = x ? null : rows.queue.find((q) => !q.came && !q.quiet && has(q, q.row.id, q.row.at));
+    if (x) { rows.owned(x); taken.add(x.id); take(w, x.id); } else if (q) take(w, q.row.id);
+  }
   // The very words first, over all rows. Only then a row that ends with them.
   const left = news.filter((x) => {
     const text = bare(x.is === "me" ? x.row.text : x.row.line), cut = x.is === "command" && text.endsWith("…");
-    const w = open.find((w) => (cut ? w.bare.startsWith(text.slice(0, -1)) : w.bare === text && (x.is === "command" || (w.more ?? 0) === x.row.more)) && late(x.at, w));
+    const w = open.find((w) => w.bare && (cut ? w.bare.startsWith(text.slice(0, -1)) : w.bare === text && (x.is === "command" || (w.more ?? 0) === x.row.more)) && late(x.at, w));
     if (w) take(w, x.id);
     return !w && x.is === "me" && !x.row.more;
   });
@@ -89,7 +98,7 @@ export function came(rows, went) {
       take(w, x.id);
     }
   }
-  for (const u of rows.unread) { const w = open.find((w) => ((u.by === "me" && w.bare === bare(u.text)) || (!w.more && partsIn(w.text).some((p) => p.by !== "agent" && p.by === u.by && bare(p.text) === bare(u.text)))) && late(u.at, w)); if (w) take(w, u.id); }
+  for (const u of rows.unread) { const w = open.find((w) => w.bare && ((u.by === "me" && w.bare === bare(u.text)) || (!w.more && partsIn(w.text).some((p) => p.by !== "agent" && p.by === u.by && bare(p.text) === bare(u.text)))) && late(u.at, w)); if (w) take(w, u.id); }
   return out;
 }
 // A message as every reader takes it apart (chatwords.js boxed()): [{ text, more, by, from }], the first letters of each part, how many are left out, and whose

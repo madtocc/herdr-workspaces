@@ -67,8 +67,8 @@ export const readable = (agent) => Object.hasOwn(AGENTS, agent);
 // mustn't name. went(folders): where it ran, each folder once for each reading of its file, and before any answer or any piece
 // of news that came of the line that names it. So whoever hears of its words knows by then whose they are.
 class Chat {
-  constructor(agent, id, { first, times, tell, went, turn, known }) {
-    Object.assign(this, { agent, id, tell, went, turn, beside: agent.beside?.(id) ?? null, known: known ?? {}, opened: Date.now(), whole: false, asked: 0, busy: 0, follows: false, lost: 0 });
+  constructor(agent, id, { first, times, tell, went, turn, known, pictured = null }) {
+    Object.assign(this, { agent, id, tell, went, turn, pictured, beside: agent.beside?.(id) ?? null, known: known ?? {}, opened: Date.now(), whole: false, asked: 0, busy: 0, follows: false, lost: 0 });
     if (this.beside) this.beside.goes = turn;
     this.begin(first);
     this.began = this.rows.n;
@@ -87,7 +87,7 @@ class Chat {
     });
   }
   begin(n) {
-    this.rows = new Rows({ n, tree: this.agent.tree === true, mask });
+    this.rows = new Rows({ n, tree: this.agent.tree === true, mask, pictured: this.pictured });
     this.rows.hold(this.known.hold ?? []);
     if (this.known.held) this.rows.endsAt(endsOf(this.known.held));
     this.reader = this.agent.newReader(this.id, this.known);
@@ -182,7 +182,7 @@ export class Reader {
         this.drop(old);
       }
       if (!this.agents.has(kind)) this.agents.set(kind, AGENTS[kind](this.home));
-      c = new Chat(this.agents.get(kind), id, { first: this.number(), times: this.times, known, tell: (n) => this.say({ event: "changed", conv, n }), went: (folders) => this.say({ event: "went", conv, folders }), turn: () => this.turn(conv) });
+      c = new Chat(this.agents.get(kind), id, { first: this.number(), times: this.times, known, pictured: `${this.home}/.herdr/phone/pictures`, tell: (n) => this.say({ event: "changed", conv, n }), went: (folders) => this.say({ event: "went", conv, folders }), turn: () => this.turn(conv) });
       this.chats.set(conv, c);
     } else if (known) c.learn(known);
     c.asked = ++this.turns || (this.turns = 1);
@@ -306,7 +306,7 @@ const CALLS = {
     try {
       const p = await picture(c, { pic, show });
       pictures.set(n, p);
-      return { n, head: p.head, at: p.at, own: p.own, opened: p.opened };
+      return { n, head: p.head, at: p.at, own: p.own, sent: p.sent, opened: p.opened };
     } catch (e) { pictures.delete(n); throw e; }
   },
 };
@@ -420,15 +420,15 @@ export class Reading {
   // Where the agent was at this row (null: where it is now): { now, began, branch }, whole paths. Never for a phone.
   async folders(conv, row = null) { const { now, began, branch } = await this.ask("folders", { conv, row }); return { now, began, branch }; }
 
-  // A picture of a conversation, as bytes.js takes it: { head, at, own, fit(most), read(at, most), check(), close() }. fit(): made
+  // A picture of a conversation, as bytes.js takes it: { head, at, own, sent, fit(most), read(at, most), check(), close() }. fit(): made
   // for a screen with `most` pixels on its long side, or null for as it is; answers what's said of it then. at: where it lies on
   // the disk, or null, own: in the agent's own folder for it; that stays inside the Mac, too. Four at most are open, a fifth is `busy`; each until close().
   async picture({ conv, pic, show = false, known, read }) {
-    const { n, head, at, own, opened } = await this.ask("picture", { conv, pic, show, ...(known && { known }), ...(read && { read }) }), child = this.child;
+    const { n, head, at, own, sent, opened } = await this.ask("picture", { conv, pic, show, ...(known && { known }), ...(read && { read }) }), child = this.child;
     let open = true;
     const of = (what, args) => (open && child && this.child === child ? this.ask(what, { n, ...args }) : Promise.reject(no("failed"))); // it went with its process
     return {
-      head, at, own, opened,
+      head, at, own, sent, opened,
       fit: (most) => of("fit", { most }),
       read: async (from, most) => Buffer.from(await of("read", { at: from, most }), "base64"),
       check: () => of("check"),

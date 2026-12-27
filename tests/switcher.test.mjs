@@ -38,3 +38,10 @@ test("A phone's session in a space that has a workspace, or is kept out of all, 
   assert.deepEqual({ ...screen.shared("workspaces.assigned") }, { "s-a": "acme", "s-out": false, "s-new": "acme" });
   assert.equal(screen.asked("run", /tab\.rename.*tb-a/).length, 0);
 });
+
+test("Pictures from a phone: once a day the command that takes away old ones is asked, also with the phone's part off", async () => {
+  const files = { "~/.herdr/phone/switch": "off\n", "~/.herdr/phone/pictures/p0123456789/0123456789abcdef.json": "{}" };
+  const tidied = async (more) => { const screen = await open("ws-switcher", { state: { keep: true, ...more } }); for (let i = 0; i < 4; i++) await screen.wait(5000); return screen.asked("exec", /herdr-ws-phone.*--tidy/).length; };
+  assert.equal(await tidied({ files }), 1);
+  assert.equal(await tidied({ files: { "~/.herdr/phone/switch": "on\n" } }), 0, "no pictures, nothing to ask");
+});

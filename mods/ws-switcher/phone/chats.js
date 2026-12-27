@@ -19,6 +19,7 @@ import { no, short } from "./homes.js";
 import { fenceOf } from "./fence.js";
 import { mostOf } from "./smaller.js";
 import { over } from "./chatopen.js";
+import { unpictured } from "../picfacts.js";
 import { stretchesOf } from "./chatheld.js";
 import { Reading, readable } from "./chatread.js";
 
@@ -47,7 +48,7 @@ export class Chats {
   // gate, homes, ties, holds, sessions, engine, history: as in reads.js. ready(): until whose a folder is and who holds what is known.
   // reading: { limits, times } of chatread.js, for a test.
   constructor({ gate, homes, ties, holds, sessions, engine, history, ready, home, node, log = () => {}, reading = {} }) {
-    Object.assign(this, { gate, homes, ties, holds, sessions, engine, history, ready, home, node, log, options: reading, r: null, hold: new Map(), speaks: new Map(), signs: new Map(), following: new Map(), lines: new Map(), asked: new WeakMap(), shown: new WeakMap(), young: new Map(), whos: 0 });
+    Object.assign(this, { gate, homes, ties, holds, sessions, engine, history, ready, home, node, log, options: reading, r: null, hold: new Map(), speaks: new Map(), signs: new Map(), following: new Map(), lines: new Map(), asked: new WeakMap(), shown: new WeakMap(), young: new Map(), whos: 0, pictures: null }); // pictures: picput.js, put there by the worker
     this.fence = fenceOf(homes, gate, log); // the one of Files
     this.lives = null; // chatlive.js: how the session stands that holds it, and a phone's messages (reads.js)
     gate.kind("chat", { find: (a) => this.find(a), may: (a, now, found) => this.may(a, now, found), gone: (conv, line) => this.removed(conv, line) });
@@ -226,7 +227,8 @@ export class Chats {
     return other;
   }
   off(conv) { return !this.history.on() && !this.isHeld(conv); }
-  title(c) { return over(short(c.row?.title || c.row?.first || "", 200)); }
+  title(c) { return over(short(unpictured(c.row?.title || c.row?.first || "", this.sentTo), 200)); }
+  get sentTo() { return `${this.home}/.herdr/phone/pictures`; }
   // The rows as they leave. The process left out what's held back already. What it couldn't know is put in here: who wrote from
   // another session, and the names of the conversations before and after.
   rows(list, beside, gives) {
@@ -244,20 +246,25 @@ export class Chats {
   // Whether a picture that lies on the disk may be seen goes by the rule of Files (fence.js), for the rows that offer it and for the
   // picture itself, before each piece. Only what the agent keeps for this very conversation may lie outside the folders of the
   // workspaces that are on. learn() finds out what shows() then says without waiting.
+  // One that came from a phone lies in Herdr's own folder, which is closed there. It's shown while it's kept (picput.js), and only when
+  // the workspace that it was sent in is on.
   async learn(lies) {
-    const all = [...new Map(lies.map((p) => [`${p.own} ${p.real}`, p])).values()];
+    const all = [...new Map(lies.filter((p) => !p.sent).map((p) => [`${p.own} ${p.real}`, p])).values()];
     for (const until = Date.now() + DOUBT; all.length;) {
       await Promise.all(all.map((p) => this.fence.learnShown(p.real, p.own === true)));
       if (Date.now() > until || all.every((p) => this.fence.shows(p.real, p.own === true) !== undefined)) return;
       await wait(50);
     }
   }
-  shows({ real, own }) { return this.fence.shows(real, own === true) === true; }
-  // An answer with only the pictures that may be seen. lies: chatopen.js.
+  shows({ real, own, sent }) {
+    if (sent) return this.gate.look().on.some((d) => Boolean(this.pictures?.get(sent[0], d.id, sent[1])));
+    return this.fence.shows(real, own === true) === true;
+  }
+  // An answer with only the pictures that may be seen. lies: chatopen.js. One that a phone sent only says that it's gone.
   lit(said, lies) {
     const dark = lies.filter((p) => !this.shows(p));
     if (!dark.length) return said;
-    const but = (x, gone) => (gone.length ? { ...x, pics: Array.isArray(x.pics) ? x.pics.filter((p) => !gone.some((d) => d.pic === p.pic)) : x.pics - gone.length } : x);
+    const but = (x, gone) => (gone.length ? { ...x, pics: Array.isArray(x.pics) ? x.pics.flatMap((p) => { const d = gone.find((d) => d.pic === p.pic); return !d ? [p] : d.sent ? [{ ...p, w: null, h: null, size: null, gone: true }] : []; }) : x.pics - gone.length } : x);
     return said.rows ? { ...said, rows: said.rows.map((r) => but(r, dark.filter((d) => d.row === r.id))) } : but(said, dark);
   }
   // The conversation that was in a terminal at a time. Another machine's ("name/t7") isn't this Mac's.
@@ -395,7 +402,7 @@ export class Chats {
     const conv = String(args.conv), c = this.ties.may(conv), show = args.show === true;
     if (!c || this.off(conv)) throw no("not_there");
     const p = await this.reading.picture({ conv, pic: String(args.pic), show, known: this.known(c), read: this.read(c) }).catch((e) => { throw e?.word === "node" ? no("unreadable") : e; });
-    const lies = p.at === null ? [] : [{ real: p.at, own: p.own }], dark = () => !lies.every((x) => this.shows(x)), { type, ...first } = p.head;
+    const lies = p.at === null ? [] : [{ real: p.at, own: p.own, sent: p.sent }], dark = () => !lies.every((x) => this.shows(x)), { type, ...first } = p.head;
     let head, began = false;
     try {
       await this.learn(lies);

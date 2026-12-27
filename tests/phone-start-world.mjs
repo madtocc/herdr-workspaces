@@ -140,9 +140,9 @@ export function mac(h, { now = Date.now, times = TIMES, chat = null, look, start
     h, dir, reads, presses, starts, start, logs, phones, shut, went, line,
     async ask(l, call, args = {}, phone = ANN) { const n = ++id; await reads.gate.run(phone, { call, id: n, ws: "acme", ...args }, l); const r = l.said.find((o) => o.re === n); return r.error ? { error: r.error } : r.ok; },
     events: (l) => l.said.filter((o) => o.event === "start").map(({ event, act, ...o }) => o),
-    // A start as the phone makes it from what `starts` says.
+    // A start as the phone makes it from what `starts` says, once that has the folder: a busy Mac says "reading" first.
     async asks(l, who = "agent claude", { task = "", phone = ANN, n = number(), at = now(), ...more } = {}) {
-      const list = await m.ask(l, "starts", {}, phone), row = list.who.find((w) => w.who === who);
+      const list = await until(async () => { const r = await m.ask(l, "starts", {}, phone); return r.state !== "reading" && r; }), row = list.who.find((w) => w.who === who);
       const parts = { do: "start", ws: "acme", who, sum: row.sum, place: list.place, asks: row.asks, model: row.model ?? "-", effort: row.effort ?? "-", task: task.trim() ? sha(task) : "-", pics: "-", mac: MAC, phone: phone.id, at, n, ...more };
       return { n, text: messageOf(parts).toString("base64"), ...(parts.task !== "-" && { task }) };
     },

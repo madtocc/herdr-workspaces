@@ -13,7 +13,7 @@
 // found but how many places each row has, because a single letter stands in a large conversation millions of times: a page
 // is looked for again in the rows it's of.
 
-import { isStep, locksOf, marksOf, outMarks, over, wholeOf } from "./chatopen.js";
+import { isStep, locksOf, marksOf, outMarks, over, writtenOf } from "./chatopen.js";
 import { dotted } from "./chatwords.js";
 import { mask } from "./secret.js";
 import { fold } from "./words.js";
@@ -96,7 +96,7 @@ async function* textsOf(c, x, hasPlain, get) {
     if (x.big === "question") { yield plain("text", row.asks.flatMap((q) => [q.title, q.text, ...q.options.flatMap((o) => [o.label, o.about]), q.own, q.note]).filter(Boolean).join("\n")); return; }
     if (typeof row.text === "string") {
       if (!row.more) yield { part: "text", step: null, text: row.text, marks: () => row.masked ?? [] };
-      else if (await hasPlain(x)) { const t = await wholeOf(c, x); if (t !== null) yield plain("text", t); }
+      else if (await hasPlain(x)) { const t = await writtenOf(c, x); if (t !== null) yield plain("text", t); }
       if (x.big === "plan" && row.note) yield short(row.note);
       return;
     }

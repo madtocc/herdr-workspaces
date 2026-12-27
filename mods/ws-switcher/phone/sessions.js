@@ -10,6 +10,7 @@ import { Spaces } from "./spaces.js";
 import { howOf, passing } from "./engine.js";
 import { trusts } from "./startlook.js";
 import { startOf } from "../phonestartfacts.js";
+import { takes } from "../picfacts.js";
 import { liveDir, ASSIGNED_FILE, parseRecord, liveOf } from "../windowfacts.js";
 
 const MOST = 900 * 1024; // of one workspace's records in one answer
@@ -61,7 +62,7 @@ export function record(t, { space = null, tab = null, project = null, parent = n
     since: (s && t.at) || t.made, parent, space: space ? short(space, 80) : null, tab: tab ? short(tab, 80) : null,
     panel, pinned: Boolean(t.labels["herdr.pinned"]), turn: t.turn, seen,
     folder, program: short(String(t.program ?? "").split("/").at(-1), 40) || null, conv: agent ? holds?.conv ?? null : null, convIs: agent ? holds?.is ?? "unknown" : null,
-    ...(begins && { begins }),
+    ...(begins && { begins }), ...(agent && takes(app) && { pics: true }),
   };
 }
 

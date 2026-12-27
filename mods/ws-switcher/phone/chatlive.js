@@ -15,6 +15,7 @@ import { readPicture } from "./picture.js";
 import { isSecretName, mask } from "./secret.js";
 import { record } from "./sessions.js";
 import { Wire } from "./wire.js";
+import { unpictured } from "../picfacts.js";
 
 const APART = 50, BUSY = 250, CALM = 1000; // ms between two looks: until they agree, while it works or waits, and else
 const BEGUN = 4000;        // ms after a first message in which a phone waits for its conversation instead of hearing that nobody can tell
@@ -207,7 +208,7 @@ class Stand {
       pic = await this.v.snapshot(b.is.size).then((x) => readPicture(x, b.is.size), () => null);
     }
     const line = pic && lineOf(this.v?.agent ?? this.agent, pic);
-    return line ? { empty: line.empty, text: line.text === null || line.text.length > TEXT ? null : hide(visible(line.text), mask) } : null;
+    return line ? { empty: line.empty, text: line.text === null || line.text.length > TEXT ? null : hide(visible(unpictured(line.text, `${this.all.d.home}/.herdr/phone/pictures`)), mask) } : null;
   }
   // Whether its screen says the same as holds.js. Claude's own record is enough; a question may cover the others' words.
   async saysSame(b) {
@@ -241,7 +242,7 @@ class Stand {
     const others = this.conv ? holds.of(this.conv).filter((h) => h.id !== this.id && gate.sessionAt(h.id, h.made)) : [];
     return {
       session: this.id, made: this.made, ws: at.ws, name: r.name, state: ask ? "waits" : error ?? STATES[t.state] ?? "idle", since: t.since, works: this.works(), conv, ask,
-      line: blank ? null : this.text, also: others.map((h) => ({ session: h.id, made: h.made, name: sessions.named(h.id)?.name ?? "" })), quick: [...this.all.view.quick()],
+      line: blank ? null : this.text, also: others.map((h) => ({ session: h.id, made: h.made, name: sessions.named(h.id)?.name ?? "" })), quick: [...this.all.view.quick()], ...(t.pics && { pics: true }),
     };
   }
   marks() { return Boolean(this.v && !this.v.over && !this.v.changed && this.now); }

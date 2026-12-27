@@ -1454,6 +1454,14 @@ export default class Workspaces extends View {
               .then((r) => { if (r.code) console.log(`ws-switcher: herdr-ws-phone --start: ${String(r.stderr).trim()}`); }, () => {});
           }
         }
+        // Pictures from a phone stay 30 days, also while its program is off: once a day, for as long as there are any.
+        if (lead && Math.abs(now - (b.pictures ?? 0)) >= 86400000 && window()?.platform === "macos") {
+          b.pictures = now;
+          if (await exists(`${home()}/.herdr/phone/pictures`)) {
+            exec("env", [`HOME=${home()}`, `${appHome()}/mods/ws-switcher/bin/herdr-ws-phone`, "--tidy"], { timeout: 60000 })
+              .then((r) => { if (r.code) console.log(`ws-switcher: herdr-ws-phone --tidy: ${String(r.stderr).trim()}`); }, () => {});
+          }
+        }
         // A phone draws a session in this theme's colors: they're written down for that program whenever they change.
         if (lead && shared("workspaces.settings")?.experimental?.phone === true && window()?.platform === "macos") {
           const c = theme(), ansi = Array.from({ length: 16 }, (_, i) => c[`ansi${i}`]);

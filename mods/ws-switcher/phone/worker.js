@@ -34,6 +34,7 @@ import { SetCalls } from "./setcalls.js";
 import { Starts } from "./starts.js";
 import { Start } from "./start.js";
 import { GoesOn } from "./goeson.js";
+import { PicPut } from "./picput.js";
 import { signedBy } from "./startsig.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
@@ -96,6 +97,8 @@ export class Worker {
     this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
     this.starting.verify = signedBy(this.book);
     this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
+    this.pictures = new PicPut({ gate: this.gate, dir: this.book.file("pictures"), now: this.d.now, log: this.d.log, ...d.pictures });
+    this.lives.pictures = this.starting.pictures = this.reads.chats.pictures = this.pictures; // who hands them to an agent, and who shows them again
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -200,6 +203,7 @@ export class Worker {
     this.reads.look();
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
+    this.pictures.look(list); // a removed phone's go, and what's too old
     this.d.awake?.set(this.open() && this.things.plugged === true && this.book.options().awake);
     this.writeState();
   }

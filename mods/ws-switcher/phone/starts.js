@@ -15,6 +15,7 @@ import { KNOBS, configModels, keptModels, knobsIn, words, joinWords } from "../k
 import { presetLaunch, parsePreset } from "../presetfacts.js";
 import { asksOf, asksRead } from "../asksfacts.js";
 import { programAt } from "../skipfacts.js";
+import { takes } from "../picfacts.js";
 import { MAIN, envFor, normalize, validAgent } from "../accounts/facts.js";
 import { ShellEnv } from "./shellenv.js";
 
@@ -219,7 +220,7 @@ export class Starts {
     const row = async ({ who, name, kind, app, about, sum, argv, run, account, task }) => {
       const asks = await this.asks(argv, folder, account, read, env, look);
       const { more, ...knobs } = this.knobs(run, lists);
-      return { who, name: this.plain(name), kind, app, text: this.plain(about), sum, asks, sign: asks !== "yes", ...knobs, task, pics: false, ...(more ? { more } : {}) };
+      return { who, name: this.plain(name), kind, app, text: this.plain(about), sum, asks, sign: asks !== "yes", ...knobs, task, pics: task === "first" && takes(programIn(run)), ...(more ? { more } : {}) };
     };
     const out = [];
     for (const a of agents) {

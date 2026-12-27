@@ -19,7 +19,9 @@
 //   herdr-ws-phone workspace ID on|off   whether phones get anything of a workspace. Each is on until you switch it off
 //   herdr-ws-phone loose on|off      whether phones get the conversations that belong to no workspace. Off until you switch it on
 //   herdr-ws-phone --uninstall       off, out of launchd, all its lines out of ~/.ssh/authorized_keys, and what it
-//                                    kept of your conversations deleted (~/.herdr/phone/history)
+//                                    kept of your conversations deleted (~/.herdr/phone/history), and your phones' pictures
+//   herdr-ws-phone --tidy            take away pictures from your phones that are over 30 days old (~/.herdr/phone/pictures).
+//                                    Herdr does this once a day, also while this is off
 //
 // Its files are in ~/.herdr/phone. A phone comes in over Remote Login, with a key of its own that can only start
 // ~/.herdr/phone/line. What runs is a copy of ../phone (install.js), never the package itself.
@@ -44,6 +46,7 @@ if (process.platform !== "darwin") fail("mac", "this part is for a Mac");
 
 const { place, install, installedHash, packageHash, setSource, Job } = await import("../phone/install.js");
 const { Book, onList, cleanName, freeName, write, workspaceIds, folderIds } = await import("../phone/book.js");
+const { PicPut } = await import("../phone/picput.js");
 const { faceOf, setFace } = await import("../phone/face.js");
 const { change, lookBack, heard, lineFor, ours, edit, FROM, opened, entryOf, entriesIn, withRange, textOf } = await import("../phone/keysfile.js");
 
@@ -123,6 +126,13 @@ function homeOff() {
 
 const keepRunning = () => new Promise((done) => execFile(path.join(mod, "bin", "herdr-ws-runner"), ["--on"], { timeout: 30000 }, (e, _o, err) => done(e ? (String(err).trim().split("\n")[0] || "herdr-ws-runner --on failed") : null)));
 const one = (id) => { const p = book.phones().find((x) => x.id === id); if (!p || !p.confirmed) fail("phone", `no phone ${id ?? ""} on the list`.replace("  ", " ")); return p; };
+// The pictures of phones that are too old, and those of removed phones. A list that can't be read removes none.
+async function tidy() {
+  let removed = [];
+  try { removed = book.phones().filter((p) => p.removed).map((p) => p.id); } catch {}
+  await new PicPut({ dir: book.file("pictures"), log: (...a) => console.error("herdr-ws-phone:", ...a) }).tidy(removed);
+  try { fs.rmdirSync(book.file("pictures")); } catch {} // only an empty one: then nobody has to come again
+}
 const word = args.filter((a) => a !== "--json");
 
 try {
@@ -149,7 +159,11 @@ try {
     book.changeHome(() => null);
     // Out of the file, so out of the list too: turned on again, nobody is on it by surprise.
     book.change((l) => { for (const p of l) if (!p.removed) Object.assign(p, { removed: Date.now(), how: "uninstall" }); });
+    await tidy();
     out({ ok: true, lines: mine.length, said }, `off, and ${mine.length} of its lines taken out of ~/.ssh/authorized_keys. What's left is ~/.herdr/phone, which you can move to the Trash${said ? `. But ${said}` : ""}`);
+  } else if (word[0] === "--tidy") {
+    await tidy();
+    out({ ok: true }, "done");
   } else if (word[0] === "status") {
     const s = state(), phones = book.phones().filter((p) => p.confirmed), here = Boolean(s && Date.now() - s.at < 30000 && book.on());
     const list = phones.map(({ id, name, kind, added, last, removed, how, seen }) => ({ id, name, kind, added, last, removed, how, seen, online: here && Boolean(s.online?.includes(id)) }));
