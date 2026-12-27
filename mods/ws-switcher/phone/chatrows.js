@@ -1,5 +1,5 @@
 // The rows of a chat, made from what a conversation's file says (its events, chatclaude.js and the other agents' readers).
-// The same for every agent. No imports and no files, so `node` can test it directly.
+// The same for every agent. No files, so `node` can test it directly.
 //
 // Events go into turns: a message and all that was done for it. The turn that runs stands open, row by row. A finished one
 // is its message, one line for the work, what stands outside that line (questions, plans, agents, files, notes), and the
@@ -13,6 +13,8 @@
 //
 // Nothing is worked out before somebody asks. Then only the turns that changed are made again, and the lowest row that
 // came out differently is kept beside the new number `n`, which is what a phone that follows has to replace from.
+
+import { picturesIn, unpictured } from "../picfacts.js";
 
 const MOST = 40, BYTES = 64 * 1024;       // a part's rows and size
 const CHANGES = 500;                      // how many changes back a phone can ask from
@@ -47,8 +49,9 @@ export function cutAt(text, most) {
 export class Rows {
   // n: the number before the first change. tree: the way back from the newest line is the conversation, and nothing is ever
   // written by two (Pi). mask(text) -> [[from, length], …]: what has to be dots. It gets the whole text, which is kept nowhere.
-  constructor({ n = 0, tree = false, mask = () => [] } = {}) {
-    Object.assign(this, { tree, mask, number: n, log: [], held: new Set(), speaks: new Set() });
+  // pictured: the folder where pictures from phones lie, so the lines that name them are known (picfacts.js).
+  constructor({ n = 0, tree = false, mask = () => [], pictured = null } = {}) {
+    Object.assign(this, { tree, mask, pictured, number: n, log: [], held: new Set(), speaks: new Set() });
     this.entries = []; this.byId = new Map(); this.calls = new Map(); this.runs = []; this.orphans = 0;
     this.root = { n: -1, up: null, gone: null, turn: null }; this.nodes = []; this.lines = new Map(); this.last = this.root;
     this.open = new Set(); this.waiting = new Set(); this.over = false;                 // unfinished turns; things in the background
@@ -202,9 +205,20 @@ export class Rows {
     if (e.e === "note") { this.entry(e, node, "command", t).row = { what: "command", line: e.line ?? "" }; this.came(e.line ?? ""); return; }
     if (e.e === "told") return this.told(e, node, t, mid);
     const is = e.by === "me" ? "me" : "put", x = this.entry(e, node, is, t); x.mid = mid; x.from = e.from ?? null; x.picsAt = e.picsAt ?? null;
-    const text = this.text(e.text, is === "me" ? LONG : SHORT);
-    x.row = is === "me" ? { ...text, pics: this.pictures(x, e.pics ?? []), ...(e.sure === false ? { unsure: true } : {}) } : { by: e.by ?? "unknown", name: e.name ?? null, line: e.line ?? "", ...text, pics: this.pictures(x, e.pics ?? []), conv: e.conv ?? null };
+    const { text: wrote, pics } = this.sent(x, e), text = this.text(wrote, is === "me" ? LONG : SHORT);
+    x.row = is === "me" ? { ...text, pics: this.pictures(x, pics), ...(e.sure === false ? { unsure: true } : {}) } : { by: e.by ?? "unknown", name: e.name ?? null, line: pics.length ? unpictured(e.line ?? "", this.pictured) : e.line ?? "", ...text, pics: this.pictures(x, pics), conv: e.conv ?? null };
     this.came(e.text ?? "");
+  }
+
+  // What was written, and all its pictures: those in the agent's own file and those that came from a phone, whose lines aren't
+  // the person's words. sent: which ones, for chatend.js.
+  sent(x, e) {
+    const { text, files } = picturesIn(String(e.text ?? ""), this.pictured), own = e.pics ?? [];
+    if (!files.length) return { text: e.text, pics: own };
+    x.sent = files.map((f) => f.pic);
+    // Their size is what the disk says, and nothing is held against the message's own time: Antigravity's is a whole second, and the
+    // picture came right before it. That it's the one that came, picput.js says. A line may hold several messages.
+    return { text, pics: [...own, ...files.map((f, k) => ({ pic: `${e.pos.toString(36)}-p${(e.i ?? 0) * 100 + k}`, kind: f.kind === "png" ? "png" : "jpeg", w: null, h: null, size: null, disk: { path: f.path, at: Infinity, sent: [f.phone, f.pic] } }))] };
   }
 
   // Something in the background ended, or has news.
@@ -359,8 +373,8 @@ export class Rows {
     const q = this.queue; this.dirtyQueue = true;
     if (e.op === "popAll" && e.text == null) { this.queue = []; return; }   // else each one is named
     if (e.op === "enqueue") {
-      const { text } = this.text(e.text, LONG);
-      q.push({ pos: e.pos, words: e.text ?? "", came: false, leaving: 0, quiet: !!e.quiet, row: { id: "u." + idOf(e.pos, e.i), n: null, by: e.by ?? "me", text, at: e.at ?? null, pics: e.pics ?? 0, lost: false } }); return;
+      const { text: wrote, files } = picturesIn(String(e.text ?? ""), this.pictured), { text } = this.text(wrote, LONG);
+      q.push({ sent: files.map((f) => f.pic), pos: e.pos, words: e.text ?? "", came: false, leaving: 0, quiet: !!e.quiet, row: { id: "u." + idOf(e.pos, e.i), n: null, by: e.by ?? "me", text, at: e.at ?? null, pics: (e.pics ?? 0) + files.length, lost: false } }); return;
     }
     const there = q.filter((x) => !x.leaving);
     // Some go in without their words being saved: when nothing else fits it's the oldest of those.

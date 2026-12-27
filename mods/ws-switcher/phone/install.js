@@ -15,6 +15,8 @@ import { execFile } from "node:child_process";
 import { write, read } from "./book.js";
 
 export const LABEL = "dev.herdr.ws-phone";
+// What a phone starts, and its pictures. An updater from before knows of none of these: main.js then brings them by itself.
+export const START = ["presetfacts.js", "startsigned.js", "asksfacts.js", "skipfacts.js", "agentargv.js", "phonestartfacts.js", "bin/herdr-ws-once", "picfacts.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
@@ -23,12 +25,15 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
+  ...START,
   "vaultfacts.js", "vault/cli.js", "vault/base.js", "vault/run.js", "vault/use.js", "vault/store.js", "vault/broker.js", // the alerts' key out of Secrets
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.
 const MAYBE = ["filesfacts.js"];
 // What reads the agents' conversations, from the package's other mod beside this one: history/<name> in the copy.
 const HISTORY = ["scan.js", "forget.js", "histfacts.js", "treefacts.js", "totalfacts.js", "numfacts.js"];
+// The + menu's rules for what a phone may start, from the New menu mod: menu/<name>.
+const MENU = ["hidefacts.js", "modelfacts.js", "knobs.js"];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const HOUR = 3600000;
 
@@ -82,23 +87,25 @@ function trusted(mod, names) {
   }
 }
 
-// Which files a copy is made of: `all`, the names in the mod's folder, and `history`, the History mod's folder, or null.
+// Which files a copy is made of: `all`, the names in the mod's folder, and `others`, what comes from the package's other mods that are there.
 function parts(mod) {
   const own = fs.readdirSync(`${mod}/phone`).filter((n) => n.endsWith(".js") || n === "line" || n === "serve").sort().map((n) => `phone/${n}`);
   const beside = [...BESIDE, ...MAYBE.filter((n) => fs.existsSync(`${mod}/${n}`))];
   const all = [...new Set([...beside.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
-  // Without the History mod a copy is made too, and a phone gets no history.
-  const history = path.join(path.dirname(path.resolve(mod)), "ws-history");
-  return { all, history: fs.existsSync(history) ? history : null };
+  // Without the History or the New menu mod a copy is made too: a phone then gets no history, or can't start anything.
+  const others = [["ws-history", "history", HISTORY], ["ws-new-menu", "menu", MENU]].map(([name, dir, names]) => ({ from: path.join(path.dirname(path.resolve(mod)), name), dir, names }));
+  return { all, others: others.filter((o) => fs.existsSync(o.from)) };
 }
 // The files a copy is made of: [name in the copy, its text].
 function files(mod) {
-  const { all, history } = parts(mod);
+  const { all, others } = parts(mod);
   trusted(mod, [...new Set([...all, ...all.map((n) => path.dirname(n))])]);
   const list = all.map((n) => [n, fs.readFileSync(`${mod}/${n}`)]);
-  if (!history) return list;
-  trusted(history, [...HISTORY, "."]);
-  return [...list, ...HISTORY.map((n) => [`history/${n}`, fs.readFileSync(`${history}/${n}`)])];
+  for (const { from, dir, names } of others) {
+    trusted(from, [...names, "."]);
+    list.push(...names.map((n) => [`${dir}/${n}`, fs.readFileSync(`${from}/${n}`)]));
+  }
+  return list;
 }
 const hashOf = (list) => { const h = crypto.createHash("sha256"); for (const [n, b] of list) h.update(`${n} ${b.length}\n`).update(b); return h.digest("hex").slice(0, 16); };
 // The package's files as one word, or null while they can't be read (gone, or being replaced).
@@ -107,8 +114,8 @@ export function packageHash(mod) { try { return hashOf(files(mod)); } catch { re
 // rights. null while that can't be told.
 function packageStat(mod) {
   try {
-    const { all, history } = parts(mod);
-    const list = [...all.map((n) => `${mod}/${n}`), ...(history ? HISTORY.map((n) => `${history}/${n}`) : [])];
+    const { all, others } = parts(mod);
+    const list = [...all.map((n) => `${mod}/${n}`), ...others.flatMap((o) => o.names.map((n) => `${o.from}/${n}`))];
     return list.map((f) => { const s = fs.statSync(f, { bigint: true }); return `${f} ${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}`; }).join("\n");
   } catch { return null; }
 }

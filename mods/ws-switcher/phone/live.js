@@ -469,9 +469,10 @@ export class Lives {
   // gate; socket(): the engine's; refuses(phone id): the word for a phone that may not come in any more, or null; typing():
   // { ok, why }; colorsFile; fits: fit.js; trial: trial.js.
   // chat: chatlive.js, which conversation a session holds and what it asks as a chat shows it; null without chats.
+  // pictures: picput.js, put there by the worker.
   // reports(session), questions(session): engine.js. did({ phone, name, kind, session, made, is, from }): something a phone did, never with a text.
   constructor({ gate, socket, refuses, typing, colorsFile, fits, trial = null, reports = () => "", questions = () => 0, chat = null, did = () => {}, now = Date.now, log = () => {} }) {
-    Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, chat, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), askings: new Askings(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now), firsts: new Map() });
+    Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, chat, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), askings: new Askings(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now), firsts: new Map(), pictures: null });
     gate.add("open", "session", (phone, a, line) => this.open(phone, a, line), (line, ok, word) => { const v = this.by.get(line); if (ok) { v?.begin(); if (v && !v.listed) { v.listed = true; this.tell(v.phone, "open", v); } } else if (v?.early && word !== "busy") v.leave(null); })
       .add("outcome", "none", (phone, a) => { if (!Numbers.good(a.n)) throw no("failed", "not a number of ours"); return this.numbers.ask(phone.id, a.n); });
     gate.add("fit", "session", (phone, a, line) => this.fit(phone, a, line));
@@ -487,7 +488,13 @@ export class Lives {
       if (a.own !== undefined) words(a.own);
       if (a.submit !== true && a.own === undefined && !Number.isInteger(a.option)) throw no("failed", "no answer");
     } });
-    this.act("message", message, { talks: true, check: (a) => { marked(a); words(a.text); if (![undefined, null, "both", "aside"].includes(a.onto)) throw no("failed", "onto what"); } });
+    const brought = (p) => { if (p != null && !(Array.isArray(p) && p.length <= 4 && new Set(p).size === p.length && p.every((x) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x)))) throw no("failed", "not a list of pictures"); };
+    this.act("message", async (v, a, how) => {
+      let ws = null;
+      const said = await message(v, a, { ...how, get: (pic) => this.pictures?.get(v.phone.id, ws = gate.sessionAt(a.session, a.made)?.ws, pic) ?? null });
+      if (a.pics?.length && said.is !== "not-in") this.pictures?.sent(v.phone.id, ws, a.pics);
+      return said;
+    }, { talks: true, check: (a) => { marked(a); words(a.text); brought(a.pics); if (![undefined, null, "both", "aside"].includes(a.onto)) throw no("failed", "onto what"); } });
     this.act("interrupt", interrupt, { talks: true, check: marked });
     gate.turn = (call, a, line, fn) => this.turn(call, a, line, fn);
     gate.onOff(() => { for (const v of [...this.every]) v.look(false); });
@@ -532,7 +539,7 @@ export class Lives {
       let first = false;
       const said = await this.numbers.take(phone.id, a.n, () => { first = true; const how = (v, over = done) => fn(v, a, { why: (mark, is, front) => whyNot(v, mark, is, front, agent), done: over }); return talk ? this.talked(phone, a, line, talk, done, how) : this.with(phone, a, line, open, (v) => how(v)); });
       if (first) this.tell(phone, name, a, said.is, a.from);
-      if (first && talk && name === "message" && said.is === "in") try { this.chat.went({ id: phone.id, name: phone.name }, talk.session, { n: a.n, text: a.text, at }); } catch (e) { this.log("a message that went in:", e?.name ?? "?"); }
+      if (first && talk && name === "message" && said.is === "in") try { this.chat.went({ id: phone.id, name: phone.name }, talk.session, { n: a.n, text: a.text, at, pics: a.pics ?? [] }); } catch (e) { this.log("a message that went in:", e?.name ?? "?"); }
       if (talk) return said;
       if (said.is !== "in" && !this.loose.has(a)) this.shown(line, a)?.deafen();
       return said;

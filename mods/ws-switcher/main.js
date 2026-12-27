@@ -347,6 +347,7 @@ import { activeRows, activeKey, scratchKey, withVisit, withLeft, cleanRecent, qu
 import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trusted, drainAsks } from "./beside.js";
 import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
+import { startOf } from "./phonestartfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWindow } from "./windows.js";
@@ -610,6 +611,9 @@ function scratchDeleteText(d) {
 // What deleting a workspace takes along when the assistant is kept in it, or "" (and the room those words take in the dialog).
 const assistantLeaves = (id) => { const a = shared(ALWAYS_KEY)?.assistant; return a?.agent && a.ws === id ? leaveWords(a, true) : ""; };
 const deleteHeight = (d) => (d.scratch ? 256 : 226) + (assistantLeaves(d.id) ? 72 : 0);
+
+// This Mac's sessions that a phone started, by their labels: { ws, name, space, tab }.
+const phoneStarts = () => terminals().flatMap((x) => { const p = x.address?.includes("/") ? null : startOf(x.labels); return p ? [{ ...p, space: x.labels["herdr.space"], tab: x.labels["herdr.tab"] }] : []; });
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function placeOf(s, ps) {
@@ -1450,6 +1454,14 @@ export default class Workspaces extends View {
               .then((r) => { if (r.code) console.log(`ws-switcher: herdr-ws-phone --start: ${String(r.stderr).trim()}`); }, () => {});
           }
         }
+        // Pictures from a phone stay 30 days, also while its program is off: once a day, for as long as there are any.
+        if (lead && Math.abs(now - (b.pictures ?? 0)) >= 86400000 && window()?.platform === "macos") {
+          b.pictures = now;
+          if (await exists(`${home()}/.herdr/phone/pictures`)) {
+            exec("env", [`HOME=${home()}`, `${appHome()}/mods/ws-switcher/bin/herdr-ws-phone`, "--tidy"], { timeout: 60000 })
+              .then((r) => { if (r.code) console.log(`ws-switcher: herdr-ws-phone --tidy: ${String(r.stderr).trim()}`); }, () => {});
+          }
+        }
         // A phone draws a session in this theme's colors: they're written down for that program whenever they change.
         if (lead && shared("workspaces.settings")?.experimental?.phone === true && window()?.platform === "macos") {
           const c = theme(), ansi = Array.from({ length: 16 }, (_, i) => c[`ansi${i}`]);
@@ -1582,7 +1594,8 @@ export default class Workspaces extends View {
   adopt() {
     const runs = (shared("workspaces.automation.runs") ?? []).filter((r) => r.adopt && r.space && r.tab);
     const tasks = shared("workspaces.always")?.assistant?.adopt ?? [];
-    if (!runs.length && !tasks.length) return;
+    const phones = phoneStarts();
+    if (!runs.length && !tasks.length && !phones.length) return;
     const sp = spaces();
     let changed = false;
     // A space that's gone is forgotten: the runner makes it again under the same id
@@ -1614,6 +1627,15 @@ export default class Workspaces extends View {
       changed = true;
       if (realTabs(s, holders).every((t) => t.id === r.tab) && (shared("workspaces.assigned") ?? {})[s.id] !== r.ws) this.hooks.claim(s.id, r.ws);
       if (tab.name !== r.name) run("tab.rename", { id: tab.id, name: r.name });
+    }
+    // The tab of a session that a phone started is called after its agent or preset, unless it has a name (sync() gives its space to
+    // the workspace, and that keeps Herdr's own name).
+    for (const { space, tab: id, name } of phones) {
+      const tab = (sp.find((x) => x.id === space)?.tabs ?? []).find((t) => t.id === id), key = `p:${id}`;
+      if (!tab || this.adopted.has(key)) continue;
+      this.adopted.add(key);
+      changed = true;
+      if (!tab.named) run("tab.rename", { id, name });
     }
     if (changed) { try { localStorage.setItem("adopted", JSON.stringify([...this.adopted].slice(-300))); } catch {} }
   }
@@ -1656,6 +1678,10 @@ export default class Workspaces extends View {
       for (const [id, ws] of Object.entries(assigned)) {
         if (ws !== false && !defs.some((d) => d.id === ws) && !this.noFile?.has(ws)) { delete assigned[id]; this.known.add(id); changed = true; }
       }
+    }
+    // The space that a phone's start made is its workspace's, whoever else has that folder: before anything goes by folder.
+    if (sp.some((s) => !s.machine && !(s.id in assigned))) {
+      for (const { space, ws } of phoneStarts()) if (!(space in assigned) && sp.some((s) => s.id === space && !s.machine) && defs.some((d) => d.id === ws)) { assigned[space] = ws; changed = true; }
     }
     for (const s of sp) {
       if (s.id in assigned) { this.known.add(s.id); continue; }

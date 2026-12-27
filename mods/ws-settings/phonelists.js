@@ -8,12 +8,12 @@
 import { FRESH, clock, dateWords, daysAgo, whenWords } from "./phonefacts.js";
 
 export const DID = "What phones did";
-export const DID_ABOUT = "The last 100 things, and for 30 days also every changed setting, every file opened after Show and everything shared. What was read or written is never in it. A workspace stands there by its name.";
+export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. What was read or written is never in it. A workspace stands there by its name.";
 export const DID_STEP = 20; // lines at first, and with each "Show 20 more"
 export const DID_MOST = 100; // lines at once; after that "Older" puts the next ones in their place, because a render has 50 ms
 export const LOOKED = "What phones looked at";
 export const LOOKED_ABOUT = "The last 30 days: which phone looked at files, changes or conversations, in which workspace, from when to when. What was read is never in it.";
-const DID_NONE = "Nothing yet. What a phone opens, types in, answers, changes and shares shows here.";
+const DID_NONE = "Nothing yet. What a phone starts, opens, types in, answers, changes and shares shows here.";
 const LOOKED_NONE = "Nothing yet. From when to when a phone looks at files, changes or conversations shows here.";
 const UNREAD = "This list can't be read right now.";
 const HALF = "The 30 days can't be read right now, only the last 100 things."; // the last 100 stand right below it
@@ -134,11 +134,14 @@ function shareWords({ on, item, of: part, from }) {
   if (!it) return "Shared part of a chat";
   return from === "chat" ? `Shared part of a chat in ${it}` : `Shared ${part === "text" ? "the text" : "part"} of ${it}`;
 }
+// A start or a continued conversation. on: the agent's or preset's name. how: the folder's name, none for the workspace's own.
+const startWords = (verb, { on, how }) => (text(on) ? `${verb} ${on} in ${text(how) || "the workspace's folder"}` : null);
 // What one thing of looked.json says, or null for a kind this version doesn't know. face: how its phone asks. unsure: nobody
 // can tell any more whether it was written, so it only "may have" been.
 function thingWords(e, face) {
-  const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e) : null;
-  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed)\b/, (w) => ({ hid: "hidden", showed: "shown" })[w])}` : s;
+  const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e)
+    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : null;
+  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.
 const forAll = (e) => e.what === "setting" && (e.for === "all" || e.on === "face" || (e.on === "back" && e.how === "guide"));

@@ -85,7 +85,8 @@ runner() {
 # 9: the installers link every command, Windows gets a .cmd for each, and the publish workflow finds its lines.
 installers() {
   f=0
-  bins=$(ls mods/ws-switcher/bin | grep -v '\.' | sort)
+  # herdr-ws-once is the launcher's and History's own (they find it by its folder), never typed, and not for Windows.
+  bins=$(ls mods/ws-switcher/bin | grep -v '\.' | grep -vx 'herdr-ws-once' | sort)
   cmds=$(sed -n 's/^ *commands="\(.*\)"$/\1/p' install.sh | tr ' ' '\n' | grep . | sort)
   # TODO(owner): herdr-ws-statusline isn't linked by install.sh or README's Install by hand (herdr-ws-agent finds
   # it by its own folder), yet README tells people to put it in their Claude settings. Link it or keep it out; until

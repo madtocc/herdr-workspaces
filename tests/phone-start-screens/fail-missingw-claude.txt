@@ -1,0 +1,5 @@
+herdr-ws-agent: claude isn't installed: not found on PATH (/usr/bin:/bin)
+  nor on your login shell's (/usr/bin:/bin)
+
+[herdr-exit:127]
+user@mac proj %

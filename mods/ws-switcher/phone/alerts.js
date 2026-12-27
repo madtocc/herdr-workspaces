@@ -13,7 +13,7 @@ import { AlertBook } from "./alertbook.js";
 import { mark, tidy, plan, sent, counted, rungAll, nextC, whose } from "./alertfacts.js";
 import { AlertItems } from "./alertitems.js";
 import { AlertDesk, heldBack } from "./alertdesk.js";
-import { newKey, seal, body, testBody, wordsOf, short } from "./alertseal.js";
+import { newKey, seal, body, testBody, wordsOf, trustWords, short } from "./alertseal.js";
 import { Sender, sweep } from "./alertsend.js";
 import { Setup } from "./alertsetup.js";
 import { onList } from "./book.js";
@@ -279,6 +279,7 @@ export class Alerts {
     const had = this.words.get(item.key);
     if (had?.stamp === item.stamp) return had.busy;
     had?.end();
+    if (item.trust) { this.words.set(item.key, { stamp: item.stamp, ask: trustWords(short(item.key, 8)), busy: null, end() {} }); return null; }
     const w = { stamp: item.stamp, ask: null, busy: null, over: false, line: null, end() { this.over = true; this.line?.end(); } };
     this.words.set(item.key, w);
     let phone = null;

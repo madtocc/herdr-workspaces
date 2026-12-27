@@ -7,14 +7,23 @@ import { short } from "./homes.js";
 import { places } from "./places.js";
 import { fold } from "./book.js";
 import { Spaces } from "./spaces.js";
+import { howOf, passing } from "./engine.js";
+import { trusts } from "./startlook.js";
+import { startOf } from "../phonestartfacts.js";
+import { takes } from "../picfacts.js";
 import { liveDir, ASSIGNED_FILE, parseRecord, liveOf } from "../windowfacts.js";
 
 const MOST = 900 * 1024; // of one workspace's records in one answer
 const GONE = 500;        // how many that went are remembered; a phone that missed more gets the whole list
 const NAMES = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", agy: "Antigravity", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", gemini: "Gemini" };
 const ASKS = ["permission", "question", "auth"];
-const PLACES = ["ws.drawer", "herdr.space", "ws.run"]; // the labels that place a session (places.js)
+const PLACES = ["ws.drawer", "herdr.space", "ws.run", "ws.phone", "ws.phone.name"]; // the labels that place a session (places.js)
 const STEPS = 20;        // up from a helper to those that started it
+const STARTS = 15000;    // how long the person's shell may take before the agent that a phone started is in front
+// A look at the screens of agents that say nothing: some only show there that they ask whether to trust their folder.
+const LOOKED = new Set(["claude", "claude-code", "codex", "agy", "antigravity", "pi", "herdr-ws-agent", "herdr-ws-resume"]), AGAIN = 3000, AT_ONCE = 5, LONGEST = 600000;
+const WATCHED = 12000;   // one that a phone started is looked at by start.js for its first 10 seconds
+const isLauncher = (coder) => /^herdr-ws-/.test(coder ?? "");
 
 // A file's JSON, kept until the file changes: the window's own is long, and it's asked for before each answer. Null when
 // it can't be read.
@@ -33,22 +42,27 @@ function telling(title, app) {
 
 // One terminal's record. where: { space, tab }: the names a person gave them. turn above herdr.seen: finished, and nobody
 // has looked yet. folder: where it stands, from its workspace's folder on. holds: { conv, is } as a phone may know it: the
-// conversation it holds; null for a plain terminal.
-export function record(t, { space = null, tab = null, project = null, parent = null, folder = null, holds = null } = {}) {
-  const s = t.status?.state ? t.status : null, label = t.labels["herdr.seen"], seen = /^\d+$/.test(label ?? "") ? Number(label) : null;
-  const state = !s ? null : s.state === "blocked" ? "asks" : s.state === "error" ? "error" : s.state === "working" ? "works" : seen !== null && t.turn > seen ? "finished" : "idle";
-  const panel = Boolean(t.labels["ws.drawer"]), named = panel ? t.labels["ws.drawer.name"] : tab;
+// conversation it holds; null for a plain terminal. how: what it asks before it begins (engine.js). One that a phone started is an
+// agent from its first moment, and `begins` until it reports something. It isn't any more once its agent is gone.
+export function record(t, { space = null, tab = null, project = null, parent = null, folder = null, holds = null, how = howOf(t), now = Date.now() } = {}) {
+  const s = t.status?.state && !passing(t, now) ? t.status : null, phone = startOf(t.labels);
+  const begins = how !== null && (!s || how === "trust") || Boolean(phone && !s && (t.at === null || t.status?.state) && (t.coder || now - t.made < STARTS));
+  const agent = Boolean(s) || begins || Boolean(t.status?.state), app = s ? s.app : agent ? t.status?.app || (isLauncher(t.coder) ? null : t.coder) || t.starts || null : null;
+  const label = t.labels["herdr.seen"], seen = /^\d+$/.test(label ?? "") ? Number(label) : null;
+  const state = how ? "asks" : !s ? (agent ? "idle" : null) : s.state === "blocked" ? "asks" : s.state === "error" ? "error" : s.state === "working" ? "works" : seen !== null && t.turn > seen ? "finished" : "idle";
+  const panel = Boolean(t.labels["ws.drawer"]), named = (panel ? t.labels["ws.drawer.name"] : tab) || phone?.name;
   // Without a project the folder is another workspace's or nobody's, so a title that only says its name says too much.
   let title = s ? telling(t.title, s.app) : "";
   if (project === null && String(t.folder ?? "").toLowerCase().split("/").includes(title.toLowerCase())) title = "";
   return {
-    id: t.id, made: t.made, kind: s ? "agent" : "terminal", app: s ? short(s.app, 40) || null : null,
+    id: t.id, made: t.made, kind: agent ? "agent" : "terminal", app: app ? short(app, 40) || null : null,
     // A plain terminal's title may be the command that runs in it, so only its program's name is used.
-    name: short(title || named || t.name || (s && (NAMES[s.app] ?? s.app)) || t.program || "Terminal", 120),
-    project, state, ask: state === "asks" && ASKS.includes(s.kind) ? s.kind : null, line: s && s.msg ? short(s.msg, 300) || null : null,
+    name: short(title || named || t.name || (app && (NAMES[app] ?? app)) || t.program || "Terminal", 120),
+    project, state, ask: how === "trust" ? how : state === "asks" && ASKS.includes(s?.kind) ? s.kind : null, line: s?.msg && how !== "trust" ? short(s.msg, 300) || null : null,
     since: (s && t.at) || t.made, parent, space: space ? short(space, 80) : null, tab: tab ? short(tab, 80) : null,
     panel, pinned: Boolean(t.labels["herdr.pinned"]), turn: t.turn, seen,
-    folder, program: short(String(t.program ?? "").split("/").at(-1), 40) || null, conv: s ? holds?.conv ?? null : null, convIs: s ? holds?.is ?? "unknown" : null,
+    folder, program: short(String(t.program ?? "").split("/").at(-1), 40) || null, conv: agent ? holds?.conv ?? null : null, convIs: agent ? holds?.is ?? "unknown" : null,
+    ...(begins && { begins }), ...(agent && takes(app) && { pics: true }),
   };
 }
 
@@ -56,9 +70,9 @@ export class Sessions {
   // engine, homes, gate; runs(): the runner's open runs; appHome: where the window keeps shared.json. holds, ties: holds.js
   // and ties.js, which conversation a session holds and whether a phone may see it.
   constructor({ engine, homes, gate, home, appHome, runs = () => [], holds = null, ties = null, log = () => {} }) {
-    Object.assign(this, { engine, homes, gate, home, appHome, runs, holds, ties, log, placed: new WeakMap(), born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, whose: new Spaces(`${home}/.herdr/phone/spaces.json`, log), stood: { spaces: new Map(), sessions: new Map() } });
+    Object.assign(this, { engine, homes, gate, home, appHome, runs, holds, ties, log, looked: new Map(), placed: new WeakMap(), born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, isNew: () => false, whose: new Spaces(`${home}/.herdr/phone/spaces.json`, log), stood: { spaces: new Map(), sessions: new Map() } });
   }
-  forget() { this.kept.clear(); this.stood.spaces.clear(); this.stood.sessions.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
+  forget() { this.kept.clear(); this.looked.clear(); this.stood.spaces.clear(); this.stood.sessions.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
   // Where a terminal stands: in a workspace that's "on" (as the switches are at `now`), "off", or in "none".
   stands(id, now = this.gate.look()) {
     const ws = this.place?.(id) ?? null;
@@ -149,11 +163,11 @@ export class Sessions {
     const { p, unseen } = this.placing(now, chain), ws = told(chain.length ? p.of(id) : null, unseen);
     return ws === undefined ? undefined : [guess, ws].find((x) => x && now.isOff(x)) ?? guess ?? ws;
   }
-  // What a phone may know of the conversation a session holds. One that's held back can't be told from one nobody knows.
+  // What a phone may know of the conversation a session holds. One that's held back can't be told from one nobody knows. isNew(t): one
+  // that a phone started a moment ago holds none from before (chatlive.js, put there by reads.js).
   holding(t, now) {
-    const h = this.holds?.at(t.id);
-    if (!h || h.made !== t.made) return null;
-    return h.is === "sure" && !this.ties?.may(h.conv, now) ? { conv: null, is: "unknown" } : h;
+    const h = this.holds?.at(t.id), is = !h || h.made !== t.made ? null : h.is === "sure" && !this.ties?.may(h.conv, now) ? { conv: null, is: "unknown" } : h;
+    return is?.is !== "sure" && this.isNew(t) ? { conv: null, is: "none" } : is;
   }
   // Whose each space is, noted with no phone there too (a look each minute): once a workspace's file is gone, a window gives its
   // spaces away by their folder. On or off, because it may be switched off and gone within that minute. It's asked only for one
@@ -203,7 +217,7 @@ export class Sessions {
       // A bottom panel terminal can carry a space of another workspace: that one's name and tab stay here.
       const s = label && p.space(label) === ws ? names.get(label) : null;
       if (!projects.has(key)) projects.set(key, [this.homes.project(t.folder, def.get(ws), now.all), this.homes.shown(t.folder, def.get(ws), now.all)]);
-      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), parent: where.has(t.parent) ? t.parent : null }));
+      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), how: this.engine.how(t), parent: where.has(t.parent) ? t.parent : null }));
     }
     this.by = by;
     this.where = where;
@@ -213,6 +227,33 @@ export class Sessions {
     for (const id of this.kept.keys()) if (!on.has(id)) this.kept.delete(id); // switched on again it starts anew
     for (const [ws, list] of by) if (this.count(ws, list)) changed.push(ws);
     return changed;
+  }
+
+  // Where a session that a phone starts for this workspace goes: the space of it that sits in that folder (by real paths), as Resume
+  // in History picks it, or null: it gets a new one. The one of the automations' runs is theirs alone.
+  spaceFor(def, at, now = this.gate.look()) {
+    const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } }, { p } = this.placing(now), maps = this.maps(Date.now(), now.isOff).maps ?? [], want = real(at);
+    return (this.engine.spaces ?? []).find((s) => !s.id.includes("/") && s.name !== "Automations" && maps.some((m) => m?.[s.id] === def.id) && p.space(s.id) === def.id && real(p.folder(s.id)) === want)?.id ?? null;
+  }
+
+  // Looks at the screens of agents that have reported nothing, only in workspaces that are on, while a phone is there or alerts are on (reads.js, each second).
+  looks(now = Date.now()) {
+    const there = new Map();
+    for (const id of this.where?.keys() ?? []) {
+      const t = this.engine.terminals.get(id);
+      if (t?.live && t.front && !t.status?.state && !t.trust && LOOKED.has(t.coder) && now - t.made >= (startOf(t.labels) ? WATCHED : AGAIN)) there.set(`${id} ${t.made} ${t.front}`, t);
+    }
+    for (const k of this.looked.keys()) if (!there.has(k)) this.looked.delete(k);
+    const list = [...there].filter(([k]) => !(now - this.looked.get(k)?.since > LONGEST)).sort(([, a], [, b]) => b.made - a.made).slice(0, AT_ONCE);
+    return Promise.all(list.map(async ([k, t]) => {
+      const had = this.looked.get(k);
+      if (had && now - had.at < AGAIN) return;
+      this.looked.set(k, { since: had?.since ?? now, at: now });
+      const text = await this.engine.screen(t.id), then = this.engine.terminals.get(t.id);
+      if (text === null || then?.made !== t.made || then.front !== t.front || then.status?.state) return;
+      const asks = trusts(text), was = this.engine.how(then);
+      if (asks || was === "trust") this.engine.begins(t.id, asks ? "trust" : null);
+    }));
   }
 
   // What's new in one workspace's list, each change with its number. The numbers start at the time the list was begun, so

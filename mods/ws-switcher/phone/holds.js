@@ -3,7 +3,7 @@
 // by folder:
 //
 //   Claude       its own record of that process, ~/.claude/sessions/<pid>.json
-//   Codex        the conversation's file that process, or one it started, holds open, when it's only one, and of two the one
+//   Codex        the conversation's file that process, or one it started, holds open to write, when it's only one, and of two the one
 //                whose last words stand on its screen (chatlive.js which()), for as long as that's seen
 //   Pi           its note in ~/.herdr/agents/<core>/<terminal>.json, written by that process
 //   Antigravity  the launcher's note, ~/.herdr/resume/<core>/<terminal>.session, when it's that process's
@@ -170,7 +170,7 @@ export class Holds {
   programs(fresh) { const ask = () => this.ask("/bin/ps", ["-axo", "pid=,ppid="]); return fresh ? ask() : (this.table ??= ask()); }
   // What these programs hold open, as lsof prints it: those that are asked for in the same turn go in one lsof.
   async open(pids, fresh) {
-    const ask = (of) => this.ask("/usr/sbin/lsof", ["-nP", "-Fn", "-p", of.join(",")]);
+    const ask = (of) => this.ask("/usr/sbin/lsof", ["-nP", "-Fan", "-p", of.join(",")]);
     if (fresh) return ask(pids);
     const all = (this.opens ??= { pids: [], said: new Promise((done) => setImmediate(() => { const { pids: of } = this.opens; this.opens = null; ask(of).then(done, () => done("")); })) });
     all.pids.push(...pids);
@@ -185,7 +185,12 @@ export class Holds {
     for (let i = 0; i < pids.length; i++) for (const [pid, of] of up) if (of === pids[i] && !pids.includes(pid)) pids.push(pid);
     const out = await this.open(pids, fresh), found = new Map();
     if (!out) return UNKNOWN;
+    let how = "";
     for (const l of out.split("\n")) {
+      if (l[0] === "f") how = "";
+      if (l[0] === "a") how = l.slice(1);
+      // As it starts it looks through older ones, each open for some 100 ms and only to read. Its own it has open to write as well.
+      if (how === "r") continue;
       // Once somebody went back to an earlier message it goes on in <its id>_<another id>.jsonl, and holds that one alone.
       const m = /^n(\/.*\/rollout-[^/]*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl)$/.exec(l);
       if (m) found.set(m[2], m[1]);

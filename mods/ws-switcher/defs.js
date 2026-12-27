@@ -7,6 +7,8 @@ import { home, readTextFile, window, shared } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { readOrder, sortDefs } from "./arrange.js";
+import * as P from "./presetfacts.js";
+export { parsePreset, words } from "./presetfacts.js";
 
 export const dir = () => `${home()}/.herdr/workspaces`;
 
@@ -154,29 +156,13 @@ export async function loadDefs(saved, noFile = []) {
 const coreDir = () => window()?.platform === "windows" ? `${home()}/AppData/Roaming/herdr-core` : `${home()}/.config/herdr-core`;
 export const templatesDir = () => `${coreDir()}/templates`;
 
-export function parsePreset(name, file, text, scope) {
-  const t = text.replace(/\r\n/g, "\n");
-  const end = t.startsWith("---\n") ? t.indexOf("\n---", 3) : -1;
-  if (end < 0) return { name, file, scope, description: "", command: "", body: "", error: "no front matter (start the file with ---)" };
-  const fields = {};
-  for (const line of t.slice(4, end).split("\n")) {
-    const i = line.indexOf(":");
-    if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim();
-  }
-  const body = t.slice(end + 4).replace(/^\n/, "").replace(/<!--[\s\S]*?-->/g, "").trim();
-  // account: the account its Claude, Codex or Antigravity starts on (Settings > Accounts' id); the launcher
-  // reads it from the file it's handed with --instructions, and an automation's own account: wins over it.
-  const account = fields.account && fields.account !== "default" ? fields.account : "";
-  return { name, file, scope, description: fields.description ?? "", command: fields.command ?? "", account, body, error: fields.command ? null : "no command" };
-}
-
 export async function loadPresetDir(path, scope) {
   let names = [];
   try { names = (await fs.readdir(path)).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort(); } catch { return []; }
   const out = [];
   for (const n of names) {
     const text = await readTextFile(`${path}/${n}`);
-    if (text !== null) out.push(parsePreset(n.slice(0, -3), `${path}/${n}`, text, scope));
+    if (text !== null) out.push(P.parsePreset(n.slice(0, -3), `${path}/${n}`, text, scope));
   }
   return out;
 }
@@ -188,61 +174,6 @@ export function presetsFor(id) {
   return [...own, ...(p.global ?? []).filter((g) => !own.some((o) => o.name === g.name))].filter((x) => !x.error);
 }
 
-// A shell line as words: quotes and backslashes as sh reads them.
-export function words(line) {
-  const out = [];
-  let cur = null, q = null;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (q === "'") { if (c === "'") q = null; else cur += c; continue; }
-    if (q === '"') {
-      if (c === '"') q = null;
-      else if (c === "\\" && i + 1 < line.length && '"\\$`'.includes(line[i + 1])) cur += line[++i];
-      else cur += c;
-      continue;
-    }
-    if (/\s/.test(c)) { if (cur !== null) { out.push(cur); cur = null; } continue; }
-    cur ??= "";
-    if (c === "'" || c === '"') q = c;
-    else if (c === "\\" && i + 1 < line.length) cur += line[++i];
-    else cur += c;
-  }
-  if (cur !== null) out.push(cur);
-  return out;
-}
-
-// How Herdr starts a preset: { argv, task }. With the launcher, Claude, Codex,
-// Antigravity (agy) and Pi get the instructions as system instructions (--instructions)
-// and the task as the first message; other agents get both in the first message,
-// as hc does.
-export function presetLaunch(preset, task) {
-  let argv = words(preset.command);
-  // `VAR=x cmd` (or `env VAR=x cmd`): the assignments go first, before the launcher.
-  if (argv[0] === "env") argv = argv.slice(1);
-  const assigns = [];
-  while (argv[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0])) assigns.push(argv.shift());
-  if (base(argv[0] ?? "") === "herdr-ws-agent") argv = argv.slice(1);
-  const agent = base(argv[0] ?? "");
-  const launcher = shared("workspaces.launcher") === true;
-  const system = launcher && (agent === "claude" || agent === "codex" || agent === "agy" || agent === "pi") && Boolean(preset.body);
-  // The launcher reads a preset's account: from the file --instructions hands it; a preset with no instructions of
-  // its own isn't handed one, so its account goes as --account (an automation's own account still replaces it).
-  const pin = launcher && !system && preset.account && (agent === "claude" || agent === "codex" || agent === "agy") ? ["--account", preset.account] : [];
-  if (launcher) argv = ["herdr-ws-agent", ...pin, ...(system ? ["--instructions", preset.file] : []), ...argv];
-  if (assigns.length) argv = ["env", ...assigns, ...argv];
-  const told = preset.body && `You are the "${preset.name}" agent, started from the Herdr agent preset of that name (${preset.file}). Its instructions:\n\n${preset.body}`;
-  return { argv, task: system ? task : [told, task].filter(Boolean).join("\n\n") };
-}
-
-// The first message, for the launcher: as --task, not last on the command line where
-// Herdr would put it, so a restart brings the agent back without sending it again
-// (bin/herdr-ws-resume). Other commands keep Herdr's task.
-// Windows: herdr-core starts herdr-ws-agent through its .cmd, and cmd can't take a line break in an
-// argument, so the task's line breaks go as U+2028 (LINE SEPARATOR), which herdr-ws-agent turns back.
-export function withTask(argv, task) {
-  let i = argv[0] === "env" ? 1 : 0;
-  while (argv[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i])) i++;
-  if (!task || base(argv[i] ?? "") !== "herdr-ws-agent") return { argv, task };
-  const t = window()?.platform === "windows" ? String(task).replace(/\r\n?|\n/g, "\u2028") : task;
-  return { argv: [...argv.slice(0, i + 1), "--task", t, ...argv.slice(i + 1)], task: "" };
-}
+// What a start makes of a preset (presetfacts.js), with what this window says.
+export const presetLaunch = (preset, task) => P.presetLaunch(preset, task, { launcher: shared("workspaces.launcher") === true });
+export const withTask = (argv, task) => P.withTask(argv, task, { platform: window()?.platform });

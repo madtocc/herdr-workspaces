@@ -11,8 +11,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { place, Updates, installedHash } from "./install.js";
-import { parseList } from "./book.js";
+import { place, Updates, installedHash, install, START } from "./install.js";
+import { parseList, read, Book } from "./book.js";
 import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
 import { qr } from "./qr.js";
@@ -20,11 +20,14 @@ import { Frames, message } from "./line.js";
 import { lookAround, network, Awake, EVERY } from "./around.js";
 import { readNetworks, isNet } from "./homenet.js";
 import { ask, verdict } from "./ask.js";
-import { Worker } from "./worker.js";
-import { socketOf } from "./engine.js";
 import { command, KEY, whole } from "./alertsend.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// The updater of a version from before copied these files by its own shorter list, so the worker can't be loaded. Then this only
+// brings the rest, with the list of its own install.js. When just some are missing it's a broken copy, which mustn't pass, nor
+// may one whose rest can't be brought: that updater then keeps the copy it has, and says why.
+const part = START.every((n) => !fs.existsSync(path.join(here, "..", n)));
+const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
 
 // The alerts' key: sealed into a vault of this test's own, taken out again and signed with, as the worker has it done. The
 // vault's own key is a file there, so macOS's Keychain isn't asked.
@@ -45,6 +48,14 @@ async function signs(is) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// Brings the rest into a folder of this test's own, from where an updater takes the package. In a first install that isn't known yet.
+async function restComes() {
+  const mod = read(path.join(here, "../../../source"))?.toString().trim();
+  if (!mod) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-rest-"));
+  try { await install(mod, dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 async function selftest() {
   const is = (x, what) => { if (!x) throw new Error(`selftest: ${what}`); };
   const id = newId("p"), { key, seed } = oneTimeKey();
@@ -54,7 +65,7 @@ async function selftest() {
   is(new Frames().feed(message({ call: "hello" })).length === 1, "frames");
   is(parseList('{"v":1,"phones":[]}').length === 0 && verdict('{"can":true,"ok":true}').ok && !verdict("").ok, "the list");
   is(isNet("192.168.1.0/24") && !isNet("0.0.0.0/0") && readNetworks("<dictionary> {\n}\n").rows.length === 0, "the home network");
-  is(typeof Worker === "function", "the worker");
+  is(part || typeof Worker === "function", "the worker");
   // The reader is a process of its own, so only starting it says whether its files are there. It ends after a millisecond.
   execFileSync(process.execPath, [fileURLToPath(new URL("./filereader.js", import.meta.url)), "1"], { timeout: 15000, stdio: ["ignore", "ignore", "pipe"] });
   const spec = fileURLToPath(new URL("../bin/herdr-ws-spec", import.meta.url));
@@ -62,6 +73,7 @@ async function selftest() {
   // Asked for something it doesn't know, it does nothing and says so.
   const cli = fileURLToPath(new URL("../connectors/cli.js", import.meta.url));
   is(/^\{"ok":false,/.test(spawnSync(process.execPath, [cli, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "the connected accounts");
+  if (part) await restComes();
   if (whole) await signs(is); // else the rest of this copy is still to come (alertsend.js)
   // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
   const reader = fileURLToPath(new URL("../history/scan.js", import.meta.url));
@@ -104,6 +116,17 @@ function alone(file) {
   catch (e) { if (e.code === "EAGAIN") return false; throw e; }
 }
 
+// The rest of an update, right at the start. While the package can't be read (it's being replaced) it's tried again.
+async function bringRest({ dir, standin }) {
+  log("the rest of this update is brought now");
+  for (let said = null; new Book(dir).on(); await new Promise((r) => setTimeout(r, standin?.updates ?? 10000))) {
+    try { const { hash } = await install(read(`${dir}/source`)?.toString().trim() ?? "", dir); log(`an update is in place (${hash})`); return 3; }
+    catch (e) { const why = String(e?.message ?? e); if (why !== said) log("the rest of the update can't be brought:", said = why); }
+  }
+  log("it's off");
+  return 0;
+}
+
 async function main() {
   process.umask(0o077);
   const p = place(), s = p.standin ?? null; // s: only in a home that isn't the account's own
@@ -112,6 +135,7 @@ async function main() {
     if (i >= 20) { log("another one is running"); process.exit(3); }
     await new Promise((r) => setTimeout(r, 500));
   }
+  if (part) process.exit(await bringRest(p));
   // The stand-in is read again at each look, so a test can switch Tailscale off in it.
   const now = () => place().standin ?? {};
   const w = new Worker({
