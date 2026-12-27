@@ -3,7 +3,7 @@
 // that stands now, and the phone compares. No file, no clock, no line: only what it's given.
 //
 //   an entry  { k, v, kind, what, is, place, name, since, ring, to, count?, ask? }; with `bare` only { k, v, kind, ring, since, to }
-//   its words { q, kind, title, text, masked, cut, answers: [{ n, label }], open }
+//   its words { q, s, kind, title, text, masked, cut, answers: [{ n, label }], open }
 
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { lockedIn } from "./chatask.js";
@@ -11,6 +11,7 @@ import { isSecretName, maskShort } from "./secret.js";
 import { parts, seams } from "./seams.js";
 
 const PLAIN = 2800, MOST = PLAIN - 2;   // every plain text is this long, two bytes of it say how much is the body
+const FEW = 3;                          // as many answers have room in an alert
 const DOTS = "•••";                     // for each key, however long it was
 
 export const newKey = () => randomBytes(32).toString("base64url");
@@ -107,14 +108,14 @@ function joined(found) {
 // Titles that are the program's own words. Another one may hold a part of what's asked (an extension's holds what it likes).
 const SAYS = /^(?:Bash command|Edit file|Create file|Command|Would you like to (?:run the following command|make the following edits)\?|⚠\ufe0f? Dangerous command:)$/u;
 
-// q: what asks.js read. Keys are covered in the whole of each text before it's cut: half a key isn't found any more. The
-// answers are those that don't last and aren't one's own words. None at all where something is covered, missing or to be
+// q: what asks.js read. s: which asking it is (asking.js). Keys are covered in the whole of each text before it's cut: half a key isn't found any more. The
+// answers are those that don't last and aren't one's own words, and none with more than three of them. None at all where something is covered, missing or to be
 // ticked: nobody says yes to what they can't read. A step that names a file with secrets, which the app keeps behind Show,
 // brings no text at all, and neither does a key that's broken over rows or whose other part isn't on the screen: a piece of it
 // could be left.
-export function wordsOf(q) {
+export function wordsOf(q, s) {
   if (!q || q.kind === "unknown") return null;
-  const shut = () => ({ q: q.id, kind: q.kind, title: SAYS.test(q.title) ? q.title : "", text: "", masked: true, cut: q.cut === true, answers: [], open: true });
+  const shut = () => ({ q: q.id, s, kind: q.kind, title: SAYS.test(q.title) ? q.title : "", text: "", masked: true, cut: q.cut === true, answers: [], open: true });
   // The question itself comes last and may be a longer line than the screen has.
   const rows = String(q.text ?? ""), body = rows.slice(0, rows.lastIndexOf("\n\n") + 1 || rows.length);
   if ([rows, body].some((t) => lockedIn(q, isSecretName, { cols: widest(t) }).length)) return shut();
@@ -126,8 +127,8 @@ export function wordsOf(q) {
   // One that begins in a label goes on in what stands under it.
   for (const [a, b] of [[q.title, q.text], ...q.options.map((o) => [o.label, o.about])]) if (a && b && !lost) lost = covered(`${a}\n${b}`).text !== `${covered(String(a)).text}\n${covered(String(b)).text}`;
   if (lost) return shut();
-  let answers = options.filter((o) => !o.lasting && !o.own).slice(0, 3).map((o) => ({ n: o.n, label: fit(o.label, 60) }));
-  if (masked || cut || q.held || q.submit || options.some((o) => o.ticked !== null)) answers = [];
+  let answers = options.filter((o) => !o.lasting && !o.own).map((o) => ({ n: o.n, label: fit(o.label, 60) }));
+  if (answers.length > FEW || masked || cut || q.held || q.submit || options.some((o) => o.ticked !== null)) answers = [];
   // A question without any option takes words of one's own.
-  return { q: q.id, kind: q.kind, title, text, masked, cut, answers, open: answers.length === 0 || answers.length < options.length };
+  return { q: q.id, s, kind: q.kind, title, text, masked, cut, answers, open: answers.length === 0 || answers.length < options.length };
 }

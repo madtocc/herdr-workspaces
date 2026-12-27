@@ -13,12 +13,13 @@ const LATER = 1000;
 // One without the label herdr.seen never had anybody look. Whoever started a helper is done only once that one stopped, so whether
 // a helper is at work counts, and since when it isn't.
 // Where it says it is counts too: one that asks may be moved, and a new one is told of before its space is.
-export function wordOf({ era, terminals, spaces }) {
-  const all = [], place = (l) => [l["ws.drawer"], l["ws.run"], l["herdr.space"], (spaces ?? []).some((s) => s.id === l["herdr.space"])];
+// So does how often one said that it asks: a second question straight behind the first changes nothing else.
+export function wordOf(engine) {
+  const { era, terminals, spaces } = engine, all = [], place = (l) => [l["ws.drawer"], l["ws.run"], l["herdr.space"], (spaces ?? []).some((s) => s.id === l["herdr.space"])];
   for (const t of terminals.values()) {
     if (!t.live || t.id.includes("/") || !t.status?.state) continue;
     const { state, kind, msg } = t.status, seen = t.labels["herdr.seen"];
-    if (state === "blocked" || state === "error") all.push(JSON.stringify([t.id, t.made, state, kind, msg, t.turn, t.at, ...place(t.labels)]));
+    if (state === "blocked" || state === "error") all.push(JSON.stringify([t.id, t.made, state, kind, msg, t.turn, t.at, engine.questions(t.id), ...place(t.labels)]));
     else if (state !== "working" && (/^\d+$/.test(seen ?? "") ? t.turn > Number(seen) : seen === undefined && t.turn > 0)) all.push(JSON.stringify([t.id, t.made, "finished", t.turn, ...place(t.labels)]));
     if (t.parent) all.push(JSON.stringify([t.id, t.made, "helper", state === "working" || state === "blocked" ? null : t.at]));
   }

@@ -96,9 +96,9 @@ export function tidy(phone, marks) {
 export const nextC = (phone, now) => Math.max(now, (phone.c ?? 0) + 1);
 
 const within = (at, now, ms) => at != null && at <= now && now - at < ms; // a time to come is from before the clock went back
-// With the words' own q, or how many questions: words that came late, other ones, or a number that's another one now, are told
+// With the words' own q and which asking it is, or how many questions: words that came late, other ones, or a number that's another one now, are told
 // too. Not to a phone that gets none of them (bare).
-const standsAs = (list, bare) => list.length ? short(JSON.stringify(list.map((x) => [x.k, x.v, x.ring, bare === true ? null : x.ask?.q ?? x.count ?? null]).sort((a, b) => (a[0] < b[0] ? -1 : 1))), 16) : "";
+const standsAs = (list, bare) => list.length ? short(JSON.stringify(list.map((x) => [x.k, x.v, x.ring, bare === true ? null : x.ask ? [x.ask.q, x.ask.s] : x.count ?? null]).sort((a, b) => (a[0] < b[0] ? -1 : 1))), 16) : "";
 
 // How many states may go now, and when there's one more.
 function room(burst, now) {

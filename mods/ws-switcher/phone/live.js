@@ -24,6 +24,7 @@ import { Queues, Numbers, Talk, LONGEST_PASTE, AGE, WHY, press, paste, notIn, wh
 import { Asked, Pressed, Shares } from "./asked.js";
 import { answer, message, interrupt } from "./tell.js";
 import { cuts } from "./asks.js";
+import { Askings } from "./asking.js";
 import { Pace, FULL } from "./pace.js";
 import { Front, SHELLS } from "./front.js";
 import { sameAgent } from "./engine.js";
@@ -470,7 +471,7 @@ export class Lives {
   // chat: chatlive.js, which conversation a session holds and what it asks as a chat shows it; null without chats.
   // reports(session), questions(session): engine.js. did({ phone, name, kind, session, made, is, from }): something a phone did, never with a text.
   constructor({ gate, socket, refuses, typing, colorsFile, fits, trial = null, reports = () => "", questions = () => 0, chat = null, did = () => {}, now = Date.now, log = () => {} }) {
-    Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, chat, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now), firsts: new Map() });
+    Object.assign(this, { gate, socket, refuses, typing, colorsFile, fits, trial, reports, questions, chat, did, now, log, pressed: new Pressed(), turned: new Pressed(), shares: new Shares(), askings: new Askings(), by: new Map(), every: new Set(), paces: new Map(), leaving: new Set(), queues: new Queues(), places: new WeakMap(), loose: new WeakSet(), numbers: new Numbers(now), firsts: new Map() });
     gate.add("open", "session", (phone, a, line) => this.open(phone, a, line), (line, ok, word) => { const v = this.by.get(line); if (ok) { v?.begin(); if (v && !v.listed) { v.listed = true; this.tell(v.phone, "open", v); } } else if (v?.early && word !== "busy") v.leave(null); })
       .add("outcome", "none", (phone, a) => { if (!Numbers.good(a.n)) throw no("failed", "not a number of ours"); return this.numbers.ask(phone.id, a.n); });
     gate.add("fit", "session", (phone, a, line) => this.fit(phone, a, line));
@@ -568,7 +569,7 @@ export class Lives {
   // A key went in while something was asked: what was seen before it is old for everyone who has the session open.
   // turns: of the wheel, which are counted apart, because an answer that names its row needn't wait for them.
   went(key, text, turns = false) { (turns ? this.turned : this.pressed).add(key, text); for (const v of this.every) if (v.key === key) v.asked?.stir(); }
-  // What a session's agent asks, once it stands there twice, and a mark of it: { mark, q }. It types nothing, so it holds
+  // What a session's agent asks, once it stands there twice, a mark of it, and which asking it is: { mark, s, q }. It types nothing, so it holds
   // up nobody. Of sessions that aren't open here, for so many at a time: each has a connection and is looked at (watch).
   async asks(phone, a, line) {
     this.places.get(a)?.();
@@ -580,12 +581,12 @@ export class Lives {
   }
   async askedOf(phone, a, line) {
     const r = await this.with(phone, a, line, false, async (v) => {
-      if (!v.asked) return { mark: v.mark(), q: null };
+      if (!v.asked) return { mark: v.mark(), s: null, q: null };
       const now = await v.asked.settle();
       if (!now) throw no("failed", "the screen didn't hold still");
       const mark = await new Promise((ok) => { if (v.alone) v.asked.is = now; else v.asked.stands(now); v.then(() => ok(v.over ? 0 : v.mark())); setTimeout(ok, 5000, 0); });
       if (!mark) throw no("failed", "the picture didn't get so far");
-      return { mark, q: now.q };
+      return { mark, s: now.q && this.askings.of(v.session, now.is, now.came), q: now.q };
     }, true);
     if (r.is) throw no("failed", "it can't be asked now");
     return r;

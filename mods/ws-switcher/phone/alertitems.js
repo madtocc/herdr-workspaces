@@ -44,9 +44,9 @@ export class AlertItems {
     return { items, unread: on.filter((w) => !papers.isRead(w.id)).map((w) => w.id), again };
   }
 
-  // stamp: all the engine says of its question. The same again: there's nothing new to read on its screen (alerts.js).
+  // stamp: all the engine says of its question, and how often it said that one is asked. The same again: there's nothing new to read on its screen (alerts.js).
   agent(item, kind, is, x, r, sign) {
-    return item(kind, "agent", is, { ...x, since: x.since ?? r.since }, { key: `agent ${nameOf(x.id, x.made)}`, to: { kind: "session", ws: x.ws, session: x.id, made: x.made }, turn: r.turn, sign, stamp: JSON.stringify([r.state, r.ask, r.line, r.since, r.turn]) });
+    return item(kind, "agent", is, { ...x, since: x.since ?? r.since }, { key: `agent ${nameOf(x.id, x.made)}`, to: { kind: "session", ws: x.ws, session: x.id, made: x.made }, turn: r.turn, sign, stamp: JSON.stringify([r.state, r.ask, r.line, r.since, r.turn, this.reads.engine.questions(x.id)]) });
   }
   // A run that's kept from starting by the same thing as the time before (its check fails again, nobody allowed it yet) is logged
   // anew each time, with `times` one higher, and it's one alert: its key is the automation's, and its sign is when the first of them

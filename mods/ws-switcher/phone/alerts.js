@@ -293,7 +293,7 @@ export class Alerts {
   }
   async tryWords(w, phone, { session, made }) {
     const line = w.line = { over: false, ends: [], onEnd(fn) { if (this.over) fn(); else this.ends.push(fn); }, end() { if (this.over) return; this.over = true; for (const fn of this.ends.splice(0)) try { fn(); } catch {} } };
-    try { await within((async () => { const { q } = await this.lives.asks(phone, { session, made }, line); if (!line.over) w.ask = wordsOf(q); })(), this.times.reading); } catch {} finally { line.end(); }
+    try { await within((async () => { const { q, s } = await this.lives.asks(phone, { session, made }, line); if (!line.over) w.ask = wordsOf(q, s); })(), this.times.reading); } catch {} finally { line.end(); }
   }
 
   // --- to one phone ---
