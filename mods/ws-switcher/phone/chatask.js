@@ -226,6 +226,15 @@ export function secretsIn(text, isSecretName, cols = 0) {
   }
   return [...found];
 }
+// The names of the files with secrets that a step names: until it's opened, it shows these alone, and an alert (alertseal.js)
+// not even them. whole, changes: what's saved of it, where that's known.
+export function lockedIn(question, isSecretName, { cols = 0, whole = null, changes = [] } = {}) {
+  if (question.kind !== "permission") return [];
+  const file = CLAUDE.test(question.title) && !question.title.startsWith("Bash") ? /\b(?:edit to|create) (.+)\?$/.exec(question.text)?.[1] : null;
+  const names = changes.length ? changes.map((c) => c.path) : question.title === "Would you like to make the following edits?" ? question.text.split(/Destination:\s*/).slice(1) : file ? [file] : null;
+  // A name wider than the screen is broken inside a word: asks.js joins its rows with a blank.
+  return names ? names.map((n) => [n, pieced(n, cols), n.replace(/\s+/g, "")].map((x) => x.trim()).find(isSecretName)).filter(Boolean).map((n) => base(n)) : secretsIn([whole ?? "", question.text, question.title, ...question.options.map((o) => o.label)].join("\n"), isSecretName, cols);
+}
 // Whether a row of that length may have been broken by the edge, not by whoever wrote it.
 const isFull = (length, cols) => length >= cols - 12;
 // The text with every full row and the one behind it as one.
@@ -346,14 +355,7 @@ export function askOf({ agent, reading, tall, texts = [], above, isSecretName, m
 
   function finish(question, reason, halts, { whole = null, changes = [] } = {}) {
     const open = [...shown].includes(question.id) && question.id !== "", masked = [];
-    let locked = [];
-    // A step that names a file with secrets shows its name alone until it's opened.
-    if (question.kind === "permission") {
-      const file = CLAUDE.test(question.title) && !question.title.startsWith("Bash") ? /\b(?:edit to|create) (.+)\?$/.exec(question.text)?.[1] : null;
-      const names = changes.length ? changes.map((c) => c.path) : question.title === "Would you like to make the following edits?" ? question.text.split(/Destination:\s*/).slice(1) : file ? [file] : null;
-      // A name wider than the screen is broken inside a word: asks.js joins its rows with a blank.
-      locked = names ? names.map((n) => [n, pieced(n, cols), n.replace(/\s+/g, "")].map((x) => x.trim()).find(isSecretName)).filter(Boolean).map((n) => base(n)) : secretsIn([whole ?? "", question.text, question.title, ...question.options.map((o) => o.label)].join("\n"), isSecretName, cols);
-    }
+    const locked = lockedIn(question, isSecretName, { cols, whole, changes });
     const shut = locked.length > 0 && !open;
     const cover = (where, text, width = 0, more = []) => { if (open || !text) return text; const c = covered(text, mask, width, more); for (const [from, n] of c.at) masked.push([where, from, n]); return c.text; };
     let out = { ...question, cut: question.cut || reason === "cut" }, text = null, files = [];

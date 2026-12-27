@@ -71,30 +71,38 @@ const QUOTED = /(?:(?:api|access|private)[_-]?key|secret|token|password)\\?["'`]
 const NAMED = /(?<![A-Za-z0-9_])([A-Z][A-Z0-9_]*)=\\?["']?((?:[^\s"'`\\]|\\(?![nrt"'])){16,})/g; // NAME=value
 const TOKEN = /(?<=(eyJ[A-Za-z0-9_-]{10,}))\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;    // its first part is group 1
 const BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g, END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
+const TIGHT = {
+  aws: /secret_?access_?key\\?["']?[:=]\\?["']?([A-Za-z0-9/+]{40,})/gi, // the next word may be glued to it
+  bearer: /bearer([A-Za-z0-9._~+/-]{20,}={0,2})/gi,
+  named: /(?<![A-Z0-9_])([A-Z][A-Z0-9_]*)=\\?["']?((?:[^\s"'`\\]|\\(?![nrt"'])){16,})/g,
+  begin: /-----BEGIN[A-Z0-9]{0,40}PRIVATEKEY(?:BLOCK)?-----/g,
+};
 
 // Not a key but where one comes from: a variable, a place to fill in, a call, a checksum, or words (a path, a name in code).
 const FROM = /^(?:\$[A-Za-z_({]|[<=>]|\{|%\w+%|sha\d+[-:]|[A-Za-z_][\w.]*\()/;
 const WORDS = /^[~.]{0,2}(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*\d{0,3}|[A-Z]+\d{0,3}|\d{1,4})?(?:[-_/.:@]+(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*\d{0,3}|[A-Z]+\d{0,3}|\d{1,4}))+\/?$/;
-const plain = (value) => FROM.test(value) || WORDS.test(value);
+export const plain = (value) => FROM.test(value) || WORDS.test(value);
 
 // Where in a text something looks like a key: [[from, length], …] in order, none touching another. Of `name = "value"` the
 // value alone. A key that's cut at the text's end isn't found: mask the whole text, then cut it.
-export function mask(text) {
+// tight: a text whose white space somebody took out, so "Bearer" and a name before "=" stand right behind the word before.
+export function mask(text, tight = false) {
   const t = String(text ?? ""), found = [];
   const add = (from, length) => { found.push([from, from + length]); };
   const values = (form, ordinary) => { for (const m of t.matchAll(form)) if (!ordinary(m[1])) add(m.index + m[0].lastIndexOf(m[1]), m[1].length); };
   for (const form of OWN) for (const m of t.matchAll(form)) add(m.index, m[0].length);
   for (const m of t.matchAll(TOKEN)) add(m.index - m[1].length, m[1].length + m[0].length);
   values(SLACK, () => false);
-  values(AWS, () => false);
+  values(tight ? TIGHT.aws : AWS, () => false);
   values(LOGIN, (v) => FROM.test(v));
-  values(BEARER, plain);
+  values(tight ? TIGHT.bearer : BEARER, plain);
   values(QUOTED, plain);
-  for (const m of t.matchAll(NAMED)) if (/KEY|TOKEN|SECRET|PASSWORD/.test(m[1]) && !/_(?:FILE|PATH|DIR)$/.test(m[1]) && !plain(m[2])) add(m.index + m[0].length - m[2].length, m[2].length);
+  for (const m of t.matchAll(tight ? TIGHT.named : NAMED)) if (/KEY|TOKEN|SECRET|PASSWORD/.test(m[1]) && !/_(?:FILE|PATH|DIR)$/.test(m[1]) && !plain(m[2])) add(m.index + m[0].length - m[2].length, m[2].length);
   // A private key goes to its end, or to the text's when that was cut off.
   for (let at = 0; ;) {
-    BEGIN.lastIndex = at;
-    const b = BEGIN.exec(t);
+    const begin = tight ? TIGHT.begin : BEGIN;
+    begin.lastIndex = at;
+    const b = begin.exec(t);
     if (!b) break;
     END.lastIndex = b.index;
     const e = END.exec(t);

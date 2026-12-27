@@ -22,6 +22,7 @@ import { Owed } from "./owed.js";
 
 const APART = 1000;           // ms between two looks at all sessions
 const CODEX = 10000;          // how old what's known of a Codex may get while its program is the same
+const CALM = 600000;          // the same with no phone there (calm), for one that's sure; and how long a program's own words are kept then
 const SHOWN = 3000;           // how long it counts which of two its screen showed: that's looked at each second
 const SEARCH = 10000;         // how often a conversation's file is looked for in every folder
 const EARLY = 5000;           // clocks, and the order of writes
@@ -79,7 +80,7 @@ export class Holds {
   // read, a Map file -> [size, time].
   // root(conv): the conversation a sub-agent's belongs to. began(conv): when one that's read began. onChange(): who holds what is different.
   constructor({ engine, home, where = () => () => null, stand = () => ({ at: where(), seat: () => null, late: () => null }), isRead = () => true, readTo = () => 0, seen = () => new Map(), root = (c) => c, began = () => null, onChange = () => {}, log = () => {}, ask = run, env = process.env }) {
-    Object.assign(this, { engine, home, stand, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], waits: new Map(), begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), codexN: 0, screens: new Map(), files: new Map(), read: new Map(), lookedAt: 0, agains: 0 });
+    Object.assign(this, { engine, home, stand, isRead, readTo, seen, root, began, onChange, log, ask, n: 0, ledN: 0, unsaid: [], waits: new Map(), begun: new Map(), begunN: 0, lit: 0, by: new Map(), list: [], codex: new Map(), codexN: 0, calm: false, words: new Map(), table: null, opens: null, screens: new Map(), files: new Map(), read: new Map(), lookedAt: 0, agains: 0 });
     this.claudeDir = env.CLAUDE_CONFIG_DIR || `${home}/.claude`;
     this.file = `${home}/.herdr/resume/origins`;
     this.owed = new Owed(`${home}/.herdr/phone/owed.json`, log);
@@ -158,17 +159,31 @@ export class Holds {
   async codexHeld(t, fresh) {
     const had = this.codex.get(t.id), now = `${t.front} ${t.made} ${t.turn} ${t.status?.state}`, at = Date.now(), n = this.codexN, same = had?.now === now, since = same ? had.since : at;
     const waits = t.status?.state === "working" && had?.r.is !== "sure" && !had?.r.all && Math.abs(at - since) < CODEX;
-    if (!fresh && !waits && same && had.n === n && Math.abs(at - had.at) < CODEX) return had.r;
-    const r = await this.codexNow(t);
+    // With no phone there one that's sure stands while its program, its turn and its state do: only what isn't is asked for each time.
+    const age = this.calm && had?.r.is === "sure" ? CALM : CODEX;
+    if (!fresh && !waits && same && had.n === n && Math.abs(at - had.at) < age) return had.r;
+    const r = await this.codexNow(t, fresh);
     this.codex.set(t.id, { made: t.made, now, since, n, at, r });
     return r;
   }
-  async codexNow(t) {
-    const programs = await this.ask("/bin/ps", ["-axo", "pid=,ppid="]);
+  // Every program and who started it, once for all sessions of one look.
+  programs(fresh) { const ask = () => this.ask("/bin/ps", ["-axo", "pid=,ppid="]); return fresh ? ask() : (this.table ??= ask()); }
+  // What these programs hold open, as lsof prints it: those that are asked for in the same turn go in one lsof.
+  async open(pids, fresh) {
+    const ask = (of) => this.ask("/usr/sbin/lsof", ["-nP", "-Fn", "-p", of.join(",")]);
+    if (fresh) return ask(pids);
+    const all = (this.opens ??= { pids: [], said: new Promise((done) => setImmediate(() => { const { pids: of } = this.opens; this.opens = null; ask(of).then(done, () => done("")); })) });
+    all.pids.push(...pids);
+    const said = await all.said, mine = new Set(pids);
+    if (all.pids.length === pids.length) return said;
+    return said.split(/^(?=p\d+$)/m).filter((part) => mine.has(/^p(\d+)$/m.exec(part)?.[1])).join("");
+  }
+  async codexNow(t, fresh) {
+    const programs = await this.programs(fresh);
     if (!programs) return UNKNOWN; // on a busy Mac: then nobody knows whether a child of it holds one
     const up = programs.split("\n").map((l) => l.trim().split(/\s+/)), pids = [String(t.front)];
     for (let i = 0; i < pids.length; i++) for (const [pid, of] of up) if (of === pids[i] && !pids.includes(pid)) pids.push(pid);
-    const out = await this.ask("/usr/sbin/lsof", ["-nP", "-Fn", "-p", pids.join(",")]), found = new Map();
+    const out = await this.open(pids, fresh), found = new Map();
     if (!out) return UNKNOWN;
     for (const l of out.split("\n")) {
       // Once somebody went back to an earlier message it goes on in <its id>_<another id>.jsonl, and holds that one alone.
@@ -189,9 +204,17 @@ export class Holds {
     if (there) this.files.set(id, { file, at: Date.now(), wrote: true });
     return there || this.wrote(conv) ? { conv, is: "sure", file: there ? file : null } : NONE;
   }
-  async agy_(t) {
+  // When an Antigravity's program started, and with what: that stays while it runs.
+  async startOf(t, fresh) {
+    const had = this.words.get(t.id), now = `${t.front} ${t.made}`, at = Date.now();
+    if (!fresh && this.calm && had?.now === now && Math.abs(at - had.at) < CALM) return had.line;
+    const line = (await this.ask("/bin/ps", ["-ww", "-o", "lstart=,args=", "-p", String(t.front)])).trim();
+    if (line) this.words.set(t.id, { now, at, line }); else this.words.delete(t.id);
+    return line;
+  }
+  async agy_(t, fresh) {
     const dir = `${this.home}/.herdr/resume/${this.core}`, at = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
-    const noted = at(`${dir}/${t.id}.session`), line = (await this.ask("/bin/ps", ["-ww", "-o", "lstart=,args=", "-p", String(t.front)])).trim();
+    const noted = at(`${dir}/${t.id}.session`), line = await this.startOf(t, fresh);
     if (noted !== null) {
       const [id, said] = fs.readFileSync(`${dir}/${t.id}.session`, "utf8").split("\n"), home = `${this.home}/.gemini/antigravity-cli`;
       if (ID.test(id ?? "") && agyOwns(line, noted, id)) {
@@ -237,6 +260,7 @@ export class Holds {
     if (engine.state !== "running" || !engine.spaces) return this.set(new Map(), []);
     // Another machine's ("name/t7") aren't this Mac's.
     const live = [...engine.terminals.values()].filter((t) => t.live && !t.id.includes("/"));
+    this.table = null;
     const found = await Promise.all(live.map((t) => this.of1(t))), by = new Map(), list = [];
     if (engine.state !== "running" || engine.era !== era) return;
     live.forEach((t, i) => {
@@ -246,7 +270,7 @@ export class Holds {
       const seen = new Set();
       for (const x of r.all ?? (r.is === "sure" ? [r] : [])) if (!seen.has(x.conv)) { seen.add(x.conv); list.push({ conv: x.conv, id: t.id, made: t.made, parent: t.parent, parentMade: engine.terminals.get(t.parent)?.made ?? null, file: x.file ?? null, at: x.at, ...this.unread(x) }); }
     });
-    for (const m of [this.codex, this.screens]) for (const id of m.keys()) if (!by.has(id)) m.delete(id);
+    for (const m of [this.codex, this.screens, this.words]) for (const id of m.keys()) if (!by.has(id)) m.delete(id);
     const ids = new Set(list.map((h) => h.conv.slice(h.conv.indexOf(":") + 1)));
     for (const id of this.files.keys()) if (!ids.has(id) && Math.abs(Date.now() - this.files.get(id).at) > 60000) this.files.delete(id);
     for (const c of this.read.keys()) if (!list.some((h) => h.conv === c)) this.read.delete(c);

@@ -209,6 +209,9 @@ export const ACCOUNTS = { name: "ws-switcher.settings/accounts", args: {}, or: {
 export const openAt = (ws, a) => ((ws === "*" || PLAIN.test(ws)) && PLAIN.test(a.name)
   ? { name: `ws-switcher.automation/${ws === "*" ? "-" : ws}/${a.name}`, args: {}, or: SCREEN } : SCREEN);
 
+// { first }: when the row began that this run, the newest until now, belongs to. {} when it's an old one that doesn't say.
+const streakOf = (r) => { const first = r.first ?? ((r.times ?? 1) > 1 ? null : r.at); return first == null ? {} : { first }; };
+
 // What a runner remembers: ~/.herdr/runner/<name>.json. Whichever runs (the
 // switcher's copy or the background runner) reads it when it takes over. Before the
 // file existed it was the switcher copy's localStorage, read once.
@@ -1862,14 +1865,15 @@ export class Runner {
   }
 
   // An entry for a run its check kept from starting. The same thing again (status,
-  // reason, line) replaces the last one, with its count one higher. True: again.
+  // reason, line) replaces the last one, with its count one higher. True: again. first: when
+  // that row began, on each but its first (streakOf).
   repeat(ws, a, at, why, status, what, note) {
     const i = this.state.runs.findIndex((x) => x.ws === ws && x.name === a.name);
     const old = i >= 0 ? this.state.runs[i] : null;
     const again = Boolean(old?.check && old.status === status && old.what === what && old.cmd === a.check);
     if (again) this.state.runs.splice(i, 1);
     const times = again ? (old.times ?? 1) + 1 : 1;
-    this.log({ ws, name: a.name, at, why, status, check: true, cmd: a.check, what, times, note: note(times > 1 ? `, ${times} times in a row` : "") });
+    this.log({ ws, name: a.name, at, why, status, check: true, cmd: a.check, what, times, ...(again && streakOf(old)), note: note(times > 1 ? `, ${times} times in a row` : "") });
     return again;
   }
 
@@ -1919,7 +1923,7 @@ export class Runner {
     // When the CLIs were last asked (authLook): this time's, else the held run's before it (confirmDue).
     const lookedAt = v.lookedAt ?? (again ? prev.lookedAt ?? prev.at : at);
     this.log({
-      ws, name: a.name, at, why, status: "needs_auth", agent: v.agent, account: v.account, accountLabel: v.label, authWhy: v.why, times, lookedAt,
+      ws, name: a.name, at, why, status: "needs_auth", agent: v.agent, account: v.account, accountLabel: v.label, authWhy: v.why, times, ...(again && streakOf(prev)), lookedAt,
       note: `${v.note}${times > 1 ? ` (${times} times in a row)` : ""}`,
     });
     if (manual || !again) notify({ title: `${a.name} needs sign-in`, body: `${this.where(ws, a)}${v.note}`, level: "error", action: ACCOUNTS });

@@ -1,11 +1,12 @@
 // What phones did on this Mac, for the page Phone in Settings: the last 100 things, newest first, in ~/.herdr/phone/did.json.
 //
-//   { v: 1, list: [{ at, until, last, what, phone, name, ws, place, on, of, count, n, s }] }
+//   { v: 1, list: [{ at, until, last, what, phone, name, ws, place, on, of, count, n, s, by }] }
 //
 // what: connected, opened, typed, message, interrupted, question, accept, decline, changes, answers. name, place (the
 // workspace's name) and on (the session's name, or the title) are as they were then. n: a signed answer's number. s: which
-// session, and last: when it was last open or typed in there, for telling whether the same goes on. Never in it: what was
-// typed, written, picked or read, or a press that was refused. No call hands it to a phone.
+// session, and last: when it was last open or typed in there, for telling whether the same goes on. by: "alert", for a question
+// answered from an alert and not in the app. Never in it: what was typed, written, picked or read, or a press that was
+// refused. No call hands it to a phone.
 //
 // Within 5 minutes the same goes on: typing in the same session, and a phone that dropped its line and came back.
 
@@ -68,7 +69,7 @@ export class Did {
     this.soon();
   }
   // Something done to a session (live.js): kind as its call is named. "left": it isn't open there any more.
-  session({ phone, name, kind, session, made, is = "in" }) {
+  session({ phone, name, kind, session, made, is = "in", from }) {
     const what = KINDS[kind] ?? null, now = this.now(), s = `${session} ${made}`;
     if (is !== "in" && is !== "unsure") return;
     const mine = (w) => this.list.find((e) => e.what === w && e.phone === phone && e.s === s);
@@ -83,7 +84,7 @@ export class Did {
     }
     if (!what) return;
     const at = this.sessionOf(session);
-    this.put({ at: now, what, phone, name, ws: at?.ws ?? null, place: at?.ws ? this.place(at.ws) : null, on: at?.name ?? "Terminal", s });
+    this.put({ at: now, what, phone, name, ws: at?.ws ?? null, place: at?.ws ? this.place(at.ws) : null, on: at?.name ?? "Terminal", s, ...(what === "question" && from === "alert" && { by: "alert" }) });
     this.soon();
   }
   // A signed answer that counted: once, however often the phone asks what became of it. On the disk at once.

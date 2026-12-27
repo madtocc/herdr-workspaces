@@ -26,6 +26,7 @@ import { write } from "./book.js";
 
 const APART = 5000;   // ms from the end of one read to the next
 const AGAIN = 60000;  // a read without a sign that something moved, one after a failed one, and how old the last may be when a phone comes
+const AWAY = 10;      // times that: how often the files are looked at for one that's gone, while no phone is there
 const LONGEST = 90000;
 const PACKING = 600000; // of a run over the packed ones: what it counted until then stays
 const BUSY = 75;      // its exit code when another one reads
@@ -57,6 +58,7 @@ export class HistRead {
   // times, scan: for a test.
   constructor({ home, node = process.execPath, ties, on = () => true, followed = () => false, onChange = () => {}, onDoubt = () => {}, log = () => {}, scan = null, times = {} }) {
     Object.assign(this, { home, node, ties, on, followed, onChange, onDoubt, log, scan, dir: `${home}/.herdr/phone/history`, t: { apart: APART, again: AGAIN, longest: LONGEST, packing: PACKING, ...times } });
+    this.t.away ??= AWAY * this.t.again;
     Object.assign(this, { at: null, state: null, missing: [], whole: false, lines: false, asked: false, moved: false, ended: 0, wait: 0, child: null, late: new Set(), packed: new Set(), watchers: new Map(), databases: null, loading: null, known: false, over: false, changed: 0, asRead: { at: 0 }, checking: null, turn: 0, checkedAt: 0, readAt: 0 });
     // wanted: conversation -> how its file was when a read was asked for it. noted: the agents that couldn't be read at all. missed: a
     // file is gone, and lost: those a read was asked for already. wipes: wiped.ndjson as it was read last. began: when the last read did.
@@ -73,7 +75,7 @@ export class HistRead {
     this.loading ??= this.load().catch((e) => this.log("what was known of History:", place(e))).finally(() => { this.known = true; this.onChange(); this.plan(); });
     if (this.known) this.takeWiped();
     if (this.lines && Math.abs(Date.now() - this.watched) >= this.t.again) this.watch();
-    if (this.whole && !this.child && !this.going && Math.abs(Date.now() - Math.max(this.missedAt, this.readAt)) >= this.t.again) this.going = this.anyGone().catch(() => {}).finally(() => { this.going = null; this.missedAt = Date.now(); this.plan(); });
+    this.lookGone();
     // While nobody follows nothing is read, so after a while it's as if the phone had just come.
     if (this.lines && !this.child && Math.abs(Date.now() - Math.max(this.readAt, this.checkedAt)) > 2 * this.t.again) this.check();
     // Read whether or not one went on, or the time of the last read would say that something did.
@@ -81,10 +83,16 @@ export class HistRead {
     if (this.lines && !this.child && !this.moved && this.followed()) this.moved = this.databases !== this.stamps();
     this.plan();
   }
+  // A file that's gone is noticed within a minute while a phone is there, else within ten.
+  lookGone() {
+    if (this.whole && !this.child && !this.going && Math.abs(Date.now() - Math.max(this.missedAt, this.readAt)) >= (this.lines ? this.t.again : this.t.away)) this.going = this.anyGone().catch(() => {}).finally(() => { this.going = null; this.missedAt = Date.now(); this.plan(); });
+  }
   // A phone is there: it's read when the last time is a while ago.
   come() {
-    if (!this.lines) this.check();
+    const first = !this.lines;
+    if (first) this.check();
     this.lines = true;
+    if (first) { this.missedAt = 0; this.lookGone(); } // what went while nobody was there, at once
     if (this.at === null || Math.abs(Date.now() - this.at) > this.t.again) this.asked = true;
     this.watch();
     this.plan();

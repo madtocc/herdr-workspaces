@@ -18,6 +18,7 @@ const PARTS = 200;                 // of one conversation's costs
 const FORGET = 60000;              // a list nobody asked for so long is let go
 const GONE = 2000;                 // how many that went are remembered
 const MISSED = 600000;             // how long it's known since when one is looked for
+const RESTED = 60000;               // and while nobody looks at that page
 const COUNTED = 5000;               // how old the number for the page Phone may get
 const SPELL = 8;                   // ms of work until others run
 const STEPS = 100;                 // up from a sub-agent: more than ties.js lets through, and an end to a circle
@@ -52,10 +53,11 @@ export class History {
   on(what = "history") { return this.features()?.[what] !== false; }
   followed() { return [...this.gate.watching].some((l) => !l.over && this.gate.hears(l, "history", null)); }
   // state.json: no name in it. loose: how many belong to no workspace, null while that isn't known. It's asked for each
-  // second, with no phone there too, and counted again only now and then.
-  state(now = Date.now()) {
-    const on = this.on(), c = this.counted;
-    if (on && !(c && c.n === this.ties.n && c.loose !== null && Math.abs(now - c.at) < COUNTED)) this.counted = { n: this.ties.n, at: now, loose: this.ties.loose() ?? null };
+  // second, with no phone there too, and counted again when the conversations or who holds one changed, else only now and then.
+  // seen: whether somebody may look at that page, or a phone is there.
+  state(now = Date.now(), seen = true) {
+    const on = this.on(), c = this.counted, n = `${this.ties.n} ${this.ties.holds?.n}`;
+    if (on && !(c && c.n === n && (c.loose !== null || !seen) && Math.abs(now - c.at) < (seen ? COUNTED : RESTED))) this.counted = { n, at: now, loose: this.ties.loose() ?? null };
     return { read: this.reading.at, reading: on && this.reading.is() === "reading", loose: on ? this.counted.loose : null };
   }
 

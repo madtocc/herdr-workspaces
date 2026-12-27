@@ -2,7 +2,8 @@
 // its PATH, because hc would start the engine. What it says is taken field by field: its answers hold paths, branches and
 // folders, and none of those goes further.
 //
-// The lists are kept, and read again when a file of the workspace or a listed file changed, and each minute. A whole spec
+// The lists are kept, and read again when a file of the workspace or a listed file changed, and each minute (with no phone
+// there, but alerts on: each two hours). A whole spec
 // or decision is read when it's asked for, its text from the file itself: every byte, because a phone signs its answer
 // over them.
 //
@@ -21,6 +22,7 @@ import { fenceOf } from "./fence.js";
 const PATHS = "/usr/bin:/bin:/usr/sbin:/sbin";
 const LONGEST = 700 * 1024;
 const AGAIN = 60000;  // every list is read again this often, and one that failed is tried again after it
+const AWAKE = 7200000; // while only alerts are on: then somebody tells what changed (alertawake.js)
 const FILES = 2000;   // how often the listed files are looked at
 const AT_ONCE = 2;    // commands running side by side
 const ASKED = 3;      // and this many more for what a phone is waiting for
@@ -47,9 +49,10 @@ export class Papers {
   // bin: herdr-ws-spec. onChange(ws id): its lists aren't what they were.
   constructor({ home, homes, gate, sessions, engine, bin, node = process.execPath, log = () => {}, onChange = () => {}, longest = ONE, within = WITHIN, first = FIRST, pause = PAUSE }) {
     this.fence = fenceOf(homes, gate);
-    Object.assign(this, { home, homes, gate, sessions, engine, bin, node, log, onChange, longest, within, first, pause, on: false, kept: new Map(), said: new Map(), seen: null, busy: new Map(), own: 0, asked: 0, slow: 0, line: [], wanted: new Map(), hung: new Map(), tools: null, filesAt: 0, children: new Set() });
+    Object.assign(this, { home, homes, gate, sessions, engine, bin, node, log, onChange, longest, within, first, pause, on: false, kept: new Map(), said: new Map(), seen: null, busy: new Map(), own: 0, asked: 0, slow: 0, line: [], wanted: new Map(), hung: new Map(), tools: null, filesAt: 0, children: new Set(), awake: false, watching: null });
   }
-  start() { this.on = true; this.tools = null; this.look(); }
+  // awake: only alerts are on. What's known stays known when that changes, and what's being read is read on.
+  start({ awake = false } = {}) { Object.assign(this, { on: true, awake, tools: null }); this.look(); }
   stop() {
     this.on = false;
     for (const w of this.line.splice(0)) w.go(null); // first, or one that's waiting starts as a killed one ends
@@ -105,7 +108,8 @@ export class Papers {
     try { return await fn(); }
     finally { const n = this.wanted.get(ws) - 1; if (n) this.wanted.set(ws, n); else this.wanted.delete(ws); }
   }
-  async ask(ws, args, by = null) {
+  // begins(): called right before the command starts.
+  async ask(ws, args, by = null, begins = null) {
     const gone = () => new Error(`herdr-ws-spec ${args[0]}: no phone is there`);
     const back = await this.turn(ws, by);
     if (!back) throw gone();
@@ -116,12 +120,14 @@ export class Papers {
       if (left <= 0) throw no("failed", "no time left");
       return await new Promise((done, fail) => {
         const began = Date.now();
+        begins?.();
         const child = execFile(this.node, [this.bin, "--workspace", ws, ...args, "--json"], { cwd: this.home, env: { HOME: this.home, PATH }, timeout: left, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }, (e, out, err) => {
           this.children.delete(child);
           let o = null;
           try { o = JSON.parse(out); } catch {}
-          if (this.on && e?.killed && left >= this.longest * 0.75) this.hangs(ws, began);
-          if (e || !o || o.ok === false) fail(Object.assign(new Error(`herdr-ws-spec ${args[0]}: ${o?.error ?? (e?.killed ? "it took too long" : String(err).trim().slice(0, 300) || "no answer")}`), { said: o?.error ?? null }));
+          const hung = this.on && Boolean(e?.killed) && left >= this.longest * 0.75;
+          if (hung) this.hangs(ws, began);
+          if (e || !o || o.ok === false) fail(Object.assign(new Error(`herdr-ws-spec ${args[0]}: ${o?.error ?? (e?.killed ? "it took too long" : String(err).trim().slice(0, 300) || "no answer")}`), { said: o?.error ?? null, hung }));
           else { this.hung.delete(ws); done(o); }
         });
         this.children.add(child);
@@ -135,7 +141,7 @@ export class Papers {
   // Each second: what's off is let go, what isn't known is read, and what may have changed.
   look(at = Date.now()) {
     if (!this.on) return;
-    const now = this.gate.look(), { on } = now, files = Math.abs(at - this.filesAt) >= FILES;
+    const now = this.gate.look(), { on } = now, files = !this.awake && Math.abs(at - this.filesAt) >= FILES;
     if (files) this.filesAt = at;
     for (const id of this.kept.keys()) if (!on.some((d) => d.id === id)) { this.kept.delete(id); this.said.delete(id); }
     // Whose folder is whose changed: what may be told of the lists may have too, without one of their files changing.
@@ -150,9 +156,12 @@ export class Papers {
     for (const d of on) {
       const k = this.kept.get(d.id);
       if (this.hungLately(d.id, at)) continue;
-      if (!k || Math.abs(at - k.tried) >= AGAIN || (files && [...k.files].some(([f, s]) => stampOf(f) !== s))) this.read(d.id);
+      if (!k || Math.abs(at - k.tried) >= (this.awake && !k.failed && !k.missed ? AWAKE : AGAIN)) { if (!this.busy.has(d.id)) this.read(d.id); } // not once more after
+      else if (files && [...k.files].some(([f, s]) => stampOf(f) !== s)) this.read(d.id);
     }
   }
+  // The Mac was asleep that long, or its clock was set back: a list that was read isn't older for it.
+  slept(ms) { for (const k of this.kept.values()) if (!k.failed && !k.missed) k.tried += ms; }
   // Says that a workspace's lists changed when what may be told of them isn't what it was when last said. So one that's
   // taken away looks like one that was deleted.
   tell(def, k, now) {
@@ -172,11 +181,13 @@ export class Papers {
         mine.more = false;
         const was = this.kept.get(ws);
         let k;
-        try { k = await this.make(ws); }
+        try { k = await this.make(ws); this.watching?.ends(ws, k); }
         catch (e) {
           if (!this.on) return;
+          this.watching?.ends(ws, null);
           this.log(`the specs of ${ws}:`, e.message);
-          k = was ? { ...was, tried: Date.now() } : { failed: true, on: false, why: null, specs: [], decisions: [], files: new Map(), tried: Date.now() };
+          if (e.hung && !this.awake) mine.more = true; // a phone is there: once more at once, and if it hangs again it's left alone
+          k = was ? { ...was, missed: true, tried: Date.now() } : { failed: true, on: false, why: null, specs: [], decisions: [], files: new Map(), tried: Date.now() };
         }
         await this.homes.settle(() => this.gate.look().all); // what may be seen isn't known before
         k.once = (await this.learn(ws, k)) ? Date.now() + ONCE : null;
@@ -190,7 +201,7 @@ export class Papers {
     return mine.done;
   }
   async make(ws) {
-    const list = await this.ask(ws, ["list"]), more = list.on === false ? list : await this.ask(ws, ["spec", "list"]), files = new Map();
+    const list = await this.ask(ws, ["list"], null, () => this.watching?.begins(ws)), more = list.on === false ? list : await this.ask(ws, ["spec", "list"]), files = new Map();
     // Specs may be switched off between the two. "On, and there are none" would make a phone throw away what's half written.
     if (more.on === false) return { on: false, why: ["master", "workspace", "jsonc"].includes(more.why) ? more.why : null, specs: [], decisions: [], files, tried: Date.now() };
     if (!Array.isArray(more.specs) || !Array.isArray(list.decisions)) throw new Error("an answer without its list");
@@ -262,9 +273,10 @@ export class Papers {
     return Boolean(def) && this.may(x, def, now);
   }
   // A workspace's specs and decisions that may be told: [{ …, r: the record with its agent as it is now }].
-  of(ws, now = this.gate.look()) {
-    const k = this.kept.get(ws.id), one = (x) => ({ ...x, r: { ...x.r, agent: this.agent(x, now) } });
-    return k ? { on: k.on, why: k.why, specs: k.specs.filter((x) => this.may(x, ws, now)).map(one), decisions: k.decisions.filter((x) => this.may(x, ws, now)).map(one) } : { on: false, why: null, specs: [], decisions: [] };
+  // only(x): the others are left out before it's looked where each lies, which costs far more. It gets the record as it's kept.
+  of(ws, now = this.gate.look(), only = () => true) {
+    const k = this.kept.get(ws.id), may = (x) => only(x) && this.may(x, ws, now), one = (x) => ({ ...x, r: { ...x.r, agent: this.agent(x, now) } });
+    return k ? { on: k.on, why: k.why, specs: k.specs.filter(may).map(one), decisions: k.decisions.filter(may).map(one) } : { on: false, why: null, specs: [], decisions: [] };
   }
   // The agent that proposed it: still there, ended, or unknown while the engine isn't. One that's now in a workspace that's
   // off counts as ended, and one in none has no id: a phone can't open it.

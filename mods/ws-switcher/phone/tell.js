@@ -128,9 +128,10 @@ async function submits(hand, agent, now, first) {
 function seen(live, said) { live.proof = Promise.allSettled([live.proof, said]).then(() => {}); return said; }
 
 // q: the id of the question the phone shows. Then one of: option, its number; own, words of one's own; submit, for ticks.
+// from: "alert" was pressed under what an alert said, maybe long ago: only for the asking it was made of (s, asking.js).
 // Once the phone has left, nothing more of it is typed (next()), but what became of it is still seen.
 export const answer = (live, args) => seen(live, answers(live, args));
-async function answers(live, { mark, q: id, option = null, own = null, submit = false }) {
+async function answers(live, { mark, q: id, option = null, own = null, submit = false, from, s: asking }) {
   const agent = knows(live.agent);
   if (live.agent === null) return notIn("question");
   if (!agent) return notIn("agent");
@@ -142,6 +143,7 @@ async function answers(live, { mark, q: id, option = null, own = null, submit = 
   const why = live.whyNot(mark, s.is, s.front, (_live, m) => meant(live, m, now, { looks: false, turns: !number }));
   if (why !== null) return notIn(WORD[why]);
   if (!now.q || !now.q.id || now.q.id !== id) return notIn("question");
+  if (from === "alert" && asking !== live.all.askings.of(live.session, now.is, live.all.questions(live.session))) return notIn("question");
   const { q } = now, hand = new Hand(live, T, mark), i = q.options.findIndex((o) => o.own), n = q.options.findIndex((o) => o.n === option);
   const first = (bytes) => hand.write(bytes, now); // nothing was waited for since the look, so it isn't looked at again
   try {
