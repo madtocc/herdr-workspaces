@@ -14,7 +14,7 @@
 // - What's cut out of a path, a command or a tool's name has its dots before (hide). What's whole gets them on its way out.
 // Pure: no files, no clock.
 
-import { base, boxed, hide, hostOf, lineOf, locksIn, modelName, nameIn, picOf, program, prompt, sizeOf, starterOf, stepLine } from "./chatwords.js";
+import { base, boxed, cut, hide, hostOf, lineOf, locksIn, modelName, nameIn, picOf, program, prompt, sizeOf, starterOf, stepLine } from "./chatwords.js";
 
 const FILES = 20;      // changed files that a step names
 const HEAD = 700;      // bytes in which a line says what it is
@@ -80,10 +80,19 @@ function tagged(s, tag) {
 const attr = (s, name) => new RegExp(`^[^>]*?\\s${name}="([^"]*)"`).exec(s)?.[1] ?? null;
 const STATE = { completed: "finished", failed: "failed", killed: "stopped", stopped: "stopped", cancelled: "stopped" };
 
+// What ended in the background, `Background command "Dev server" completed (exit code 0)`, on one line. A command without a
+// name of its own stands there whole, with every line of its script, and with its signs written as HTML does.
+const NAMED = 80; // characters of it at most
+const SIGNS = { lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", amp: "&" };
+function summaryOf(text, mask) {
+  const s = hide(text.replace(/&(lt|gt|quot|#39|apos|amp);/g, (_, k) => SIGNS[k]), mask), [, before, name, after] = /^([^"\n]*")([\s\S]*)("[^"]*)$/.exec(s) ?? [null, "", s, ""];
+  const lines = name.split("\n").filter((l) => l.trim()), first = cut(lines[0] ?? "", NAMED);
+  return before + first + (lines.length > 1 && !first.endsWith("…") ? " …" : "") + (before && `"${after.slice(1).replace(/\s+/g, " ").slice(0, NAMED)}`);
+}
 // Something in the background ended, or a watcher has news of it.
-function noticeOf(s) {
+function noticeOf(s, mask) {
   const at = s.search(/<(?:result|event)>/), head = at < 0 ? s : s.slice(0, at), n = (tag) => { const m = new RegExp(`<${tag}>(\\d+)</${tag}>`).exec(s.slice(s.lastIndexOf("<usage>") >>> 0)); return m ? Number(m[1]) : null; };
-  return { e: "told", call: tagged(head, "tool-use-id"), task: tagged(head, "task-id"), state: STATE[tagged(head, "status")] ?? null, line: tagged(head, "summary") ?? "", text: tagged(s, "event"), mid: false, row: null, uses: { ms: n("duration_ms"), steps: n("tool_uses"), tokens: n("subagent_tokens") } };
+  return { e: "told", call: tagged(head, "tool-use-id"), task: tagged(head, "task-id"), state: STATE[tagged(head, "status")] ?? null, line: summaryOf(tagged(head, "summary") ?? "", mask), text: tagged(s, "event"), mid: false, row: null, uses: { ms: n("duration_ms"), steps: n("tool_uses"), tokens: n("subagent_tokens") } };
 }
 
 // Tags that Claude Code and its desktop app put around their own prompts.
@@ -101,7 +110,7 @@ function told(content, { origin = null, meta = false, side = false, first = null
   }
   if (meta && (!kind || ["human", "plugin", "task-notification"].includes(kind))) return [];
   if (/^\[Request interrupted by user/.test(s)) return [{ e: "stop", why: "person", line: null }];
-  if (tag === "task-notification") return [noticeOf(s)];
+  if (tag === "task-notification") return [noticeOf(s, mask)];
   if (tag === "scheduled-task") return [prompt("automation", tagged(s, tag) ?? raw.trim(), { name: attr(s, "name") })];
   if (tag === "command-name" || tag === "command-message") {
     const line = `${tagged(s, "command-name") ?? ""} ${tagged(s, "command-args") ?? ""}`.trim();
