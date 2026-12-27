@@ -348,6 +348,7 @@ import { openIn, splitAt, besideTarget, follow as followLedger, wantsClose, trus
 import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
 import { startOf } from "./phonestartfacts.js";
+import { asked, phoneNamed, renames } from "./phone/namefacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWindow } from "./windows.js";
@@ -613,7 +614,7 @@ const assistantLeaves = (id) => { const a = shared(ALWAYS_KEY)?.assistant; retur
 const deleteHeight = (d) => (d.scratch ? 256 : 226) + (assistantLeaves(d.id) ? 72 : 0);
 
 // This Mac's sessions that a phone started, by their labels: { ws, name, space, tab }.
-const phoneStarts = () => terminals().flatMap((x) => { const p = x.address?.includes("/") ? null : startOf(x.labels); return p ? [{ ...p, space: x.labels["herdr.space"], tab: x.labels["herdr.tab"] }] : []; });
+const phoneStarts = (list = terminals()) => list.flatMap((x) => { const p = x.address?.includes("/") ? null : startOf(x.labels); return p ? [{ ...p, space: x.labels["herdr.space"], tab: x.labels["herdr.tab"] }] : []; });
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function placeOf(s, ps) {
@@ -814,6 +815,7 @@ export default class Workspaces extends View {
     this.startedAt = Date.now(); // an open mark older than this copy is from before a restart
     this.known = new Set(spaces().map((s) => s.id)); // decided: no "made while shown" fallback
     this.born = {};
+    this.naming = new Map(); // names a phone gave, being put on: "<address> <at>" -> { tries, at }
     this.shown = spaces().find((s) => s.active)?.id ?? null;
     this.loaded = false;
     this.asked = shared("workspaces.create") ?? null;
@@ -1594,8 +1596,10 @@ export default class Workspaces extends View {
   adopt() {
     const runs = (shared("workspaces.automation.runs") ?? []).filter((r) => r.adopt && r.space && r.tab);
     const tasks = shared("workspaces.always")?.assistant?.adopt ?? [];
-    const phones = phoneStarts();
+    const list = terminals(), phones = phoneStarts(list);
     if (!runs.length && !tasks.length && !phones.length) return;
+    // A tab whose session a phone named keeps that name: names() puts it on, and spaces() here may not show it yet.
+    const byPhone = new Set(list.filter((x) => phoneNamed(x.labels)).map((x) => x.labels["herdr.tab"]));
     const sp = spaces();
     let changed = false;
     // A space that's gone is forgotten: the runner makes it again under the same id
@@ -1615,7 +1619,7 @@ export default class Workspaces extends View {
       if (!tab) continue;
       this.adopted.add(r.id);
       changed = true;
-      if (tab.name !== r.name) run("tab.rename", { id: tab.id, name: r.name });
+      if (tab.name !== r.name && !byPhone.has(tab.id)) run("tab.rename", { id: tab.id, name: r.name });
     }
     // The tabs of the assistant's agents, named after their tasks. A space made for one joins the task's workspace, and is
     // named by its folder as any new one; one that was there stays as it is.
@@ -1626,7 +1630,7 @@ export default class Workspaces extends View {
       this.adopted.add(key);
       changed = true;
       if (realTabs(s, holders).every((t) => t.id === r.tab) && (shared("workspaces.assigned") ?? {})[s.id] !== r.ws) this.hooks.claim(s.id, r.ws);
-      if (tab.name !== r.name) run("tab.rename", { id: tab.id, name: r.name });
+      if (tab.name !== r.name && !byPhone.has(tab.id)) run("tab.rename", { id: tab.id, name: r.name });
     }
     // The tab of a session that a phone started is called after its agent or preset, unless it has a name (sync() gives its space to
     // the workspace, and that keeps Herdr's own name).
@@ -1635,9 +1639,32 @@ export default class Workspaces extends View {
       if (!tab || this.adopted.has(key)) continue;
       this.adopted.add(key);
       changed = true;
-      if (!tab.named) run("tab.rename", { id, name });
+      if (!tab.named && !byPhone.has(id)) run("tab.rename", { id, name });
     }
     if (changed) { try { localStorage.setItem("adopted", JSON.stringify([...this.adopted].slice(-300))); } catch {} }
+  }
+
+  // The names a phone gave sessions of this Mac, put on their tabs and panes (namefacts.js): the rename at the first look
+  // that has the session's pane, and at a later one, when the window has written its layout, the word that it's there
+  // (ws.name.in), at most three times. Until then the phones read the name from the labels.
+  names(list, now) {
+    if (this.win?.leads() === false || machines().find((m) => m.name == null)?.layout !== "ready") return;
+    let ps = null, tabs = null;
+    for (const t of list) {
+      const a = t.address?.includes("/") ? null : asked(t.labels);
+      if (!a) continue;
+      const key = `${t.address} ${a.at}`, put = this.naming.get(key);
+      if (put) {
+        if (put.tries < 3 && now - put.at >= 400) { put.tries++; put.at = now; exec("hc", ["label", t.address, `ws.name.in=${a.at}`]).catch(() => {}); }
+        continue;
+      }
+      ps ??= panes();
+      tabs ??= new Map(spaces().flatMap((s) => (s.machine ? [] : s.tabs ?? [])).map((c) => [c.id, c]));
+      const pane = ps.find((p) => p.terminal === t.address), tab = tabs.get(pane?.tab);
+      if (!tab) continue; // no pane: it stays asked, and counts on the phones all the same
+      this.naming.set(key, { tries: 0, at: now });
+      for (const [command, args] of renames(a.name, pane, Number(tab.panes ?? 1), a.off)) run(command, args);
+    }
   }
 
   reloadPresets(cx) {
@@ -1680,8 +1707,10 @@ export default class Workspaces extends View {
       }
     }
     // The space that a phone's start made is its workspace's, whoever else has that folder: before anything goes by folder.
+    const list = terminals();
+    this.names(list, now);
     if (sp.some((s) => !s.machine && !(s.id in assigned))) {
-      for (const { space, ws } of phoneStarts()) if (!(space in assigned) && sp.some((s) => s.id === space && !s.machine) && defs.some((d) => d.id === ws)) { assigned[space] = ws; changed = true; }
+      for (const { space, ws } of phoneStarts(list)) if (!(space in assigned) && sp.some((s) => s.id === space && !s.machine) && defs.some((d) => d.id === ws)) { assigned[space] = ws; changed = true; }
     }
     for (const s of sp) {
       if (s.id in assigned) { this.known.add(s.id); continue; }

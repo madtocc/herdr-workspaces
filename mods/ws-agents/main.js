@@ -173,6 +173,7 @@ import { agentFolder, lookForPr, prOverlay, workspaceFor } from "./agentpr.js";
 import { headWord, gitFolders, shownBranches, watchedFolders, headMoved, recheckFolders, lineFit, branchWidth, projectOf, lineParts, projectGroups, withRoot } from "./branchfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { sendElsewhere } from "./windowask.js";
+import { givenOf, phoneNamed } from "./phone/namefacts.js";
 // Always-on agents (ws-switcher's always.js publishes them; alwaysfacts.js is a copy of its): a row each, kept while idle.
 import { STORE_KEY as ALWAYS_KEY, OPEN_KEY as ALWAYS_OPEN, ASK_KEY as ALWAYS_ASK, pushAsk } from "./alwaysfacts.js";
 import { isAssistant, menuOf } from "./assistfacts.js";
@@ -2460,6 +2461,14 @@ export default class Agents extends View {
     }
   }
 
+  // The name a phone gave this terminal (namefacts.js), or null: by its pane's and its tab's name where it has a pane.
+  // ps, tabs (by id): as panes() and spaces() have them, where they were read already.
+  givenName(k, ps = null, tabs = null) {
+    if (!phoneNamed(k?.labels)) return null;
+    const pane = (ps ?? panes()).find((p) => p.terminal === k.address), tab = !pane ? null : tabs ? tabs.get(pane.tab) : spaces().flatMap((sp) => sp.tabs).find((x) => x.id === pane.tab);
+    return givenOf(k.labels, { pane: paneOwnName(pane), tab: tab?.named ? tab.name : null, panes: tab ? Number(tab.panes ?? 1) : 0 });
+  }
+
   subRow(t, s, shown, compact, root, kids = [], branches = new Map()) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
@@ -2473,7 +2482,7 @@ export default class Agents extends View {
     const project = own && own.path !== up?.path ? own.label : null;
     const two = Boolean(stat || branch || project);
     const fit = this.fit(k.address, stat, branch, project);
-    const subName = k.name || k.template || k.program?.name || k.address;
+    const subName = this.givenName(k) ?? (k.name || k.template || k.program?.name || k.address);
     const mark = k.address.includes("/") ? null : accountMark(menuKind(k.app ?? k.agent, k.program?.key), this.accountsOn?.[k.address], this.accounts);
     const nameEl = div().id(`sub-name-${k.address}`).flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted)
       .when(this.tipOff !== `sub-${k.address}`, (el) => el.tooltip(subName)).child(subName); // not under its own menu
@@ -2780,8 +2789,10 @@ export default class Agents extends View {
     // The rows showing such a name: one made of digits ("2") is still a name, not a tab's number.
     const named = new Set();
     const number = (a) => !named.has(a.address) && /^\d+$/.test(label(a));
+    const byAddress = new Map(all.map((k) => [k.address, k]));
     const labels = new Map(list.map(a => {
-      const own = a.pane ? ownNames.get(a.pane) : null;
+      // One a phone named is called what the phone shows, also beside other agents in its tab.
+      const own = this.givenName(byAddress.get(a.address), ps, tabs) ?? (a.pane ? ownNames.get(a.pane) : null);
       if (own) { named.add(a.address); return [a.address, own]; }
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;

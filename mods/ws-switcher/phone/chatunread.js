@@ -89,6 +89,9 @@ export class Unread {
     return Boolean(kept?.list.some((x) => x.conv === null && x.row === null && !x.lost));
   }
 
+  // Whether any message sent into this session is neither known to be in its conversation nor lost (close.js).
+  coming(session) { const kept = this.by.get(keyOf(session)); this.judge(kept); return Boolean(kept?.list.some((x) => x.row === null && !x.lost)); }
+
   // Each second: what's lost, and what's forgotten.
   look() {
     for (const [key, kept] of this.by) {

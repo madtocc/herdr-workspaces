@@ -219,6 +219,11 @@ export class Chats {
     }
     throw no("busy");
   }
+  // Looks which messages of phones this conversation has by now, as it's done for a phone that reads it (chatunread.js).
+  async lands(conv, session) {
+    const { unread } = this.lives, where = this.lives.where(conv, session);
+    await this.ask("chat", conv, { most: 1, went: unread.sent(where) ?? [] }, (said) => { if (said.rows) unread.given({ id: null }, where, said); });
+  }
   // Whether others of those its rows speak of are to be held back than the process was told last. speaks: none when it said none.
   holdBack(conv, speaks = this.speaks.get(conv) ?? [], gives) {
     keep(this.speaks, conv, speaks);

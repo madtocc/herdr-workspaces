@@ -10,6 +10,7 @@ import { Spaces } from "./spaces.js";
 import { howOf, passing } from "./engine.js";
 import { trusts } from "./startlook.js";
 import { startOf } from "../phonestartfacts.js";
+import { asked, givenOf, goesOf, phoneNamed } from "./namefacts.js";
 import { takes } from "../picfacts.js";
 import { liveDir, ASSIGNED_FILE, parseRecord, liveOf } from "../windowfacts.js";
 
@@ -43,27 +44,44 @@ function telling(title, app) {
 // One terminal's record. where: { space, tab }: the names a person gave them. turn above herdr.seen: finished, and nobody
 // has looked yet. folder: where it stands, from its workspace's folder on. holds: { conv, is } as a phone may know it: the
 // conversation it holds; null for a plain terminal. how: what it asks before it begins (engine.js). One that a phone started is an
-// agent from its first moment, and `begins` until it reports something. It isn't any more once its agent is gone.
-export function record(t, { space = null, tab = null, project = null, parent = null, folder = null, holds = null, how = howOf(t), now = Date.now() } = {}) {
+// agent from its first moment, and `begins` until it reports something. It isn't any more once its agent is gone. seat: its pane
+// as the window has it (seatOf()), for a name a phone gave it (namefacts.js). With one, `own` is what it'd be called without.
+export function record(t, { space = null, tab = null, project = null, parent = null, folder = null, holds = null, how = howOf(t), now = Date.now(), seat = {} } = {}) {
   const s = t.status?.state && !passing(t, now) ? t.status : null, phone = startOf(t.labels);
   const begins = how !== null && (!s || how === "trust") || Boolean(phone && !s && (t.at === null || t.status?.state) && (t.coder || now - t.made < STARTS));
   const agent = Boolean(s) || begins || Boolean(t.status?.state), app = s ? s.app : agent ? t.status?.app || (isLauncher(t.coder) ? null : t.coder) || t.starts || null : null;
   const label = t.labels["herdr.seen"], seen = /^\d+$/.test(label ?? "") ? Number(label) : null;
   const state = how ? "asks" : !s ? (agent ? "idle" : null) : s.state === "blocked" ? "asks" : s.state === "error" ? "error" : s.state === "working" ? "works" : seen !== null && t.turn > seen ? "finished" : "idle";
-  const panel = Boolean(t.labels["ws.drawer"]), named = (panel ? t.labels["ws.drawer.name"] : tab) || phone?.name;
+  // A tab's name that a phone is taking away, or one left beside a pane's that it takes, isn't what the session is called
+  // by itself; where it counts, seat has it (namefacts.js givenOf()).
+  const panel = Boolean(t.labels["ws.drawer"]), held = panel ? t.labels["ws.drawer.name"] : asked(t.labels)?.name === "" ? null : tab, named = held || phone?.name;
   // Without a project the folder is another workspace's or nobody's, so a title that only says its name says too much.
   let title = s ? telling(t.title, s.app) : "";
   if (project === null && String(t.folder ?? "").toLowerCase().split("/").includes(title.toLowerCase())) title = "";
-  return {
+  // A plain terminal's title may be the command that runs in it, so only its program's name is used.
+  // own: what taking the name away would leave: the tab's name where only the pane's goes.
+  const given = givenOf(t.labels, seat), called = (by) => short(title || by || t.name || (app && (NAMES[app] ?? app)) || t.program || "Terminal", 120);
+  const left = !panel && goesOf(t.labels, "given", seat) === "pane" ? seat.tab : null;
+  // Where the name comes from, for rename.js alone: it's no field of the record a phone gets.
+  const namedBy = given ? "given" : title ? "title" : held ? (panel ? "panel" : "tab") : "";
+  return Object.defineProperty({
     id: t.id, made: t.made, kind: agent ? "agent" : "terminal", app: app ? short(app, 40) || null : null,
-    // A plain terminal's title may be the command that runs in it, so only its program's name is used.
-    name: short(title || named || t.name || (app && (NAMES[app] ?? app)) || t.program || "Terminal", 120),
+    ...(given ? { name: short(given, 120), given: true, own: left ? short(left, 120) : called(phone?.name) } : { name: called(named) }),
     project, state, ask: how === "trust" ? how : state === "asks" && ASKS.includes(s?.kind) ? s.kind : null, line: s?.msg && how !== "trust" ? short(s.msg, 300) || null : null,
     since: (s && t.at) || t.made, parent, space: space ? short(space, 80) : null, tab: tab ? short(tab, 80) : null,
     panel, pinned: Boolean(t.labels["herdr.pinned"]), turn: t.turn, seen,
     folder, program: short(String(t.program ?? "").split("/").at(-1), 40) || null, conv: agent ? holds?.conv ?? null : null, convIs: agent ? holds?.is ?? "unknown" : null,
     ...(begins && { begins }), ...(agent && takes(app) && { pics: true }),
-  };
+  }, "namedBy", { value: namedBy });
+}
+
+// The pane that holds a session, as { tab, pane, panes } (tabs: its names, pane by terminal, and how many it holds): in
+// the tab its label names, else in whichever of these spaces' tabs it was dragged to. {}: it has none. Only what a phone
+// named, or takes a name from, needs it.
+function seatOf(t, spaces, mine) {
+  const tabs = spaces.filter(mine).flatMap((s) => s.tabs), has = (x) => x.names?.has(t.id);
+  const at = tabs.find((x) => x.id === t.labels["herdr.tab"] && has(x)) ?? tabs.find(has);
+  return at ? { tab: at.name, pane: at.names.get(t.id), panes: at.panes } : {};
 }
 
 export class Sessions {
@@ -217,7 +235,7 @@ export class Sessions {
       // A bottom panel terminal can carry a space of another workspace: that one's name and tab stay here.
       const s = label && p.space(label) === ws ? names.get(label) : null;
       if (!projects.has(key)) projects.set(key, [this.homes.project(t.folder, def.get(ws), now.all), this.homes.shown(t.folder, def.get(ws), now.all)]);
-      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), how: this.engine.how(t), parent: where.has(t.parent) ? t.parent : null }));
+      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), how: this.engine.how(t), parent: where.has(t.parent) ? t.parent : null, seat: phoneNamed(t.labels) ? seatOf(t, spaces ?? [], (x) => p.space(x.id) === ws) : {} }));
     }
     this.by = by;
     this.where = where;
@@ -234,6 +252,12 @@ export class Sessions {
   spaceFor(def, at, now = this.gate.look()) {
     const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } }, { p } = this.placing(now), maps = this.maps(Date.now(), now.isOff).maps ?? [], want = real(at);
     return (this.engine.spaces ?? []).find((s) => !s.id.includes("/") && s.name !== "Automations" && maps.some((m) => m?.[s.id] === def.id) && p.space(s.id) === def.id && real(p.folder(s.id)) === want)?.id ?? null;
+  }
+
+  // The pane of one of this workspace's sessions, as the window has it, for rename.js. Nothing waits in here.
+  paneOf(id, ws) {
+    const t = this.engine.terminals.get(id), { p } = this.placing(this.gate.look());
+    return t ? seatOf(t, this.engine.spaces ?? [], (x) => p.space(x.id) === ws) : {};
   }
 
   // Looks at the screens of agents that have reported nothing, only in workspaces that are on, while a phone is there or alerts are on (reads.js, each second).

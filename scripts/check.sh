@@ -188,7 +188,7 @@ generated() {
   return 1
 }
 
-# 16: every script parses.
+# 16: every script parses, and no class has two methods of one name.
 syntax() {
   f=0
   # Each file parsed as a module, all in one node: `node --check a.js b.js` checks only a.js, and Node 22 lets a
@@ -196,9 +196,29 @@ syntax() {
   out=$( { git ls-files -co --exclude-standard '*.js' '*.mjs'; grep -l '^#!/usr/bin/env node' mods/ws-switcher/bin/* 2>/dev/null; } |
     node --no-warnings --experimental-vm-modules -e '
       const fs = require("fs"), { SourceTextModule } = require("vm");
-      for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) if (fs.existsSync(f)) try { new SourceTextModule(fs.readFileSync(f, "utf8")); } catch { console.log(f); }' ) ||
+      // A second method of one name silently replaces the first. Classes are read as they are laid out here: "class"
+      // at the start of a line, members two blanks in, closed by "}" at the start of a line. A get and a set are a pair.
+      const twice = (f, text) => {
+        let had = null;
+        text.split("\n").forEach((l, i) => {
+          if (/^(export (default )?)?class /.test(l)) had = l.endsWith("}") ? null : new Set();
+          else if (l.startsWith("}")) had = null;
+          const m = had && /^  (static )?(?:async )?(get |set )?\*?(#?[\w$]+)\(/.exec(l);
+          if (!m) return;
+          const [, stat = "", kind = "", name] = m, key = stat + kind + name;
+          if (had.has(key) || had.has(stat + name) || (!kind && (had.has(`${stat}get ${name}`) || had.has(`${stat}set ${name}`)))) console.log(`${f}:${i + 1}:${name}`);
+          had.add(key);
+        });
+      };
+      for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) if (fs.existsSync(f)) { const text = fs.readFileSync(f, "utf8"); try { new SourceTextModule(text); twice(f, text); } catch { console.log(f); } }' ) ||
     { bad "the scripts couldn't be parsed" "run: node --version (it needs 20.6 or newer)"; f=1; }
-  for l in $out; do bad "$l doesn't parse" "node --input-type=module --check < $l"; f=1; done
+  for l in $out; do
+    case $l in
+      *:*) bad "$l is a class's second method of that name, and replaces the first" "give one of the two another name" ;;
+      *) bad "$l doesn't parse" "node --input-type=module --check < $l" ;;
+    esac
+    f=1
+  done
   for s in scripts/*.sh install.sh $(grep -l '^#!/bin/sh' mods/ws-switcher/bin/* 2>/dev/null); do
     sh -n "$s" 2>/dev/null || { bad "$s doesn't parse" "sh -n $s"; f=1; }
   done

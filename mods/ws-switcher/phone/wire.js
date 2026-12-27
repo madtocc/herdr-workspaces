@@ -5,18 +5,18 @@
 // The engine answers a call only after it took everything that was sent before it on the same connection. So a call sent
 // right behind a key proves that the key arrived.
 //
-// What the engine says of a session holds its command line and its folder. Only bare() of it leaves this file, and of an
-// error only its kind.
+// What the engine says of a session holds its command line and its folder. Only bare() of it leaves this file, of a whole list
+// what engine.js keeps, and of an error only its kind.
 
 import net from "node:net";
-import { agentOf } from "./engine.js";
+import { agentOf, keep } from "./engine.js";
 
 const DATA = 0, CREDIT = 1, CLOSE = 2, RESIZE = 3;
 const HEAD = 9;
 const MOST = 16 * 1024 * 1024;  // the engine's own limit for a frame
 const SILENT = 35;              // seconds without a byte; the engine sends a heartbeat every 15
 const LATE = 10000;             // for one answer
-const CALLS = ["events.subscribe", "terminal.get", "terminal.attach", "terminal.label", "terminal.read", "terminal.run", "terminal.kill", "terminal.rm", "machine.exec"];
+const CALLS = ["events.subscribe", "terminal.get", "terminal.attach", "terminal.label", "terminal.read", "terminal.run", "terminal.kill", "terminal.rm", "machine.exec", "doc.get"];
 
 const num = (v) => (Number.isFinite(v) ? v : null), str = (v) => (typeof v === "string" ? v : null);
 const reportOf = (s) => (typeof s?.state === "string" ? { state: s.state, msg: str(s.msg) ?? "" } : null);
@@ -122,6 +122,24 @@ export class Wire {
   }
 
   async get(terminal) { return this.call("terminal.get", { terminal }, bare); }
+  // Every live session on this Mac at this moment. Not by terminal.list: that one asks the person's other machines too, for up
+  // to 3 seconds, and what it says of this Mac is from before that. The first answer to a subscription is this Mac's, at once.
+  async list() {
+    return this.call("events.subscribe", {}, (r) => {
+      if (Number.isInteger(r?.channel)) new Stream(this, r.channel, {}, null).close();
+      if (!Array.isArray(r?.terminals)) throw wrong("no list");
+      return r.terminals.map(keep).filter((t) => t.live && t.id);
+    });
+  }
+  // Which sessions sit in a pane of Herdr's window, by the layout it wrote last, also while it's closed: a Set, or null when there's none to read.
+  async panes() {
+    return this.call("doc.get", { name: "herdr-app" }, (r) => {
+      if (!Array.isArray(r?.value?.spaces)) return null;
+      const all = new Set(), into = (n) => { if (str(n?.content?.terminal)) all.add(n.content.terminal); if (Array.isArray(n?.children)) n.children.forEach(into); };
+      for (const s of r.value.spaces) for (const tab of Array.isArray(s?.tabs) ? s.tabs : []) into(tab?.root);
+      return all;
+    });
+  }
   // The screen's text as it is now, and nothing of what's above it: more lines would scroll the program.
   async read(terminal) { return this.call("terminal.read", { terminal, lines: 0 }, (r) => str(r?.text) ?? ""); }
   // A stream that only looks. Nothing sent on it reaches the program, and it never has a size.

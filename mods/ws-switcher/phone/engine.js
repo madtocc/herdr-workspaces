@@ -65,14 +65,27 @@ export function howOf(t, seen = null) {
 const trustIn = (records) => records?.["startup/trust"]?.state === "blocked";
 // What's kept of a terminal. pid, size, front (the number of the program in front) and coder (an agent it is) are for the worker alone: sessions.js
 // makes a phone's record field by field, without them. trust: Codex's own word that it asks about its folder. starts: the agent a phone started.
-function keep(t) {
+// dies: it ends with the one that started it.
+export function keep(t) {
   return {
     pid: num(t.pid), size: [num(t.cols), num(t.rows)], front: num(t.foreground?.pid), coder: coderOf(t.foreground),
     id: str(t.address), parent: str(t.parent) || null, live: t.state === "live", made: num(t.created_ms), name: str(t.name), title: str(t.title),
     labels: t.labels && typeof t.labels === "object" ? t.labels : {}, status: statusOf(t.status), at: num(t.status_ms), turn: num(t.turn) ?? 0,
     folder: str(t.foreground?.cwd) || str(t.cwd), began: str(t.cwd), program: str(t.foreground?.name),
-    trust: trustIn(t.records), starts: startOf(t.labels) ? startedOf(t.argv) : null,
+    trust: trustIn(t.records), starts: startOf(t.labels) ? startedOf(t.argv) : null, dies: t.die_with_parent === true,
   };
+}
+
+// The panes of a tab's tree: how many there are, and the name of each terminal's (null: none).
+function panesOf(root) {
+  const names = new Map();
+  let panes = 0;
+  const walk = (n) => {
+    if (n?.content && (n.content.terminal || n.content.mod)) { panes++; if (n.content.terminal) names.set(str(n.content.terminal), str(n.title) || null); }
+    if (Array.isArray(n?.children)) n.children.forEach(walk);
+  };
+  walk(root);
+  return { panes, names };
 }
 
 export class Engine {
@@ -229,14 +242,15 @@ export class Engine {
       this.tell();
     } catch {} finally { this.listing = false; }
   }
-  // The window's spaces and tabs, by name and id.
+  // The window's spaces and tabs, by name and id, and of each tab how many panes it holds and which session sits in which, by
+  // its pane's own name: what a name a phone gave is worked out from (namefacts.js).
   async readSpaces() {
     if (this.reading) { this.readAgain = true; return; }
     this.reading = true;
     try {
       const v = (await this.ask?.call("doc.get", { name: "herdr-app" }))?.value;
       this.spaces = (Array.isArray(v?.spaces) ? v.spaces : []).filter((s) => s && typeof s.id === "string")
-        .map((s) => ({ id: s.id, name: str(s.name), folder: str(s.folder), tabs: (Array.isArray(s.tabs) ? s.tabs : []).filter((x) => x && typeof x.id === "string").map((x) => ({ id: x.id, name: str(x.name) })) }));
+        .map((s) => ({ id: s.id, name: str(s.name), folder: str(s.folder), tabs: (Array.isArray(s.tabs) ? s.tabs : []).filter((x) => x && typeof x.id === "string").map((x) => ({ id: x.id, name: str(x.name), ...panesOf(x.root) })) }));
       this.tell();
     } finally {
       this.reading = false;
