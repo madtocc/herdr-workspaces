@@ -156,8 +156,9 @@ export function shippedProblems(tree) {
 // clicks it isn't given, so they're written into the file, as Herdr means it) with what the file says
 // itself kept for what must not be pinned there: the root's `theme` (layout() has Herdr's default, which
 // written into the file would beat the person's own theme setting) and the size of each FILE_FITTED node (a
-// mod fits it from the file's own px: ws-chrome's footer, which would grow by its header on every bind).
-export const FILE_FITTED = ["sidebar-footer"];
+// mod fits it from the file's own px: ws-chrome's footer, which would grow by its header on every bind,
+// and ws-switcher's block, by the assistant's row).
+export const FILE_FITTED = ["sidebar-footer", "workspace-switcher"];
 export function fileOwned(tree, file) {
   if (!tree || !file) return tree;
   if ("theme" in file) tree.theme = file.theme; else delete tree.theme;
