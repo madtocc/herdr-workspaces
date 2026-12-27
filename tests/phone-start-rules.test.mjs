@@ -114,6 +114,16 @@ test("what can't be told is unknown", () => {
     asksOf(["opencode"]), asksOf(["grok"]), asksOf(["my-agent"]), asksOf([]), asksOf(null));
 });
 
+test("an allow rule for a program that can run anything lets everything through", () => {
+  const rule = (r) => claude([], manual, J({ permissions: { allow: ["Read(src/**)", r] } }));
+  for (const r of ["bash", "bash:*", "bash *", "bash -c:*", "bash -c *", "sh -c:*", "/bin/zsh -lc:*", "zsh:*", "node:*", "node -e:*", "node *", "python -c:*", "python3 -c:*", "python3.12 *", "python -m:*", "ruby -e *", "perl:*", "deno:*", "deno run:*", "env:*", "env A=1 *", "A=1 *", "npx:*", "npx -y *", "bunx *", "npm exec:*", "npm *", "docker run --rm *",
+    "xargs:*", "xargs bash *", "sudo:*", "sudo -u x:*", "sudo bash:*", "ssh:*", "ssh box ls *", "eval:*", "timeout 5 *", "find . -name:*", "stdbuf:*", "stdbuf -oL bash:*", "caffeinate bash:*", "caffeinate -i *", "arch -arm64 bash:*", "xcrun:*", "open:*", "launchctl submit:*", "xcrun python3:*", "ba*", "pyth*", "* --version", "./*"]) assert.equal(rule(`Bash(${r})`), "unknown", r);
+  for (const r of ["git log *", "git status", "npm run test:*", "npm test *", "npx eslint:*", "python -m pytest:*", "node --version", "node scripts/build.js:*", "bash scripts/build.sh *", "timeout 5 npm test *", "xargs grep:*", "xcrun simctl:*", "xcrun simctl list *", "xcodebuild:*", "caffeinate npm test:*", "docker ps:*", "ls*", "open index.html", "launchctl list:*", "nodemon.json"]) assert.equal(rule(`Bash(${r})`), "yes", r);
+  assert.equal(claude(["--allowedTools", "Bash(python3 -c:*),Read"], manual), "unknown");
+  assert.equal(rule("PowerShell(pwsh:*)"), "unknown");
+  assert.equal(agy([], J({ agentMode: "", permissions: { allow: ["command(python3)"] } })), "unknown");
+});
+
 test("Codex: what's let through without a question", async () => {
   all("yes", codex([], '[mcp_servers.x]\ncommand = "x"\ndefault_tools_approval_mode = "prompt"\n[mcp_servers.x.tools.y]\napproval_mode = "writes"\n'), codex([], '# default_tools_approval_mode = "approve"\n[sandbox_workspace_write]\nnetwork_access = false\n'),
     codex([], String.raw`notify = ["a\\b", "c"]` + '\n"a b" = \'\'\'\napproval_policy = "never"\n\'\'\'\n'));
@@ -230,6 +240,38 @@ test("a preset takes the task from a file too", () => {
   assert.equal(got().at(-1), TASK);
   assert.equal(run(["--task-file", file(TASK), "--preset", "plain"]).status, 0);
   assert.deepEqual(got(), [TASK]);
+});
+
+test("--checked: the preset's text from there, its name and everything else from --instructions", () => {
+  const real = join(dir, "reviewer.md"), copy = join(dir, "copy"), put = (text) => writeFileSync(copy, text), told = () => { const ws = got(); return ws[ws.indexOf("--append-system-prompt") + 1]; };
+  writeFileSync(real, "---\ncommand: claude\n---\nThe later words.\n");
+  const words = "---\ncommand: claude\n---\n<!-- no -->\n\\n %s $HOME `id`\n\n--- 🦊\n";
+  for (const more of [["--task-file", file("Go")], []]) {
+    put(words);
+    const r = run(["--checked", copy, ...more, "--instructions", real, "claude"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(told().endsWith(`You are the "reviewer" agent, started from the Herdr agent preset of that name (${real}). Its instructions:\n\n\\n %s $HOME \`id\`\n\n--- 🦊`), told());
+    assert.equal(existsSync(copy), false);
+  }
+  put("");
+  assert.equal(run(["--checked", copy, "--instructions", real, "claude"]).status, 0);
+  assert.ok(!got().join().includes("later words"), "a checked text of nothing is one too");
+  put(words);
+  const dry = run(["--checked", copy, "--instructions", real, "claude"], { HERDR_WS_AGENT_DRY: "1" });
+  assert.deepEqual([dry.status, existsSync(copy), dry.stdout.includes("🦊"), dry.stdout.includes("later words")], [0, true, true, false]);
+});
+
+test("--checked without its file, or where it can't be told whose text it is, starts nothing", () => {
+  const real = join(dir, "reviewer.md"), copy = join(dir, "copy");
+  writeFileSync(real, "Later.\n");
+  writeFileSync(copy, "Checked.\n");
+  for (const args of [["--checked", join(dir, "nope"), "--instructions", real, "claude"], ["--checked", dir, "--instructions", real, "claude"], ["--checked", "", "--instructions", real, "claude"], ["--checked", copy, "claude"],
+    ["--checked", copy, "--instructions", real, "--instructions", real, "claude"], ["--checked", copy, "--preset", "fixer"], ["--print-instructions", "--checked", copy, "--instructions", real, "claude"]]) {
+    const r = run(args);
+    assert.deepEqual([r.status, existsSync(join(dir, "got"))], [2, false], args.join(" "));
+    assert.match(r.stderr, /^herdr-ws-agent: /);
+    assert.equal(existsSync(copy), true);
+  }
 });
 
 test("a task's file that isn't there starts nothing", () => {

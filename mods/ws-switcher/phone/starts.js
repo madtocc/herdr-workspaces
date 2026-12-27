@@ -57,6 +57,19 @@ async function listed(folder) {
   if (names === undefined) throw new Error("it can't be read");
   return names;
 }
+// One look at everything: what it reads, and what each file and folder was right before it was read. same(): whether all of
+// them are still that, at once.
+class Look {
+  constructor() { this.was = new Map(); }
+  async mark(path) { if (!this.was.has(path)) this.was.set(path, stampOf(await told(fs.promises.stat(path, { bigint: true })))); }
+  async text(file) { await this.mark(file); return text(file); }
+  async list(folder) { await this.mark(folder); return listed(folder); }
+  same() {
+    const now = (path) => { try { return fs.statSync(path, { bigint: true }); } catch (e) { return e.code === "ENOENT" || e.code === "ENOTDIR" ? null : undefined; } };
+    return [...this.was].every(([path, was]) => was === stampOf(now(path)));
+  }
+}
+const stampOf = (s) => (s ? `${s.dev} ${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}` : String(s));
 // A file's JSON, kept until the file changes: the window's own is long. null when there's none.
 const kept = new Map();
 function json(f) {
@@ -105,11 +118,11 @@ export class Starts {
 
   window() { return json(`${this.appHome}/shared.json`) ?? {}; }
   // The + menu's agents: [{ key, name, run }].
-  async agents(window) {
+  async agents(window, look) {
     let list = window["new-menu.agents"]?.[""];
     if (!Array.isArray(list)) {
       let programs = {};
-      try { programs = JSON.parse((await text(`${this.appHome}/programs.json`)) ?? "{}").programs ?? {}; } catch {}
+      try { programs = JSON.parse((await look.text(`${this.appHome}/programs.json`)) ?? "{}").programs ?? {}; } catch {}
       list = [{ key: "codex", run: ["codex", "--no-daemon"] }];
       for (const [key, v] of Object.entries(programs)) {
         if (!Array.isArray(v?.run) || !v.run.length) continue;
@@ -119,18 +132,18 @@ export class Starts {
       list = list.map((a) => ({ ...a, installed: true }));
     }
     const fit = list.filter((a) => a && a.shell !== true && isName(a.key) && Array.isArray(a.run) && a.run.length && a.run.every((w) => typeof w === "string"));
-    return shownAgents(fit, parseHidden(await text(hiddenFile(this.home))))
+    return shownAgents(fit, parseHidden(await look.text(hiddenFile(this.home))))
       .map((a) => ({ key: a.key, name: isName(a.name) ? a.name : NAMES[a.key] ?? a.key, run: a.run }));
   }
   // The workspace's own presets, then those of all workspaces without the names it has: as defs.js has them.
-  async presets(def) {
+  async presets(def, look) {
     const dir = async (path, scope) => {
       let names = [];
-      try { names = (await fs.promises.readdir(path)).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort(); } catch {}
+      try { names = ((await look.list(path)) ?? []).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort(); } catch {}
       const out = [];
       for (const n of names) {
-        const body = await text(`${path}/${n}`);
-        if (typeof body === "string") out.push({ ...parsePreset(n.slice(0, -3), `${path}/${n}`, body, scope), sum: sha(body) });
+        const body = await look.text(`${path}/${n}`);
+        if (typeof body === "string") out.push({ ...parsePreset(n.slice(0, -3), `${path}/${n}`, body, scope), sum: sha(body), text: body });
       }
       return out;
     };
@@ -141,10 +154,10 @@ export class Starts {
   // --- what each one would start on ---
 
   // What the Mac kept of each program's models, and what the menu was last started on.
-  async lists(window) {
-    const io = { home: () => this.home, readTextFile: text }, listed = {};
+  async lists(window, look) {
+    const io = { home: () => this.home, readTextFile: (f) => look.text(f) }, listed = {};
     for (const program of Object.keys(KNOBS)) listed[program] = (await keptModels(io, program)).models;
-    return { listed, codexModels: configModels(await text(`${this.home}/.codex/config.toml`)), recent: window[MODELS] ?? {} };
+    return { listed, codexModels: configModels(await look.text(`${this.home}/.codex/config.toml`)), recent: window[MODELS] ?? {} };
   }
   knobs(run, lists) {
     const set = knobsIn(run), choice = modelChoices(run, lists);
@@ -158,10 +171,10 @@ export class Starts {
   }
   // The folder of the account it starts on, as the launcher picks it: the one its words name, else the preset's, else the
   // agent's default, else what the person's shell says. null: the agent's own in the home folder. undefined: that can't be told.
-  async account(argv, preset, read) {
+  async account(argv, preset, read, env) {
     const program = programIn(argv), at = argv.indexOf("--account");
     if (!validAgent(program)) return null;
-    const said = await this.env.said();
+    const said = await env();
     if (!said || !(await this.isHome(said.HOME))) return undefined; // the launcher finds the accounts by it, and Antigravity its settings
     const own = { claude: said.CLAUDE_CONFIG_DIR, codex: said.CODEX_HOME }[program] ?? null, main = own?.startsWith("/") === false ? undefined : own;
     if (!launched(argv)) return main;
@@ -185,23 +198,26 @@ export class Starts {
     return at === this.home || (Boolean(at) && (await real(at)) === await real(this.home));
   }
   // Whether it asks before it acts, in that folder. Without a folder nothing says that it does.
-  async asks(argv, folder, preset, read) {
-    const config = folder ? await this.account(argv, preset, read) : undefined;
-    return config === undefined ? asksOf(argv) : asksRead(argv, { home: this.home, folder, config }, read, listed);
+  async asks(argv, folder, preset, read, env, look) {
+    const config = folder ? await this.account(argv, preset, read, env) : undefined;
+    return config === undefined ? asksOf(argv) : asksRead(argv, { home: this.home, folder, config }, read, (f) => look.list(f));
   }
 
   // Everything that may be started, each with what starts it: [{ row, command(model, effort) }].
-  async all(def, folder) {
-    const window = this.window(), lists = await this.lists(window), launcher = window["workspaces.launcher"] === true;
-    const agents = await this.agents(window), presets = await this.presets(def);
+  async all(def, folder, look = new Look()) {
+    await look.mark(`${this.appHome}/shared.json`);
+    const window = this.window(), lists = await this.lists(window, look), launcher = window["workspaces.launcher"] === true;
+    const agents = await this.agents(window, look), presets = await this.presets(def, look);
     const files = new Map(), read = async (f) => { // each file once, whoever asks
-      if (!files.has(f)) files.set(f, text(f));
+      if (!files.has(f)) files.set(f, look.text(f));
       const t = await files.get(f);
       if (t === undefined) throw new Error("it can't be read");
       return t;
     };
+    let said; // the person's shell too
+    const env = () => (said ??= this.env.said());
     const row = async ({ who, name, kind, app, about, sum, argv, run, account, task }) => {
-      const asks = await this.asks(argv, folder, account, read);
+      const asks = await this.asks(argv, folder, account, read, env, look);
       const { more, ...knobs } = this.knobs(run, lists);
       return { who, name: this.plain(name), kind, app, text: this.plain(about), sum, asks, sign: asks !== "yes", ...knobs, task, pics: false, ...(more ? { more } : {}) };
     };
@@ -218,7 +234,10 @@ export class Starts {
       out.push({
         row: await row({ who: `${p.scope} ${p.name}`, name: p.name, kind: "preset", app: Object.hasOwn(KNOBS, program) ? program : agents.find((a) => programIn(a.run) === program)?.key ?? null, about: p.description, sum: p.sum, argv: presetLaunch(p, "", { launcher }).argv, run, account: p.account, task: "first" }),
         // The pick goes into the command before the launcher is put in front of it.
-        command: (model, effort, task) => presetLaunch(model || effort ? { ...p, command: joinWords(picked(run, model, effort)) } : p, task, { launcher }),
+        command: (model, effort, task) => {
+          const l = presetLaunch(model || effort ? { ...p, command: joinWords(picked(run, model, effort)) } : p, task, { launcher }), at = l.argv.indexOf("--instructions");
+          return at >= 0 && at < programAt(l.argv) && l.argv[at + 1] === p.file ? { ...l, checked: p.text } : l;
+        },
       });
     }
     return out;
@@ -247,24 +266,27 @@ export class Starts {
     return answer(reading ? "reading" : this.reads.gate.running() ? "ready" : "not-running", at?.key ?? null, who, shown, last);
   }
 
-  // For the start: all of it read again. { row, place: { key, at, name }, launch(task) → { argv, task } } or { why }.
+  // For the start: all of it read again. { row, place: { key, at, name, own? }, still(), launch(task) → { argv, task, checked } } or { why }.
+  // own: it's the workspace's own folder. still(): whether every file that was read for it is what it was, told at once.
   // launch() puts the pick into the command when it's one of those that were listed and not what the command starts on by
   // itself: then it stays as it's written. The task is never in argv: what has
-  // still to go in comes back beside it (with the launcher as --task-file, else as the last word).
+  // still to go in comes back beside it (with the launcher as --task-file, else as the last word). checked: the preset's text
+  // that `sum` is of, where the launcher would read its file: it gets this one to read (--checked).
   async one(def, who, placeKey, { model, effort } = {}) {
     if (def.error) return { why: "who" };
     const { places, reading } = await this.folders(def);
     const at = places.find((p) => p.key === placeKey && !p.gone) ?? null; // while they're being read: of those known, and the start looks whether it's there
-    const it = (await this.all(def, at?.at ?? null)).find((x) => x.row.who === who);
+    const look = new Look(), it = (await this.all(def, at?.at ?? null, look)).find((x) => x.row.who === who);
     if (!it) return { why: "who" };
     if (!at) return { why: "place" };
     const { row } = it, pick = (list, now, w) => (w !== now && list.includes(w) ? w : "");
     return {
       row,
-      place: { key: at.key, at: at.at, name: at.name },
+      place: { key: at.key, at: at.at, name: at.name, ...(at.kind === "root" && { own: true }) },
+      still: () => look.same(),
       launch: (task = "") => {
         const l = it.command(pick(row.models, row.model, model), pick(row.efforts, row.effort, effort), task);
-        return { argv: l.argv, task: launched(l.argv) ? l.task : this.lastWord(l) };
+        return { argv: l.argv, task: launched(l.argv) ? l.task : this.lastWord(l), ...(l.checked !== undefined && { checked: l.checked }) };
       },
     };
   }

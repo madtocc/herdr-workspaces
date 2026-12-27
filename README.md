@@ -889,8 +889,8 @@ ours at the end, after Privacy:
     project or a worktree, with a task and, if you like, another model or effort. It gets the
     same instructions and account as one you start here, and stands in Agents under its
     workspace. It starts once or not at all, whatever happens to the line. The phone says
-    whether an agent asks before it acts; one that doesn't, or where the Mac can't tell,
-    can't be started from there yet.
+    whether an agent asks before it acts. One that doesn't, or where the Mac can't be sure,
+    takes Face ID (a fingerprint on Android) each time, whatever that phone's switch says.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
     What phones did lists the last 100 things and, for 30 days, every setting a phone

@@ -1,16 +1,18 @@
-// What phones opened after Show, shared and changed, and from when to when they looked at files, changes or conversations,
-// for the page Phone in Settings: 30 days, newest first, in ~/.herdr/phone/looked.json. What else they did is in did.js.
+// What phones opened after Show, shared, changed and started, and from when to when they looked at files, changes or
+// conversations, for the page Phone in Settings: 30 days, newest first, in ~/.herdr/phone/looked.json. What else they did is in did.js.
 //
 //   { v: 1, things:    [{ at, phone, name, what, ws, place, on, item, from, of, how, for, face, unsure, n }],
 //           stretches: [{ phone, name, ws, place, all, what, from, to }] }
 //
-// what: show, share or setting; of a stretch files, changes or chats. ws: null for the conversations without a workspace,
+// what: show, share, setting, start (of an agent) or continue (of a conversation); of a stretch files, changes or chats. ws: null for the conversations without a workspace,
 // and with all: true for a list over every workspace.
-// name (the phone's) and place (the workspace's) are as they were then. on: a file with its path in the project, or a
-// setting's name. item: the name of the project, the session or the spec it was about. from "chat": it was shared out of
-// a conversation, else it's the item's own text. how: what a setting was set to, in a word. for "all": it counts for every
-// workspace. face false: it went without Face ID. unsure true: it was begun, and nobody can tell whether it was written. n: the
-// phone's own number for it. Never in it: anything that was read or written. No call hands it to a phone.
+// name (the phone's) and place (the workspace's) are as they were then. on: a file with its path in the project, a
+// setting's name, or the name of the agent or preset that was started. item: the name of the project, the session or the spec it was about. from "chat": it was shared out of
+// a conversation, else it's the item's own text. how: what a setting was set to, in a word; of a start the folder's name,
+// never its path, and none for the workspace's own folder. for "all": it counts for every workspace. face false: it went
+// without Face ID. unsure true: it was begun, and nobody can tell whether it was written (of a start: whether it runs). n: the
+// phone's own number for it. Never in it: anything that was read or written, so no task and no conversation's title. No call
+// hands it to a phone.
 
 import fs from "node:fs";
 import { read as bytes, write } from "./book.js";
@@ -21,7 +23,7 @@ export const KEEP = 30 * 24 * 3600000;
 const SAME = 5 * 60000;
 const LATER = 5000;              // ms until something without a number is written down
 const MINUTE = 60000, HOUR = 3600000;
-const THINGS = ["show", "share", "setting"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
+const THINGS = ["show", "share", "setting", "start", "continue"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
 
 // What the file holds. None there: nothing yet. Throws when it isn't such a list.
 export function read(file) {
@@ -60,8 +62,8 @@ export class Looked {
   // --- what happens ---
 
   // One thing. phone: its record. n: the same number from the same phone for the same thing in a workspace is one line, also after a
-  // restart, and it's on the disk when this returns; one that says it for certain takes an unsure one's place, never the
-  // other way round. Without a number the same thing within 5 minutes is one line. at: when
+  // restart, and it's on the disk when this returns; one that says it for certain takes an unsure one's place and
+  // keeps its time (it was made then, however late that's sure), never the other way round. Without a number the same thing within 5 minutes is one line. at: when
   // it was, if not just now. first: it's only done once it's written here. When that fails it isn't kept, and the answer is false.
   note({ phone, what, ws = null, on, item, from, of, n, how, for: all, face, unsure, at, first = false }) {
     const now = this.now(), when = Number.isFinite(at) ? at : now;
@@ -73,15 +75,22 @@ export class Looked {
     };
     const had = n == null ? null : this.things.find((x) => x.n === n && x.phone === phone.id && x.ws === ws && ["what", "on", "how", "for"].every((k) => x[k] === e[k]));
     if (had && (!had.unsure || e.unsure)) { if (this.unwritten) this.write(); return true; }
-    if (had) this.things.splice(this.things.indexOf(had), 1);
+    if (had) { e.at = had.at; this.things.splice(this.things.indexOf(had), 1); }
     if (n == null && this.things.some((x) => x.n === undefined && near(when, x.at) && ["phone", "what", "ws", "on", "item", "from", "of", "how", "for", "face", "unsure"].every((k) => x[k] === e[k]))) return;
     // What comes late goes where it belongs. What happens now is first, also after the clock was put back.
-    const i = when < now - MINUTE ? this.things.findIndex((x) => x.at <= when) : 0;
+    const i = e.at < now - MINUTE ? this.things.findIndex((x) => x.at <= e.at) : 0;
     this.things.splice(i < 0 ? this.things.length : i, 0, e);
     if (n == null) return this.soon();
     if (this.write() || !first) return true;
     this.things.splice(this.things.indexOf(e), 1);
     return false;
+  }
+
+  // A start that turned out to be none: its line goes, because nothing runs.
+  drop(phone, n, what) {
+    const had = this.things.length;
+    this.things = this.things.filter((x) => !(x.n === n && x.phone === phone && x.what === what));
+    if (this.things.length < had) this.write();
   }
 
   // The phone looked at files, changes or conversations, just now. Within 5 minutes the same goes on. all: true: at those of

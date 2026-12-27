@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { Reads } from "../mods/ws-switcher/phone/reads.js";
 import { Starts } from "../mods/ws-switcher/phone/starts.js";
@@ -186,13 +187,33 @@ test("what the shell says of the settings folders is asked of the engine, in the
     put(`${home}/.bash_profile`, "export CLAUDE_CONFIG_DIR=/new\n");
     await new Promise((r) => setTimeout(r, 350));
     assert.equal((await kept.said()).CLAUDE_CONFIG_DIR, "/new");
+    // No answer is kept as long: one list asks once, however many there are in it.
+    const none = of("/bin/zsh", { kept: 300 }), w = world(), n = asked.length;
+    engine.shell = ({ argv }) => { asked.push(argv[0]); return null; };
+    w.starts.env = none;
+    for (const again of [1, 2]) { const { who } = await w.list(); assert.deepEqual([who.filter((r) => r.asks === "yes").length, who.length > 5, asked.length - n], [0, true, 1], again); }
+    await new Promise((r) => setTimeout(r, 350));
+    await w.list();
+    assert.equal(asked.length - n, 2);
     // An engine that can't, half an answer, no engine.
     engine.shell = () => null;
     assert.equal(await of("/bin/zsh").said(), null);
     engine.shell = () => "__herdr_ws_env__=/h\n__herdr_ws_env__";
     assert.equal(await of("/bin/zsh").said(), null);
   } finally { await engine.close(); }
-  assert.equal(await of("/bin/zsh").said(), null);
+  // Without an engine nobody was asked, so the next one is.
+  const late = of("/bin/zsh");
+  assert.equal(await late.said(), null);
+  fs.rmSync(`${home}/e.sock`, { force: true });
+  const next = await new StandIn(`${home}/e.sock`).open();
+  try { assert.equal((await late.said()).HOME, home); } finally { await next.close(); }
+});
+test("a shell that gives no answer in time holds a list up once, not for every row", async () => {
+  const w = world();
+  let n = 0;
+  w.starts.env = { said: async () => { n++; await new Promise((r) => setTimeout(r, 100)); return null; } };
+  await w.list();
+  assert.equal(n, 1);
 });
 
 test("Antigravity asks only while none of its projects holds more than a name", async () => {
@@ -293,9 +314,11 @@ test("one(): the row read afresh, the folder's path, and how to start it", async
   const w = world(), a = await w.list(), place = a.places.projects[0].place;
   const one = await w.starts.one(w.def(), "own reviewer", place, { model: "sonnet", effort: "low" });
   assert.deepEqual(one.place, { key: place, at: w.web, name: "web" });
+  assert.equal((await w.starts.one(w.def(), "own reviewer", a.place)).place.own, true);
   assert.equal(one.row.sum, row(a, "own reviewer").sum);
   const l = one.launch("Fix it");
-  assert.deepEqual(l, { argv: ["herdr-ws-agent", "--instructions", `${w.ws}/acme/agents/reviewer.md`, "claude", "--model", "sonnet", "--effort", "low"], task: "Fix it" });
+  assert.deepEqual(l, { argv: ["herdr-ws-agent", "--instructions", `${w.ws}/acme/agents/reviewer.md`, "claude", "--model", "sonnet", "--effort", "low"], task: "Fix it", checked: fs.readFileSync(`${w.ws}/acme/agents/reviewer.md`, "utf8") });
+  assert.equal(crypto.createHash("sha256").update(l.checked).digest("hex"), one.row.sum);
   // A word that wasn't listed goes nowhere.
   const odd = await w.starts.one(w.def(), "agent claude", place, { model: "--dangerously-skip-permissions", effort: "lots" });
   assert.deepEqual(odd.launch(""), { argv: ["herdr-ws-agent", "claude"], task: "" });

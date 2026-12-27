@@ -29,8 +29,8 @@ test("it runs once, as the text says, and the task is nowhere but in its own fil
   const [p] = e.runs, file = `${m.dir}/tasks/${ANN.id}-${a.n}`;
   assert.deepEqual(Object.keys(p).sort(), ["argv", "cwd", "keep", "labels", "no_parent"]);
   assert.deepEqual([p.cwd, p.keep, p.no_parent], [`${h}/work/acme`, true, true]);
-  assert.deepEqual(p.argv.slice(3), ["/bin/zsh", "herdr-ws-agent", "--task-file", file, "--instructions", `${h}/.herdr/workspaces/acme/agents/reviewer.md`, "claude", ...p.argv.slice(10)]);
-  assert.match(p.argv.slice(10).join(" "), /--model opus.*--effort high|--effort high.*--model opus/);
+  assert.deepEqual(p.argv.slice(3), ["/bin/zsh", "herdr-ws-agent", "--checked", `${file}.preset`, "--task-file", file, "--instructions", `${h}/.herdr/workspaces/acme/agents/reviewer.md`, "claude", ...p.argv.slice(12)]);
+  assert.match(p.argv.slice(12).join(" "), /--model opus.*--effort high|--effort high.*--model opus/);
   assert.equal(fs.readFileSync(file, "utf8"), task);
   assert.deepEqual([fs.statSync(file).mode & 0o777, fs.statSync(`${m.dir}/tasks`).mode & 0o777], [0o600, 0o700]);
   assert.deepEqual(startOf(p.labels), { ws: "acme", phone: ANN.id, act: a.n, name: "reviewer" });
@@ -40,7 +40,7 @@ test("it runs once, as the text says, and the task is nowhere but in its own fil
   await until(() => !m.start.runs.size);
   const kept = m.file().trim().split("\n").map(JSON.parse);
   assert.deepEqual(kept.map((x) => x.state), ["begun", "in"]);
-  assert.deepEqual([kept[0].by, kept[0].look], [{ text: a.text }, { what: "start", on: "reviewer", how: "acme" }]);
+  assert.deepEqual([kept[0].by, kept[0].look], [{ text: a.text }, { what: "start", on: "reviewer", how: null }]);
   assert.ok(![m.file(), ...m.logs].some((s) => s.includes("Kitchen")));
   assert.ok(!m.logs.some((s) => s.includes(`${h}/work`) || s.includes("/tasks/")));
   assert.equal(m.start.last(ANN.id, "acme"), "own reviewer");
@@ -102,10 +102,11 @@ test("refused before its number counts: nothing is written, and the number stays
 
 test("refused under its number: nothing runs, and the number is used", async () => {
   const { h, e, m, l } = await world(), no = async (why, a) => { assert.deepEqual(await m.ask(l, "start", a), { is: "no", why }, why); assert.deepEqual(await m.ask(l, "start_did", { act: a.n }), { is: "no", why }); };
+  signedAs(m);
   await no("clock", await m.asks(l, "agent claude", { at: Date.now() - 301000 }));
   await no("clock", await m.asks(l, "agent claude", { at: Date.now() + 65000 }));
   await no("changed", await m.asks(l, "agent claude", { sum: "0".repeat(64) }));
-  await no("changed", await m.asks(l, "agent claude", { asks: "never" }));
+  await no("changed", { ...await m.asks(l, "agent claude", { asks: "never" }), sig: "good" });
   await no("changed", await m.asks(l, "agent claude", { model: "gone-9" }));
   await no("changed", await m.asks(l, "own reviewer", { model: "-" }));
   await no("changed", await m.asks(l, "agent claude", { effort: "huge" }));
@@ -149,7 +150,7 @@ test("the same number twice at once is one start with one answer; another text w
 // What changes after the last look at what's to start, and right before it runs.
 const between = async (fn, o = {}) => {
   let w, looks = 0;
-  const starts = (s) => ({ list: (...a) => s.list(...a), last: s.last, one: async (...a) => { if (++looks === (o.at ?? 2) && o.first) await fn(w); const r = await s.one(...a); if (looks === (o.at ?? 2) && !o.first) await fn(w); return r; } });
+  const starts = (s) => ({ list: (...a) => s.list(...a), last: s.last, one: async (...a) => { if (++looks === 1 && o.first) await fn(w); const r = await s.one(...a); if (looks === 1 && !o.first) await fn(w); return r; } });
   w = await world({ starts });
   const r = await w.m.starts1(w.l, "own reviewer", { task: "x" });
   assert.deepEqual([w.e.runs.length, w.m.tasks(), w.m.file().includes("begun")], [0, [], false]);
@@ -250,6 +251,18 @@ test("its chat has the task from the first moment, while nobody can tell yet whi
   e.says(other, "idle");
   await until(() => m.reads.sessions.by.get("acme").some((s) => s.id === other.address));
   assert.deepEqual([(await m.ask(l, "chat", { session: other.address, made: other.created_ms })).none, m.reads.sessions.by.get("acme").find((s) => s.id === other.address).convIs], ["unknown", "unknown"]);
+});
+test("one whose conversations nobody here can read has no empty chat: the app goes to its terminal", async () => {
+  const { h, e, m, l } = await world({ chat: "real" }), is = async (r) => [(await m.ask(l, "chat", { session: r.session, made: r.made })).none, m.reads.sessions.by.get("acme").find((s) => s.id === r.session).convIs];
+  signedAs(m);
+  fs.writeFileSync(`${h}/.herdr/workspaces/acme/agents/mine.md`, "---\ncommand: my-agent\n---\n");
+  for (const [who, want] of [["agent opencode", "unknown"], ["own other", "unknown"], ["own mine", "unknown"], ["agent claude", "empty"], ["agent pi", "empty"]]) {
+    const a = await m.asks(l, who), r = await m.ask(l, "start", { ...a, sig: "good" });
+    assert.equal(r.is, "in");
+    if (want === "empty") await until(async () => (await is(r))[1] === "none");
+    assert.deepEqual(await is(r), [want, want === "empty" ? "none" : want], who);
+  }
+  assert.equal(e.runs.length, 5);
 });
 test("a first message isn't lost while a question stands in front of it, whichever way that's known", () => {
   let now = 0, how = "trust";

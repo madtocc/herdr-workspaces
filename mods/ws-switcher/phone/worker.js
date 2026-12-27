@@ -33,6 +33,7 @@ import { openNow } from "./opennow.js";
 import { SetCalls } from "./setcalls.js";
 import { Starts } from "./starts.js";
 import { Start } from "./start.js";
+import { signedBy } from "./startsig.js";
 import { Outages } from "./around.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 
@@ -91,7 +92,8 @@ export class Worker {
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
     this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
     this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
-    this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
+    this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
+    this.starting.verify = signedBy(this.book);
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }

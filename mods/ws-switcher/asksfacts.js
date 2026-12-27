@@ -5,9 +5,9 @@
 //
 // What the makers say (26 December 2026: Claude Code 2.1, Codex 0.180, Antigravity 1.6):
 //   Claude Code   with no mode named anywhere it starts in "auto", where a second model decides: not "yes". "manual" (also
-//                 written "default") asks, unless an allow rule names a whole tool, a hook or a plugin may answer for the
-//                 person, or commands in its sandbox go through. A conversation that's gone on with comes back in the mode it
-//                 had. "auto" and "bypassPermissions" in a project's own settings are ignored since 2.1.257, and count here.
+//                 written "default") asks, unless an allow rule names a whole tool or a program that runs anything, a hook or a
+//                 plugin may answer for the person, or commands in its sandbox go through. A conversation that's gone on with
+//                 comes back in the mode it had. "auto" and "bypassPermissions" in a project's own settings are ignored since 2.1.257, and count here.
 //   Codex         with nothing set it asks for what its sandbox doesn't allow: "yes", while there is a sandbox and the
 //                 person is the one who's asked. With a profile: from [profiles.x] in config.toml, or x.config.toml beside it.
 //                 A connector's tools, folders it may write to and rules (rules/*.rules beside each config.toml) can let
@@ -57,9 +57,40 @@ function json(text) {
   if (!text.trim()) return {};
   try { const v = JSON.parse(text); return object(v) ? v : null; } catch { return null; }
 }
-// Whether an allow rule names a whole tool: Bash, Bash(*), *, command(*), Edit(/**).
-const whole = (rule) => { const m = /^([^(]*)\((.*)\)$/s.exec(String(rule).trim()); return !m || !/[\p{L}\p{N}]/u.test(m[2]); };
-const wideAllow = (allow) => allow !== undefined && (!Array.isArray(allow) || allow.some(whole));
+// Programs whose own work is to run what the command line or a file tells them: shells, languages, and those that start
+// another program. A rule that lets one through with whatever follows lets everything through, so nothing is asked any more.
+// Two words: only that one of a program's commands does. A tool that can be talked into it by an option (git -c, make) isn't here.
+const RUNS = new Set([
+  ..."sh bash zsh dash ksh fish csh tcsh pwsh powershell cmd busybox".split(" "),
+  ..."node nodejs deno bun tsx ts-node python pypy ruby perl php lua osascript tclsh Rscript awk gawk".split(" "),
+  ..."env npx bunx pnpx uvx xargs parallel sudo doas su ssh eval exec command builtin source . find nohup setsid time timeout nice watch script stdbuf caffeinate arch xcrun open".split(" "),
+  "npm exec", "npm x", "pnpm exec", "pnpm dlx", "yarn exec", "yarn dlx", "bun run", "bun x", "deno run", "deno eval", "uv run", "pipx run", "docker run", "docker exec", "podman run", "podman exec", "launchctl submit",
+]);
+const ANYWHERE = new Set(["find", "ssh", "eval"]); // whatever is said first, what follows can still be a command
+// words: those a rule fixes. open: anything may follow. cut: the last one may go on (Bash(pyth*)).
+function runsAnything(words, open, cut) {
+  for (let ws = words, first = true; ; first = false) {
+    while (/^([A-Za-z_]\w*=|\d+[smhd]?$)/.test(ws[0] ?? "")) ws = ws.slice(1); // A=1, and how long for `timeout`
+    if (!ws.length) return open || !first;
+    if (ws[0].startsWith("-")) return open ? !(ws[0] === "-m" && ws.length > (cut ? 2 : 1)) : ws.length === 1 && /^-\w*[ce]$/.test(ws[0]); // python -m pytest
+    const name = base(ws[0]), plain = RUNS.has(name) ? name : name.replace(/[\d.]+$/, ""); // python3.12
+    if (cut && ws.length === 1) return [...RUNS].some((r) => r.startsWith(name));
+    if (RUNS.has(`${plain} ${ws[1]}`)) ws = ws.slice(2);
+    else if (!RUNS.has(plain)) return open && ws.length === (cut ? 2 : 1) && [...RUNS].some((r) => r.startsWith(`${plain} ${ws[1] ?? ""}`)); // npm *
+    else if (open && ANYWHERE.has(plain)) return true;
+    else ws = ws.slice(1);
+  }
+}
+// Whether an allow rule lets a whole tool through (Bash, Bash(*), *, command(*), Edit(/**)), or a program that can run anything:
+// Bash(bash), Bash(python3 -c:*), Bash(env *). Antigravity's command(x) lets through whatever begins with x.
+function wide(rule) {
+  const m = /^([^(]*)\((.*)\)$/s.exec(String(rule).trim());
+  if (!m || !/[\p{L}\p{N}]/u.test(m[2])) return true;
+  if (!["Bash", "PowerShell", "command"].includes(m[1])) return false;
+  const more = /:\*$/.test(m[2]), said = m[2].replace(/:\*$/, ""), star = said.indexOf("*"), fixed = star < 0 ? said : said.slice(0, star);
+  return runsAnything(fixed.split(/\s+/).filter(Boolean), more || star >= 0 || m[1] === "command", star >= 0 && /\S$/.test(fixed));
+}
+const wideAllow = (allow) => allow !== undefined && (!Array.isArray(allow) || allow.some(wide));
 
 const NEVER = ["bypassPermissions", "dontAsk"], MANUAL = ["manual", "default"];
 function claudeAsks(flags, texts) {
@@ -77,7 +108,7 @@ function claudeAsks(flags, texts) {
     if (Object.values(s.enabledPlugins ?? {}).some(Boolean)) sure = false;
   }
   // Allowed by a flag: "Bash Edit", "Bash(git log *),Read".
-  if (flags.all("--allowedTools", "--allowed-tools").some((v) => String(v).split(/[,\s]+(?![^(]*\))/).filter(Boolean).some(whole))) sure = false;
+  if (flags.all("--allowedTools", "--allowed-tools").some((v) => String(v).split(/[,\s]+(?![^(]*\))/).filter(Boolean).some(wide))) sure = false;
   const said = flags.all("--permission-mode").slice(-1), mode = said.length ? said : modes;
   const may = flags.all("--allow-dangerously-skip-permissions").length > 0; // one key away from never asking
   if (mode.length && (mode.every((m) => NEVER.includes(m)) || (may && said.length))) return "never";

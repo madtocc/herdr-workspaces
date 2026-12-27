@@ -16,14 +16,17 @@ const LINE = `exec /bin/sh -c '${`printf "\\n${MARK}%s\\n" ${NAMES.map((n) => `"
 export class ShellEnv {
   // socket(): the engine's. shell: the person's, for a test.
   constructor({ socket, shell = null, kept = KEPT }) { Object.assign(this, { socket, shell, kept, had: null, asking: null }); }
-  // { HOME, CLAUDE_CONFIG_DIR, CODEX_HOME }, each a text or null when it isn't set. null: it can't be told.
+  // { HOME, CLAUDE_CONFIG_DIR, CODEX_HOME }, each a text or null when it isn't set. null: it can't be told. That's kept as
+  // long as an answer: files that hang would hold up everybody who asks. Only without an engine nobody was asked.
   async said() {
     if (this.had && performance.now() - this.had.at < this.kept) return this.had.said;
-    this.asking ??= this.ask().catch(() => null).then((said) => { this.had = said && { at: performance.now(), said }; return said; }).finally(() => { this.asking = null; });
+    this.asking ??= this.ask().catch(() => null).then((said) => { this.had = said === undefined ? null : { at: performance.now(), said }; return said ?? null; }).finally(() => { this.asking = null; });
     return this.asking;
   }
   async ask() {
-    const [sh, flags] = agentArgv([], { shell: this.shell ?? os.userInfo().shell, login: true }), wire = await new Wire(this.socket() ?? "").connect();
+    const [sh, flags] = agentArgv([], { shell: this.shell ?? os.userInfo().shell, login: true });
+    let wire;
+    try { wire = await new Wire(this.socket() ?? "").connect(); } catch { return undefined; }
     try {
       const out = await wire.call("machine.exec", { argv: [sh, flags, LINE], cwd: "/", timeout: LONGEST }, (r) => (r?.timed_out === false && r.code === 0 ? Buffer.from(r.stdout, "base64").toString() : ""));
       const values = out.split("\n").filter((l) => l.startsWith(MARK)).map((l) => l.slice(MARK.length)).slice(-NAMES.length);

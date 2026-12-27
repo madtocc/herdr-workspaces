@@ -394,8 +394,9 @@ export class ChatLives {
 
   // --- one that a phone started (start.js) ---
 
-  // It's an agent's first moment, so it goes on with no conversation of before.
-  starts({ id, made }) { this.started.add(`${id} ${made}`); this.d.engine.tell(); }
+  // It's an agent's first moment, so it goes on with no conversation of before. app: as starts.js names it. Only of these is it
+  // ever known which conversation they hold (holds.js): any other one's chat would stay an empty one for good.
+  starts({ id, made }, app) { if (Object.values(NAMES).includes(app)) this.started.add(`${id} ${made}`); this.d.engine.tell(); }
   // Whether that's all there is to know of it: nothing says yet which conversation it holds, but it has said nothing of itself, or its
   // first message isn't in one yet. Then its chat is an empty one with that message, for whoever reads it. Nothing is typed by this: who() asks for more.
   isNew({ id, made }) {

@@ -19,6 +19,8 @@ import { read, write } from "./book.js";
 
 const DAYS = 30 * 24 * 3600000;
 const ACT = /^[0-9a-f]{16}$/;
+// What the page Phone hears of already when it's begun: whether it runs shows only seconds later.
+const RUNS = ["start", "continue"];
 
 // A value as text, for comparing: an object's keys in any order.
 const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) ?? "";
@@ -116,13 +118,14 @@ export class Presses {
     const { act, phone, ws, sum, what } = x, fields = { was: printOf(act, was), to: printOf(act, to), ...(by && { by }) }, { item: _item, ...said } = look;
     this.write({ act, state: "begun", at: this.now(), phone, ws, sum, what, ...fields, look: said });
     Object.assign(x, { state: "begun", ...fields, look });
+    if (RUNS.includes(look.what)) this.note(x, true);
   }
   // How it ended. In memory in any case: when it can't be written down, the next start asks the files again.
   end(x, state, more = {}) {
     const { act, phone, ws, sum, what } = x, begun = x.state === "begun";
     Object.assign(x, { state, at: this.now(), ...more });
     try { this.write({ act, state, at: x.at, phone, ws, ...(begun || !sum ? {} : { sum, what }), ...more }); } catch (e) { this.log("a press's end:", e?.code ?? e?.name); }
-    if (state === "in") this.note(x);
+    if (state === "in" || begun) this.note(x);
   }
   // One that never came: if it's still on its way, it can't count later.
   burn({ act, phone, ws }) {
@@ -130,12 +133,15 @@ export class Presses {
     this.acts.set(keyOf(x), x);
     this.end(x, "void");
   }
-  // For the page Phone: that something was changed, by whom, and a choice. The same number is there only once. unsure: nobody
-  // can tell whether it was. When it turns out later that it was, that note takes this one's place.
+  // For the page Phone: that something was changed or started, by whom, and a choice. The same number is there only once.
+  // unsure: nobody can tell whether it was. When it turns out later that it was, that note takes this one's place; a start
+  // that turns out to be none takes its note out again.
   note(x, unsure = false) {
     if (x.same || !x.look || !this.gate.looked) return;
-    try { this.gate.looked.note({ phone: this.phones().find((p) => p.id === x.phone) ?? { id: x.phone, name: null }, what: "setting", ws: x.ws, n: x.act, at: x.at, ...x.look, ...(unsure && { unsure }) }); }
-    catch (e) { this.log("a press for the page Phone:", e?.code ?? e?.name); }
+    try {
+      if (x.state === "no" || x.state === "void") { if (RUNS.includes(x.look.what)) this.gate.looked.drop(x.phone, x.act, x.look.what); return; }
+      this.gate.looked.note({ phone: this.phones().find((p) => p.id === x.phone) ?? { id: x.phone, name: null }, what: "setting", ws: x.ws, n: x.act, at: x.at, ...x.look, ...(unsure && { unsure }) });
+    } catch (e) { this.log("a press for the page Phone:", e?.code ?? e?.name); }
   }
 
   // --- what became of it ---
@@ -170,11 +176,11 @@ export class Presses {
     return { is: "never" };
   }
 
-  // At the worker's start: a note of each that counted, because the program may have ended before it. Answers those that
-  // were begun and never ended.
+  // At the worker's start: a note of each that counted, and none of a start that was none, because the program may have
+  // ended before it. Answers those that were begun and never ended.
   open() {
     const all = [...this.known()?.values() ?? []];
-    for (const x of all) if (x.state === "in") this.note(x);
+    for (const x of all) if (x.state !== "begun") this.note(x);
     return all.filter((x) => x.state === "begun");
   }
 }

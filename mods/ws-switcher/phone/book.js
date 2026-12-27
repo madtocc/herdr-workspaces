@@ -352,6 +352,12 @@ function entries(root) {
 
 // On the page: came in with its own key, and not removed.
 export const onList = (p) => Boolean(p.confirmed && !p.removed);
+// The key a phone signs with, as the list has it at this moment, while the phone is on it: else null.
+export function keyOf(book, id) {
+  let p;
+  try { p = book.phones().find((x) => x.id === id); } catch { throw Object.assign(new Error("the list of phones can't be read"), { word: "failed" }); }
+  return p && onList(p) ? p.signKey : null;
+}
 
 // A phone's name as it's kept: one line, no control or invisible characters, 40 characters at most. Empty when nothing in
 // it can be seen (U+2800 is a braille sign without dots, U+3164 a letter without ink).

@@ -28,7 +28,7 @@ import { partsOf, otherVersion, TASK_LONGEST } from "../startsigned.js";
 import { labelsOf, startOf } from "../phonestartfacts.js";
 import { agentArgv } from "../agentargv.js";
 import { no as stop } from "./homes.js";
-import { onList } from "./book.js";
+import { keyOf } from "./book.js";
 import { Wire } from "./wire.js";
 import { mask } from "./secret.js";
 import { lookOf, saidOf } from "./startlook.js";
@@ -39,11 +39,12 @@ const ANSWER = 2000;    // the longest a phone waits for an answer
 const EARLY = 1500;     // from the run: how long an answer waits for one that ends at once
 const LOOKS = 10000, EACH = 250; // for how long, and how often, a new session is looked at
 const NEWS = 40;        // how often it's looked whether the lists have it
-const LEFT = 60000;     // a task nobody read by then goes: a shell may take a while to begin
+const LEFT = 60000;     // a task or a preset's copy nobody read by then goes: a shell may take a while to begin
 const SHARE = 2000;     // ms for a folder's own answer
+const AGAIN = 5;        // how often all of it is read again because a file changed meanwhile
 
 const no = (why, more) => ({ is: "no", why, ...more });
-const keyOf = ({ phone, act }) => `${phone} ${act}`;
+const nameOf = ({ phone, act }) => `${phone} ${act}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (p, ms, or) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(r, ms, or); })]).finally(() => clearTimeout(t)); };
 const clock = () => performance.now(); // for how long something takes: the Mac's own clock may be set meanwhile
@@ -52,14 +53,14 @@ const word = (v) => (v === "-" ? null : v);
 
 export class Start {
   // reads: reads.js. starts: starts.js. presses: setting.js's. socket(): the engine's. book: book.js. dir: ~/.herdr/phone.
-  // refuses(phone id): why it may not come in, or null. chat: chatlive.js. look: startlook.js's. times, shell: for a test.
-  constructor({ reads, starts, presses, socket, book, dir, refuses, chat = null, look = lookOf, now = Date.now, log = () => {}, times = {}, shell = null }) {
-    Object.assign(this, { reads, starts, presses, socket, book, dir, refuses, chat, lookOf: look, now, log, shell, times: { answer: ANSWER, early: EARLY, looks: LOOKS, each: EACH, ...times } });
+  // used(number): whether a check of an account had it. refuses(phone id): why it may not come in, or null. chat: chatlive.js. look: startlook.js's. times, shell: for a test.
+  constructor({ reads, starts, presses, socket, book, dir, refuses, used = () => false, chat = null, look = lookOf, now = Date.now, log = () => {}, times = {}, shell = null }) {
+    Object.assign(this, { reads, starts, presses, socket, book, dir, refuses, used, chat, lookOf: look, now, log, shell, times: { answer: ANSWER, early: EARLY, looks: LOOKS, each: EACH, ...times } });
     Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), judged: new WeakSet(), stopped: false });
-    // Whether a signature is this phone's for these bytes: (phone, bytes, sig) => null or why not. None yet: then no
-    // signature counts, and what needs one can't start.
+    // Whether a signature is this phone's for these bytes: (phone, bytes, sig) => null or why not (startsig.js). Without it
+    // no signature counts, and what needs one can't start.
     this.verify = null;
-    // What a phone may start, by the word `do`: find(def, parts, phone) as starts.one() answers, and after(parts, session, phone).
+    // What a phone may start, by the word `do`: find(def, parts, phone) as starts.one() answers (still() may be left out), and after(parts, session, phone).
     this.more = new Map([["start", { find: (def, p) => this.starts.one(def, p.who, p.place, { model: word(p.model), effort: word(p.effort) }) }]]);
     presses.judge("start", (x) => this.says(x));
     this.gate.add("start", "one", (phone, a, line, [ws]) => this.start(phone, a, ws, line)).add("start_did", "one", (phone, a, line, [ws]) => this.did(phone, a, ws, line));
@@ -76,17 +77,20 @@ export class Start {
     if (p.phone !== phone.id) return no("phone");
     if (p.ws !== ws.id) return no("text");
     if (this.mac() !== p.mac) return no("mac");
-    const key = this.keyOf(phone.id);
+    const key = keyOf(this.book, phone.id);
     if (!key) return no("phone");
     // Only nothing at all is no signature: whatever else came has to be this phone's.
     const signed = sig !== undefined && sig !== null, wrong = signed ? (this.verify ? await this.verify(phone, bytes, sig) : "signature") : null;
     if (wrong) return no(wrong);
+    if (this.used(p.n)) return no("number");
     const id = { act: p.n, phone: phone.id, ws: ws.id, what: "start" };
-    if (!signed && !this.presses.of(id) && (await kind.find(ws, p, phone)).row?.sign) return no("signature"); // its number stays free
+    // By its own words it needs one, so nothing has to be looked up, and its number stays free. When only the text says that
+    // it asks, that's found out under its number, and it's "changed".
+    if (!signed && p.asks !== "yes" && !this.presses.of(id)) return no("signature");
     const typed = p.task === "-" ? "" : task;
     const done = this.presses.once(id, ["start", text], (x) => this.make({ x, p, text, task: typed, sig: signed ? sig : null, signed, key, kind, phone, lines: new Map(), wakes: new Set(), says: { is: "running" }, ranAt: null, over: false }));
     done.then((r) => { if (r.is === "no") this.log(`${phone.id}: a start didn't count: ${r.why}`); }, () => {});
-    const run = this.runs.get(keyOf(id));
+    const run = this.runs.get(nameOf(id));
     return run?.text === text ? this.heard(run, line, until, done) : this.final(id, await done);
   }
   // Why the task that came beside a text can't be the one it names, or null. One of only blanks is none.
@@ -98,18 +102,12 @@ export class Start {
     return crypto.createHash("sha256").update(task).digest("hex") === p.task ? null : "text";
   }
   mac() { try { return fs.readFileSync(`${this.dir}/hostkey`, "utf8").trim().split(/\s+/)[1] ?? null; } catch { return null; } }
-  // The key a phone signs with, while it's on the list.
-  keyOf(id) {
-    let p;
-    try { p = this.book.phones().find((x) => x.id === id); } catch { throw stop("failed", "the list of phones can't be read"); }
-    return p && onList(p) ? p.signKey : null;
-  }
   on(id) { const d = this.gate.look().on.find((x) => x.id === id); if (!d) throw stop("not_there"); return d; }
   clockOk(p) { const age = this.now() - p.at; return age <= FOR && age >= -AHEAD; }
 
   // Under its number, from here on. What it answers is for presses.js: null means that it was begun and nobody knows more.
   async make(run) {
-    const { x } = run, k = keyOf(x);
+    const { x } = run, k = nameOf(x);
     this.runs.set(k, run);
     let r = null;
     try {
@@ -134,29 +132,41 @@ export class Start {
     this.on(x.ws);
     if (await this.reads.engine.known() !== "running") return no("engine");
     try { run.wire = await new Wire(this.socket() ?? "").connect(); } catch { return no("engine"); }
-    const def = this.on(x.ws), f = await run.kind.find(def, p, phone);
-    if (f.why) return no(f.why, f.open && { open: f.open });
-    const { row, place } = f, as = (v, now, list) => v === (now ?? "-") || (list ?? []).includes(v);
-    if (row.sum !== p.sum || row.asks !== p.asks || !as(p.model, row.model, row.models) || !as(p.effort, row.effort, row.efforts) || (run.task && row.task === "after")) return no("changed");
-    if (row.sign && !run.signed) return no("signature");
-    if (!(await this.stands(place.at))) return no("place");
+    const as = (v, now, list) => v === (now ?? "-") || (list ?? []).includes(v);
+    let def, f;
+    // Reading it takes a while. When one of its files isn't what it was at the end of that, all of it is read again.
+    for (let i = 0; !f || f.still?.() === false; i++) {
+      if (i === AGAIN) return no("changed");
+      def = this.on(x.ws);
+      f = await run.kind.find(def, p, phone);
+      if (f.why) return no(f.why, f.open && { open: f.open });
+      const { row } = f;
+      if (row.sum !== p.sum || row.asks !== p.asks || !as(p.model, row.model, row.models) || !as(p.effort, row.effort, row.efforts) || (run.task && row.task === "after")) return no("changed");
+      if (row.sign && !run.signed) return no("signature");
+      if (!(await this.stands(f.place.at))) return no("place");
+    }
+    // From here to the call that runs it nothing waits, so nobody can change or switch off anything in between. What the
+    // launcher reads of a preset later, behind the shell's own start, is a copy of the text that was compared here.
+    const { row, place } = f;
+    run.app = row.app;
     const space = this.reads.sessions.spaceFor(def, place.at) ?? newId("sp"), labels = labelsOf({ ws: x.ws, phone: x.phone, act: x.act, name: row.name, space, tab: newId("tb") });
-    const file = `${this.tasks}/${x.phone}-${x.act}`, { argv, task: whole } = f.launch(run.task), at = launcherIn(argv);
+    const file = `${this.tasks}/${x.phone}-${x.act}`, { argv, task: whole, checked } = f.launch(run.task), at = launcherIn(argv), copy = `${file}.preset`;
     // The launcher hands it to these four as it has to be. For any other program a dash in front would be a flag, and a !
     // may be a line for its shell.
     const task = /^[-!]/.test(whole) && (at < 0 || !["claude", "codex", "agy", "pi"].includes(row.app)) ? ` ${whole}` : whole;
     let begun = false;
     try {
-      const cmd = !task ? argv : at < 0 ? [...argv, task] : [...argv.slice(0, at + 1), "--task-file", file, ...argv.slice(at + 1)];
-      if (task && at >= 0) this.keep(file, task);
-      // From here to the call nothing waits, so nobody can switch anything off in between.
+      const own = at < 0 ? [] : [...(checked !== undefined ? ["--checked", copy] : []), ...(task ? ["--task-file", file] : [])];
+      const cmd = at < 0 ? (task ? [...argv, task] : argv) : [...argv.slice(0, at + 1), ...own, ...argv.slice(at + 1)];
+      if (own.includes("--checked")) this.keep(copy, checked);
+      if (own.includes("--task-file")) this.keep(file, task);
       this.on(x.ws);
       const shut = this.refuses(x.phone);
       if (shut && shut !== "removed") throw stop("failed", "the phones are shut out");
-      if (shut || this.keyOf(x.phone) !== run.key) return no("phone");
+      if (shut || keyOf(this.book, x.phone) !== run.key) return no("phone");
       if (!this.clockOk(p)) return no("clock"); // the Mac may have slept in the middle
       if (run.wire.over || this.stopped) return no("engine");
-      this.presses.begin(x, { was: null, to: null, by: { text: run.text, ...(run.sig !== null && { sig: run.sig }) }, look: { what: "start", on: row.name, how: place.name } });
+      this.presses.begin(x, { was: null, to: null, by: { text: run.text, ...(run.sig !== null && { sig: run.sig }) }, look: { what: p.do, on: row.name, how: place.own ? null : place.name } });
       begun = true;
       run.ranAt = clock();
       const params = { argv: agentArgv(cmd, { shell: this.shell ?? os.userInfo().shell, login: true, exit: true }), cwd: place.at, keep: true, no_parent: true, labels };
@@ -171,7 +181,7 @@ export class Start {
       const r = await this.watch(run, it);
       if (r.is === "no") begun = false;
       return r;
-    } finally { if (!begun) this.gone(file); }
+    } finally { if (!begun) for (const f of [file, copy]) this.gone(f); }
   }
 
   // Whether a folder is there and still that very one.
@@ -210,7 +220,7 @@ export class Start {
     const isIn = () => {
       listed = true;
       run.at = this.now();
-      if (run.p.do === "start") this.chat?.starts?.(it);
+      if (run.p.do === "start") this.chat?.starts?.(it, run.app);
       if (task) try { this.chat?.went({ id: phone.id, name: phone.name }, { id: it.id, made: it.made, conv: null }, { n: x.act, text: task, at: run.at, first: true }); } catch (e) { this.log("a start's first message:", e?.name ?? "?"); }
       try { run.kind.after?.(run.p, it, phone); } catch (e) { this.log("after a start:", e?.name ?? "?"); }
     };
@@ -314,7 +324,8 @@ export class Start {
   }
 
   async did(phone, { act }, ws, line) {
-    const until = clock() + this.times.answer, id = { act, phone: phone.id, ws: ws.id }, run = this.runs.get(keyOf(id)), had = this.presses.of(id);
+    const until = clock() + this.times.answer, id = { act, phone: phone.id, ws: ws.id }, run = this.runs.get(nameOf(id)), had = this.presses.of(id);
+    if (this.used(act)) return { is: "never" }; // an account's check has it, so no start can
     if (run) return run.x.ws === ws.id ? this.heard(run, line, until) : { is: "never" };
     if (had?.what && had.what !== "start") return { is: "never" }; // it's another press's, so no start can have it
     if (had && ["begun", "in"].includes(had.state)) await within(this.reads.ready().catch(() => {}), this.times.answer - 200);
