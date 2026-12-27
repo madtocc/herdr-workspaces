@@ -8,6 +8,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { START, Updates, install } from "../mods/ws-switcher/phone/install.js";
+import { phoneView } from "../mods/ws-settings/phonefacts.js";
 
 const MODS = fileURLToPath(new URL("../mods", import.meta.url)), OTHERS = ["ws-history", "ws-new-menu"];
 const homes = [];
@@ -59,4 +60,47 @@ test("switched off it brings nothing and ends, and one that only misses some fil
   assert.ok(!fs.existsSync(`${w.at}/${START[0]}`));
   fs.copyFileSync(`${w.mod}/${START[0]}`, `${w.at}/${START[0]}`);
   assert.notEqual(selftest(w).status, 0);
+});
+
+// phone-start-installer-before.js is install.js as it was before a phone could start agents, unchanged, to update with. It looks
+// twice, and once more, as the worker does each minute.
+async function updatedByOneFromBefore(w) {
+  const text = fs.readFileSync(new URL("./phone-start-installer-before.js", import.meta.url), "utf8").replace("./book.js", `${MODS}/ws-switcher/phone/book.js`);
+  fs.writeFileSync(`${w.home}/before.mjs`, text);
+  const { Updates: Before } = await import(`${w.home}/before.mjs`), u = new Before({ dir: w.dir, node: process.execPath });
+  for (let i = 0; i < 3 && !u.ready; i++) await u.look();
+  return { ready: u.ready, why: u.why, now: fs.readlinkSync(`${w.dir}/app/current`), page: phoneView({ on: true, alive: true, now: Date.now(), home: w.home, phones: [], ui: {}, state: { trouble: { update: u.why } } }).boxes.find((b) => b.id === "update")?.body };
+}
+const temps = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("herdr-ws-phone-rest-"));
+
+test("an updater from before takes the first copy when the rest can be brought", async () => {
+  const w = await made(), had = temps(), r = await updatedByOneFromBefore(w);
+  assert.deepEqual([r.ready, r.why, r.page], [true, null, undefined]);
+  assert.notEqual(r.now, w.hash);
+  assert.ok(START.every((n) => !fs.existsSync(`${w.dir}/app/${r.now}/${n}`)), "only the first copy");
+  assert.deepEqual(temps().filter((n) => !had.includes(n)), []);
+});
+
+test("a rest that doesn't run leaves the old copy running, and the page says so", async () => {
+  const w = await made(), had = temps();
+  fs.appendFileSync(`${w.mod}/phone/starts.js`, "\nconst = ;\n");
+  const r = await updatedByOneFromBefore(w);
+  assert.equal(r.now, w.hash, "the one that worked is still in use");
+  assert.equal(r.ready, false);
+  assert.match(r.why, /^the new files don't run: .*SyntaxError/);
+  assert.equal(r.page, "Your phones get in as before. The new version didn't start. Its reason is in ~/.herdr/phone/worker.log.");
+  assert.equal(selftest(w).stdout.trim(), "ok");
+  assert.deepEqual(temps().filter((n) => !had.includes(n)), []);
+});
+
+test("a rest that others on this Mac can change leaves the old copy running, and the page names the folder", async () => {
+  const w = await made();
+  fs.chmodSync(`${w.home}/pack/ws-new-menu`, 0o775);
+  fs.appendFileSync(`${w.mod}/phone/main.js`, "\n// an update\n");
+  const r = await updatedByOneFromBefore(w);
+  assert.equal(r.now, w.hash, "the one that worked is still in use");
+  assert.equal(r.ready, false);
+  assert.match(r.why, /others on this Mac can change .*\/ws-new-menu$/);
+  assert.equal(r.page, "Your phones get in as before. Other accounts on this Mac can change the folder it comes from: ~/pack/ws-new-menu. Allow only yourself to write there.");
+  assert.equal(selftest(w).stdout.trim(), "ok");
 });

@@ -24,7 +24,8 @@ import { command, KEY, whole } from "./alertsend.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // The updater of a version from before copied these files by its own shorter list, so the worker can't be loaded. Then this only
-// brings the rest, with the list of its own install.js. When just some are missing it's a broken copy, which mustn't pass.
+// brings the rest, with the list of its own install.js. When just some are missing it's a broken copy, which mustn't pass, nor
+// may one whose rest can't be brought: that updater then keeps the copy it has, and says why.
 const part = START.every((n) => !fs.existsSync(path.join(here, "..", n)));
 const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
 
@@ -47,6 +48,14 @@ async function signs(is) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// Brings the rest into a folder of this test's own, from where an updater takes the package. In a first install that isn't known yet.
+async function restComes() {
+  const mod = read(path.join(here, "../../../source"))?.toString().trim();
+  if (!mod) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-rest-"));
+  try { await install(mod, dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 async function selftest() {
   const is = (x, what) => { if (!x) throw new Error(`selftest: ${what}`); };
   const id = newId("p"), { key, seed } = oneTimeKey();
@@ -64,6 +73,7 @@ async function selftest() {
   // Asked for something it doesn't know, it does nothing and says so.
   const cli = fileURLToPath(new URL("../connectors/cli.js", import.meta.url));
   is(/^\{"ok":false,/.test(spawnSync(process.execPath, [cli, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "the connected accounts");
+  if (part) await restComes();
   if (whole) await signs(is); // else the rest of this copy is still to come (alertsend.js)
   // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
   const reader = fileURLToPath(new URL("../history/scan.js", import.meta.url));
