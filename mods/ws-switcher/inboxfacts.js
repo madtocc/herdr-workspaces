@@ -260,39 +260,181 @@ export function headField(head, key) {
   return line === undefined ? null : unquote(line.slice(key.length + 1));
 }
 
-// The ## To try section's checklist: [{ text, checked, line }] (line: its index in the text's lines), with
+// The ## To try section's checklist: [{ text, checked, line, failed }] (line: its index in the text's lines), with
 // counts. No section, or one without checkboxes: no items. Only "- [ ]" / "- [x]" lines (or * or +) count.
+//
+// failed: { day, said, pics } or null. A step that didn't work keeps its open box, so everything that counts boxes
+// still finds each step at its place, and has a list item of its own under it:
+//   - [ ] Pull the list down
+//     - Didn't work (2026-12-27): it stays empty until the app is started anew
+//     - Picture: ~/.herdr/phone/pictures/…/….jpg        (up to four, straight behind it)
+// The step's own block is where it's looked for: the lines right below the step that are deeper than its sign, up to
+// an empty line (but one in a code block that's closed in there too) or the next step. A ticked step didn't fail, whatever
+// still stands below it.
 const TRY_HEAD = /^##\s+to try\s*$/i;
 const TRY_ITEM = /^(\s*[-*+]\s+\[)([ xX])(\]\s?)(.*)$/;
+const TRY_FAILED = /^\s*[-*+]\s+(\*\*)?didn['\u2019]t work(\*\*)?\s*\((\d{4}-\d\d-\d\d)\)(.*)$/i;
+const TRY_PIC = /^\s*[-*+]\s+(?:\*\*)?picture:(?:\*\*)?\s*(\S.*)$/i;
+const TRY_PICS = 4;
+// Where a code block begins, also right behind a list's sign.
+const TRY_FENCE = /^\s*(?:(?:[-*+]|\d+[.)])\s+)*(?:(`{3,})[^`]*|(~{3,}).*)$/;
+// A line that begins something of its own, so it doesn't carry on the one above it.
+const OWN_LINE = /^\s*(?:[-*+](?:\s|$)|\d+[.)]\s|#{1,6}\s|>|```|~~~|\|)/;
+// How far in a line begins, a tab reaching to the next fourth column.
+function depthOf(l) {
+  let n = 0;
+  for (const c of l) { if (c === "\t") n += 4 - (n % 4); else if (c === " ") n += 1; else break; }
+  return n;
+}
+// The lines from `from` to the end of a step's own that are nothing but ``` or ~~~, by their sign, the nearest one last: { k: the line, n: how
+// many signs, most: the most of any from there on }.
+function closers(lines, from, own) {
+  const out = { "`": [], "~": [] };
+  let to = from;
+  while (to < lines.length && (!lines[to].trim() || own(to))) to++;
+  for (let k = to - 1; k >= from; k--) {
+    const m = /^\s*(`{3,}|~{3,})\s*$/.exec(lines[k]);
+    if (m) { const list = out[m[1][0]], n = m[1].length; list.push({ k, n, most: Math.max(n, list.at(-1)?.most ?? 0) }); }
+  }
+  return out;
+}
+// lines (without their line ends): where step at's block ends (the index behind its last line), and the notes in it as
+// { from, to, day, said, pics }, a note that goes on over deeper lines whole. There is one, unless a person wrote more.
+function tryBlock(lines, at) {
+  const deep = depthOf(lines[at]), notes = [];
+  const own = (i) => i < lines.length && lines[i].trim() && depthOf(lines[i]) > deep && !TRY_ITEM.test(lines[i]);
+  // Behind the code block that begins at line i, or null when it isn't closed in this step's lines.
+  // The lines that can close one are looked for once, or a step full of blocks that never close would be read again for each.
+  let closing = null;
+  const behind = (i) => {
+    const m = TRY_FENCE.exec(lines[i]), sign = m && (m[1] ?? m[2]);
+    if (!sign) return null;
+    closing ??= closers(lines, i + 1, own);
+    const list = closing[sign[0]];
+    while (list.length && list.at(-1).k <= i) list.pop();
+    if (!list.length || list.at(-1).most < sign.length) return null;
+    while (list.at(-1).n < sign.length) list.pop();
+    return list.at(-1).k + 1;
+  };
+  let end = at + 1;
+  while (own(end)) end = behind(end) ?? end + 1;
+  for (let i = at + 1; i < end;) {
+    const m = TRY_FAILED.exec(lines[i]);
+    let rest = m ? m[4].trim() : "", bold = Boolean(m?.[1]) && !m[2];
+    if (bold && rest.startsWith("**")) { rest = rest.slice(2).trim(); bold = false; }
+    if (!m || (rest && !rest.startsWith(":"))) { i++; continue; }
+    rest = rest.slice(1);
+    if (bold && rest.startsWith("**")) rest = rest.slice(2);
+    const note = { from: i, day: m[3], pics: [] }, said = [rest], own = depthOf(lines[i]);
+    for (i++; i < end && depthOf(lines[i]) > own && !OWN_LINE.test(lines[i]); i++) said.push(lines[i]);
+    for (let p; i < end && note.pics.length < TRY_PICS && (p = TRY_PIC.exec(lines[i])); i++) note.pics.push(p[1].trim());
+    notes.push({ ...note, to: i, said: saidOf(said.join(" ")) });
+  }
+  return { end, notes };
+}
+const TRY_END = /^#{1,2}\s/;
 export function toTryOf(text) {
-  const lines = String(text ?? "").split("\n");
+  const lines = String(text ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
   const items = [];
   let inside = false;
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i].replace(/\r$/, "");
-    if (/^#{1,2}\s/.test(l)) { inside = TRY_HEAD.test(l.trim()); continue; }
+    const l = lines[i];
+    if (TRY_END.test(l)) { inside = TRY_HEAD.test(l.trim()); continue; }
     if (!inside) continue;
     const m = TRY_ITEM.exec(l);
-    if (m) items.push({ text: m[4].trim(), checked: m[2] !== " ", line: i });
+    if (!m) continue;
+    const checked = m[2] !== " ", note = checked ? null : tryBlock(lines, i).notes.pop();
+    items.push({ text: m[4].trim(), checked, line: i, failed: note ? { day: note.day, said: note.said, pics: note.pics } : null });
   }
   const unchecked = items.filter((x) => !x.checked).length;
-  return { items, total: items.length, unchecked };
+  return { items, total: items.length, unchecked, failed: items.filter((x) => x.failed).length };
 }
 
-// The text with To try item n (its place in toTryOf's items) set to checked (true) or not; line ends kept.
-// null when there's no such item: the caller reads the file again.
-export function withToTry(text, n, checked) {
+// toTryOf's answer with all else that stands in the section, for a screen that draws it in place of the text: each item has
+// before (what stands between the step before it, or the heading, and it) and more (its own block without its words and
+// without the note that `failed` is), and the answer has after (from the last step to the section's end). null: nothing.
+export function wholeTryOf(text) {
+  const t = toTryOf(text), lines = String(text ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
+  const said = (list) => { const s = [...list]; while (s.length && !s[0].trim()) s.shift(); while (s.length && !s.at(-1).trim()) s.pop(); return s.length ? s.join("\n") : null; };
+  // Between two steps that stand in two such sections: the rest of the one and the beginning of the other.
+  const inside = (from, to) => { let is = true; return lines.slice(from, to).filter((l) => { if (!TRY_END.test(l)) return is; is = TRY_HEAD.test(l.trim()); return false; }); };
+  let from = (t.items[0]?.line ?? 0) - 1;
+  while (from > 0 && !TRY_END.test(lines[from])) from--;
+  const items = t.items.map((x) => {
+    const { end, notes } = tryBlock(lines, x.line), note = x.failed ? notes.at(-1) : null, own = lines.slice(x.line + 1, end).filter((_l, i) => !note || x.line + 1 + i < note.from || x.line + 1 + i >= note.to);
+    const blanks = own.filter((l) => l.trim()).map((l) => /^\s*/.exec(l)[0]).reduce((a, b) => { let n = 0; while (n < a.length && a[n] === b[n]) n++; return a.slice(0, n); }, /^\s*/.exec(own[0] ?? "")[0]).length;
+    const before = said(inside(from, x.line));
+    from = end;
+    return { ...x, before, more: said(own.map((l) => l.slice(blanks))) };
+  });
+  const next = lines.findIndex((l, i) => i >= from && TRY_END.test(l));
+  return { ...t, items, after: items.length ? said(lines.slice(from, next < 0 ? lines.length : next)) : null };
+}
+
+// What a person wrote about a step, as the one line a card keeps: breaks, tabs and runs of blanks are one blank, control
+// signs go. Not cut: whoever takes the words says so when they're longer than SAID_MAX characters.
+export const SAID_MAX = 1000;
+export const saidOf = (line) => String(line ?? "").replace(/[\s\u0085]/g, " ").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").replace(/ {2,}/g, " ").trim();
+
+// The text with step n (its place in toTryOf's items) changed; null when there's no such step: the caller reads the
+// file again. box: "x", " " or null (as it is). clear: its "Didn't work" and those pictures' lines go. add: lines for the
+// end of its block, two blanks deeper than its sign. Every other line stays as it is, with its line end.
+function withStep(text, n, { box = null, clear = false, add = [] }) {
   const s = String(text ?? "");
-  const t = toTryOf(s);
-  const it = t.items[n];
+  const it = toTryOf(s).items[n];
   if (!it) return null;
-  const lines = s.split("\n");
-  const cr = lines[it.line].endsWith("\r");
-  const l = lines[it.line].replace(/\r$/, "");
-  const m = TRY_ITEM.exec(l);
-  if (!m) return null;
-  lines[it.line] = `${m[1]}${checked ? "x" : " "}${m[3]}${m[4]}${cr ? "\r" : ""}`;
-  return lines.join("\n");
+  // Each line with its own end; the last one's is what's left ("" or a bare \r).
+  const raw = s.split("\n");
+  const lines = raw.map((l, i) => { const t = l.replace(/\r$/, ""); return { t, end: l.slice(t.length) + (i < raw.length - 1 ? "\n" : "") }; });
+  const at = it.line, m = TRY_ITEM.exec(lines[at].t);
+  if (box !== null) lines[at].t = `${m[1]}${box}${m[3]}${m[4]}`;
+  let { end, notes } = tryBlock(lines.map((l) => l.t), at);
+  if (clear) for (const { from, to } of notes.reverse()) {
+    if (to === lines.length) lines[from - 1].end = lines[to - 1].end;
+    lines.splice(from, to - from);
+    end -= to - from;
+  }
+  if (add.length) {
+    const [, blanks, sign] = /^(\s*)([-*+])/.exec(m[1]);
+    const near = lines.slice(0, end).reverse().find((l) => l.end.endsWith("\n"))?.end ?? "\n";
+    const put = add.map((t) => ({ t: `${blanks}  ${sign} ${t}`, end: near }));
+    if (end === lines.length) { put[put.length - 1].end = lines[end - 1].end; lines[end - 1].end = near; }
+    lines.splice(end, 0, ...put);
+  }
+  return lines.map((l) => l.t + l.end).join("");
+}
+
+// The text with To try item n set to checked (true) or not; line ends kept. Ticking takes a "Didn't work" under it away,
+// and so does taking a tick off (one an older reader ticked over).
+export function withToTry(text, n, checked) {
+  return withStep(text, n, { box: checked ? "x" : " ", clear: Boolean(checked) || Boolean(toTryOf(text).items[n]?.checked) });
+}
+
+// The text with step n as one that didn't work: its box open, the note at the end of its block, in place of an older one.
+// day: "2026-12-27", by this Mac's calendar; said: the person's line, may be empty; pics: paths, four at most.
+export function withFailed(text, n, { day, said = "", pics = [] } = {}) {
+  const line = saidOf(said);
+  return withStep(text, n, { box: " ", clear: true, add: [`Didn't work (${day})${line ? `: ${line}` : ""}`, ...arr(pics).map(saidOf).filter(Boolean).slice(0, TRY_PICS).map((p) => `Picture: ${p}`)] });
+}
+
+// The text with that taken back: the note and its pictures' lines gone, the box as it was.
+export function withoutFailed(text, n) { return withStep(text, n, { clear: true }); }
+
+// The pictures a card's steps name, and a step without those that aren't there any more (gone: a Set of paths).
+export const picsOf = (text) => toTryOf(text).items.flatMap((x) => x.failed?.pics ?? []);
+export const picsLeft = (step, gone) => (step.failed ? { ...step, failed: { ...step.failed, pics: step.failed.pics.filter((p) => !gone.has(p)) } } : step);
+
+// How a "Didn't work" reads on a screen: { whole: the person's line, line: as much of it as three lines or so hold,
+// small: its day and pictures, "Today · 1 picture" }.
+const LINE_MAX = 260;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export function failedWords({ day = "", said = "", pics = [] } = {}, now = Date.now()) {
+  const dayOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const d = new Date(now), [y, m, n] = day.split("-");
+  const today = dayOf(d); d.setDate(d.getDate() - 1);
+  const when = day === today ? "Today" : day === dayOf(d) ? "Yesterday" : MONTHS[m - 1] ? `${Number(n)} ${MONTHS[m - 1]}${y === today.slice(0, 4) ? "" : ` ${y}`}` : day;
+  const whole = said || "Didn't work", all = [...whole];
+  return { whole, line: all.length > LINE_MAX ? `${all.slice(0, LINE_MAX).join("").trimEnd()}…` : whole, small: [when, pics.length ? plural(pics.length, "picture") : ""].filter(Boolean).join(" · ") };
 }
 
 // The board's finish column (where a card waits for you) from workspace.jsonc's "board": its "finish" when the
@@ -304,21 +446,6 @@ export function finishOf(board) {
   const columns = (Array.isArray(b.columns) && b.columns.length ? b.columns : BOARD_COLUMNS).map((c) => String(c).toLowerCase());
   const want = String(b.finish ?? "review").toLowerCase();
   return columns.includes(want) ? want : columns[columns.length - 1];
-}
-
-// A step's "- Didn't work (2026-12-27): what was said", looked for in the lines under it that are deeper than
-// its sign: { day, said }, or null. A card put away comes back when a step is marked so (putawayfacts.js).
-const DIDNT_WORK = /^\s*[-*+]\s+(?:\*\*)?didn['\u2019]t work(?:\*\*)?\s*\((\d{4}-\d\d-\d\d)\)/i;
-function failedNote(lines, at) {
-  const depth = (l) => /^[ \t]*/.exec(l)[0].replace(/\t/g, "    ").length;
-  let note = null;
-  for (let i = at + 1; i < lines.length; i++) {
-    const l = lines[i].replace(/\r$/, "");
-    if (!l.trim() || depth(l) <= depth(lines[at]) || TRY_ITEM.test(l)) break;
-    const m = DIDNT_WORK.exec(l);
-    if (m) note = { day: m[1], said: l.slice(m[0].length).replace(/^\s*:?\s*/, "").trim() };
-  }
-  return note;
 }
 
 // Each card file's name and text, one workspace's tasks/ ($1) at once: a record separator (\036) before each
@@ -345,14 +472,9 @@ export function reviewItem(ws, name, file, text, finish = "review", { wsName = "
   const id = idOf(head, name);
   const title = headField(head, "title") || firstLine || id;
   const t = toTryOf(text);
-  const words = t.total ? `${t.unchecked} of ${t.total} To try unchecked` : "no To try steps";
-  const lines = text.split("\n");
-  const toTryItems = t.items.map(({ text: x, checked, line }) => {
-    const failed = checked ? null : failedNote(lines, line);
-    return { text: x, checked, ...(failed ? { failed } : {}) };
-  });
-  return { workspace: ws, wsName, wsColor, key: `card:${ws}/${id}`, id, title, file, toTryUnchecked: t.unchecked, toTryTotal: t.total,
-    toTryItems, text: `${id} ${title} — ${words}` };
+  const words = t.total ? `${t.unchecked} of ${t.total} To try unchecked${t.failed ? `, ${t.failed} didn't work` : ""}` : "no To try steps";
+  return { workspace: ws, wsName, wsColor, key: `card:${ws}/${id}`, id, title, file, toTryUnchecked: t.unchecked, toTryTotal: t.total, toTryFailed: t.failed,
+    toTryItems: t.items.map(({ text: x, checked, failed }) => ({ text: x, checked, failed })), text: `${id} ${title} — ${words}` };
 }
 
 // What a card file's text says about a Not now on the card (key): its Review item; false: it isn't in the
@@ -387,7 +509,7 @@ const PUBLIC = {
   agents: ["workspace", "agent", "agentName", "findingId", "task", "home", "title", "by", "reason", "next", "due"],
   allow: ["workspace", "name", "part", "global", "detail"],
   specs: ["workspace", "id", "kind", "title", "reason", "count"],
-  review: ["workspace", "id", "title", "file", "toTryUnchecked", "toTryTotal", "toTryItems"],
+  review: ["workspace", "id", "title", "file", "toTryUnchecked", "toTryTotal", "toTryFailed", "toTryItems"],
   prs: ["workspace", "card", "number", "url", "title", "reason"],
 };
 export function inboxJson({ scope, workspaces, sections, notes = [] }) {

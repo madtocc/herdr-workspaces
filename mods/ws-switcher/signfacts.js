@@ -2,7 +2,7 @@
 // the same bytes from the text it shows, so what was shown and what was signed are one thing.
 //
 //   herdr-phone answer 1          what it's for, and the version
-//   do accept                     accept, decline, changes, answers (the last one only for a spec)
+//   do accept                     accept, decline, changes; only for a spec: answers, and of a criterion checked by hand: holds, fails
 //   of spec                       spec, decision
 //   ws acme                       the workspace
 //   item acme/invite-links        the spec or decision
@@ -10,8 +10,9 @@
 //   phone p0123456789             its id on this Mac's list
 //   at 1766480580000              when, in milliseconds by this Mac's clock
 //   n 0123456789abcdef            new for each press, and used once
-//   text <64 hex>                 SHA-256 of the whole file as it was shown (not for answers)
-//   said <base64>                 only for changes: the sentence
+//   text <64 hex>                 SHA-256 of the whole file as it was shown (not for answers, holds and fails)
+//   check 3 <64 hex>              only for holds and fails: the criterion's number, and its sum as it was shown
+//   said <base64>                 only for changes and fails: the sentence
 //   q 3 <64 hex> A <base64>       only for answers, one a question by rising number: its number, the sum of the question as
 //                                 it was shown, the letter picked or -, the words written or -
 //
@@ -25,7 +26,10 @@ export const SAID_LONGEST = 4000;  // of a sentence, as a string counts them (UT
 export const NUMBER = /^[0-9a-f]{16}$/;
 const FIRST = "herdr-phone answer 1";
 const SUM = /^[0-9a-f]{64}$/;
-const DOES = { spec: ["accept", "decline", "changes", "answers"], decision: ["accept", "decline", "changes"] };
+const DOES = { spec: ["accept", "decline", "changes", "answers", "holds", "fails"], decision: ["accept", "decline", "changes"] };
+const SAYS = ["changes", "fails"]; // with a sentence
+// Whether it's what a person found when they checked a criterion by hand.
+export const byHand = (doing) => doing === "holds" || doing === "fails";
 const FIELDS = ["do", "of", "ws", "item", "mac", "phone", "at", "n"];
 
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
@@ -44,8 +48,10 @@ export const textSum = (bytes) => sha(bytes);
 // The sum of one question, from what a phone gets of it: { text, why, recommended (a letter), options: [{ letter, text }] }.
 // Each part is its length in bytes, a colon, the bytes and an LF. Only the question, so that its agent may go on writing
 // elsewhere in the spec.
-export function questionSum(q) {
-  const parts = [q?.text, q?.why, q?.recommended, ...(q?.options ?? []).flatMap((o) => [o?.letter, o?.text])];
+export const questionSum = (q) => partsSum([q?.text, q?.why, q?.recommended, ...(q?.options ?? []).flatMap((o) => [o?.letter, o?.text])]);
+// The sum of a criterion that waits for a check by hand, the same way: { n, text, left: what's left to check }.
+export const checkSum = (c) => partsSum([c?.n, c?.text, ...(c?.left ?? [])]);
+function partsSum(parts) {
   return sha(Buffer.concat(parts.flatMap((p) => { const b = Buffer.from(String(p ?? ""), "utf8"); return [Buffer.from(`${b.length}:`), b, Buffer.from("\n")]; })));
 }
 
@@ -54,7 +60,7 @@ const line = (v, most) => typeof v === "string" && v.length > 0 && v.length <= m
 const sentence = (s) => typeof s === "string" && s.length > 0 && s.length <= SAID_LONGEST && s === s.trim() && !/(?!\n)\p{Cc}/u.test(s);
 const whole = (n) => Number.isSafeInteger(n) && n > 0;
 
-// The bytes of a message: parts { do, of, ws, item, mac, phone, at, n } and text (a sum), said, or answers:
+// The bytes of a message: parts { do, of, ws, item, mac, phone, at, n } and text (a sum), check: { n, sum }, said, or answers:
 // [{ n, sum, letter, note }]. Null when they don't make one.
 export function messageOf(parts) {
   const p = parts ?? {};
@@ -72,9 +78,10 @@ export function messageOf(parts) {
       last = a.n;
     }
   } else {
-    if (!SUM.test(p.text)) return null;
-    out.push(`text ${p.text}`);
-    if (p.do === "changes") { if (!sentence(p.said)) return null; out.push(`said ${encode(p.said)}`); }
+    const c = p.check;
+    if (byHand(p.do) ? !whole(c?.n) || !SUM.test(c.sum) : !SUM.test(p.text)) return null;
+    out.push(byHand(p.do) ? `check ${c.n} ${c.sum}` : `text ${p.text}`);
+    if (SAYS.includes(p.do)) { if (!sentence(p.said)) return null; out.push(`said ${encode(p.said)}`); }
   }
   const b = Buffer.from(`${out.join("\n")}\n`, "utf8");
   return b.length <= LONGEST ? b : null;
@@ -95,8 +102,8 @@ export function partsOf(bytes) {
       return q === "q" && more === undefined ? { n: Number(n), sum, letter: letter === "-" ? null : letter, note: words } : null;
     });
   } else {
-    p.text = take("text");
-    if (p.do === "changes") p.said = decode(unbase64(take("said")) ?? Buffer.from([0xff]));
+    if (byHand(p.do)) { const [n, sum] = (take("check") ?? "").split(" "); p.check = { n: Number(n), sum }; } else p.text = take("text");
+    if (SAYS.includes(p.do)) p.said = decode(unbase64(take("said")) ?? Buffer.from([0xff]));
   }
   return !lines.length && messageOf(p)?.equals(b) ? p : null;
 }

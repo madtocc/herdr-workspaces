@@ -7,6 +7,7 @@
 //             the person changed is never thrown away. kept: it was there before this attempt.
 import { boardOf, split, field, folderPath } from "./boardplan.js";
 import { cardStarter } from "./startcard.js";
+import { holdBy, engineBy } from "./cardhold.js";
 import { withFields, nextId, wsDir, tilde } from "./automations.js";
 import { loadScripts, isSetUp } from "./treescripts.js";
 import { toTryOf } from "./inboxfacts.js";
@@ -42,7 +43,9 @@ export class CardWork {
     const { home, exec, presetsFor } = work;
     this.io = { home, exec, readTextFile: (p) => work.files.readTextFile(p), writeTextFile: (...x) => work.files.writeTextFile(...x) };
     this.starter = cardStarter({ ...this.io, presetsFor, appHome: () => work.appHome?.() ?? "", isThere: (p) => work.has('[ -e "$1" ]', p), platform: () => work.platform(),
-      launcher: () => work.launcher(), knownAgents: async () => [], specInfo: async () => null });
+      launcher: () => work.launcher(), knownAgents: async () => [], specInfo: async () => null,
+      // The card's lock, which the board and phones take too, and whether another agent is on it.
+      hold: holdBy({ exec, file: () => `${work.appHome?.() ?? ""}/mods/ws-switcher/bin/herdr-ws-once`, none: () => work.platform() === "windows" }, "assistant"), ...engineBy(exec) });
     this.gone = new Map(); // attempt -> since when its card is missing
   }
   def(ws) { return (this.w.defs() ?? []).find((d) => d?.id === ws && !d.error) ?? null; }
@@ -63,6 +66,8 @@ export class CardWork {
     const goOn = card && card.col !== this.board(def.id).columns.at(-1) && folderPath(def, card.folder, this.w.home()) === folder;
     // Not when this card's worktree had it already: it runs once in each.
     if (setup.line && !setup.allowed && !(goOn && card.worktree && await isSetUp(this.io, card.worktree.replace(/^~(?=\/)/, this.w.home())))) throw new Error(`The setup script for ${repo.name} was changed outside the Worktrees screen. Allow it there first.`);
+    // The agent the task had when Start was pressed: one that's on the card since then is somebody else's.
+    asked.had = { terminal: row.run?.terminal ?? null, tab: row.run?.tab ?? null };
     return goOn ? { ...was, kept: true } : null;
   }
 
@@ -109,18 +114,23 @@ export class CardWork {
   // The start itself, after check(). run(folder, argv): makes the terminal, and answers its address.
   async launch(a, row, asked, folder, run) {
     const def = this.def(asked.ws), live = { on: true };
-    let card = null, place = {}, terminal = null;
+    let card = null, place = {};
     this.beating(a, row, live);
     try {
-      const made = await this.make(a, row, asked, folder), task = made.task;
-      card = made.card;
-      await this.note(a, row, { card, step: "card" });
-      const tree = task.worktree ? await this.w.has('[ -d "$1" ]', String(task.worktree).replace(/^~(?=\/)/, this.w.home())) : false;
-      await this.starter.startCard({ def, task, worktree: !tree,
+      // A new card is this task's alone. One that's there is written only once its lock is this start's (held).
+      const make = async () => {
+        const made = await this.make(a, row, asked, folder), at = made.task.worktree;
+        card = made.card;
+        await this.note(a, row, { card, step: "card" });
+        return { task: made.task, worktree: !(at && await this.w.has('[ -d "$1" ]', String(at).replace(/^~(?=\/)/, this.w.home()))) };
+      };
+      const was = row.run.card, first = was ? { task: { id: was.id, file: was.file } } : await make();
+      const { terminal } = await this.starter.startCard({ def, ...first, had: asked.had ?? {}, ...(was && { held: make }), label: row.run.tab ? `tab:${row.run.tab}` : null,
         onStep: async (step, what) => { if (what?.worktree) place = what; if (step !== "card") { card = { ...card, ...place }; await this.note(a, row, { card, step }); } },
-        launch: async ({ folder: at, argv, first }) => { terminal = await run(at, [...argv, ...(first?.trim() ? [first.trim()] : [])]); return { terminal, tab: row.run.tab }; },
+        launch: async ({ folder: at, argv, first }) => ({ terminal: await run(at, [...argv, ...(first?.trim() ? [first.trim()] : [])]), tab: row.run.tab }),
         // The agent runs by now: a card that can't say so is no failed start, and whoever follows sees what became of it.
-        update: async (t, fields) => { try { card = { ...card, mark: markOf(await this.write(t.file, (old) => withFields(old, fields))) }; } catch (e) { this.w.log(`${row.run.id}'s card: ${String(e?.message ?? e)}`); } } });
+        // Its lock then stays on that agent (false).
+        update: async (t, fields) => { try { card = { ...card, mark: markOf(await this.write(t.file, (old) => withFields(old, fields))) }; } catch (e) { this.w.log(`${row.run.id}'s card: ${String(e?.message ?? e)}`); return false; } } });
       return { terminal, card, step: null };
     } catch (e) {
       const why = String(e?.message ?? e).replace(/\.+$/, "");

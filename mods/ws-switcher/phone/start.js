@@ -16,7 +16,12 @@
 // For its first ten seconds a session is looked at four times a second (startlook.js), on a connection of its own. The line
 // that asked hears what's new. One that ended by then is taken away again, and the start was none.
 //
-// ~/.herdr/phone/sets.jsonl keeps the text and its signature, with the task's sum in it and never the task. The task is in
+// A start on a card (cardrun.js) is under the card's lock from before it's read until the card names its agent, and has steps before the
+// agent: its worktree, then the project's script, or `ready` when it has neither. Each is on the disk before it's done. One that ended in those is
+// `never`, because no agent was asked for; from `run` on the label decides. After each everything is compared once more, for the folder
+// that's there then. What Git or the script does may outlive this program: until it ended, the next one says that it runs.
+//
+// ~/.herdr/phone/sets.jsonl keeps the text and its signature, with the task's sum in it and never the task, and whose a card's lock is. The task is in
 // ~/.herdr/phone/tasks/<phone>-<act> until the launcher has read it, so no list of the Mac's programs shows it there. No task, no
 // path and no word of the engine goes into worker.log.
 
@@ -25,14 +30,16 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { unbase64, LONGEST } from "../signfacts.js";
-import { partsOf, otherVersion, TASK_LONGEST } from "../startsigned.js";
+import { partsOf, otherVersion, cardOf, TASK_LONGEST } from "../startsigned.js";
 import { labelsOf, startOf } from "../phonestartfacts.js";
 import { agentArgv } from "../agentargv.js";
 import { withPictures } from "../picfacts.js";
 import { no as stop } from "./homes.js";
+import { plain } from "./acts.js";
 import { keyOf } from "./book.js";
 import { Wire } from "./wire.js";
 import { mask } from "./secret.js";
+import { Held } from "../cardhold.js";
 import { lookOf, saidOf } from "./startlook.js";
 
 const FOR = 300000, AHEAD = 60000;       // how old a start may be, and how far ahead of this Mac's clock
@@ -40,10 +47,15 @@ const TEXT = Math.ceil(LONGEST / 3) * 4; // the longest it may be, in base64
 const ANSWER = 2000;    // the longest a phone waits for an answer
 const EARLY = 1500;     // from the run: how long an answer waits for one that ends at once
 const LOOKS = 10000, EACH = 250; // for how long, and how often, a new session is looked at
+const COMING = 1500;    // how long the session of another start on the same card may take to be there
+const NAMED = 1500;     // how long an answer waits for the card to be written
 const NEWS = 40;        // how often it's looked whether the lists have it
 const LEFT = 60000;     // a task or a preset's copy nobody read by then goes: a shell may take a while to begin
 const SHARE = 2000;     // ms for a folder's own answer
 const AGAIN = 5;        // how often all of it is read again because a file changed meanwhile
+
+const SLOW = ["tree", "setup"];           // steps with a time of their own; to a phone all others are `begins`
+const ASKS = ["yes", "unknown", "never"]; // whether an agent asks before it acts, the best first
 
 const no = (why, more) => ({ is: "no", why, ...more });
 const nameOf = ({ phone, act }) => `${phone} ${act}`;
@@ -58,11 +70,12 @@ export class Start {
   // used(number): whether a check of an account had it. refuses(phone id): why it may not come in, or null. chat: chatlive.js. look: startlook.js's. times, shell: for a test.
   constructor({ reads, starts, presses, socket, book, dir, refuses, used = () => false, chat = null, look = lookOf, now = Date.now, log = () => {}, times = {}, shell = null }) {
     Object.assign(this, { reads, starts, presses, socket, book, dir, refuses, used, chat, lookOf: look, now, log, shell, times: { answer: ANSWER, early: EARLY, looks: LOOKS, each: EACH, ...times } });
-    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), judged: new WeakSet(), stopped: false, pictures: null, shut: null }); // pictures: picput.js, shut(id, made): whether a phone closed it (close.js), both put there by the worker
+    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), waits: new Map(), judged: new WeakSet(), stopped: false, pictures: null, shut: null, adds: null, locks: null, owes: null }); // pictures: picput.js, shut(id, made): whether a phone closed it (close.js), adds(ws id, a task's sum): back.js, locks: { whose(ws id, a task's sum): back.js, take(ws id, card): cardstarts.js }, owes: owes.js, all put there by the worker
     // Whether a signature is this phone's for these bytes: (phone, bytes, sig) => null or why not (startsig.js). Without it
     // no signature counts, and what needs one can't start.
     this.verify = null;
-    // What a phone may start, by the word `do`: find(def, parts, phone) as starts.one() answers (still() may be left out), and after(parts, session, phone).
+    // What a phone may start, by the word `do`: find(def, parts, phone) as starts.one() answers (still() may be left out), and after(parts, session, phone). One with a lock (cardrun.js) has
+    // lock(run), holds(run, def, found), prepare(run, found), owe(run, found, tab), card(press, card), and for what outlives a program runsOn(press), lets(press), keeps(press, more), kept(press) and tidy() besides.
     this.more = new Map([["start", { find: (def, p) => this.starts.one(def, p.who, p.place, { model: word(p.model), effort: word(p.effort) }) }]]);
     presses.judge("start", (x) => this.says(x));
     this.gate.add("start", "one", (phone, a, line, [ws]) => this.start(phone, a, ws, line)).add("start_did", "one", (phone, a, line, [ws]) => this.did(phone, a, ws, line));
@@ -92,7 +105,7 @@ export class Start {
     const brings = { sums: p.pics === "-" ? [] : p.pics.split(","), pics: pics ?? [] }, lacks = this.presses.of(id) ? [] : this.brought(phone.id, ws.id, brings).lacks;
     if (lacks.length) return no("pictures", { pics: lacks });
     const typed = p.task === "-" ? "" : task;
-    const done = this.presses.once(id, ["start", text], (x) => this.make({ x, p, text, task: typed, brings, sig: signed ? sig : null, signed, key, kind, phone, lines: new Map(), wakes: new Set(), says: { is: "running" }, ranAt: null, over: false }));
+    const done = this.presses.once(id, ["start", text], (x) => this.make({ x, p, text, task: typed, brings, sig: signed ? sig : null, signed, key, kind, phone, lines: new Map(), wakes: new Set(), says: { is: "running", ...(kind.lock && { step: p.way.startsWith("new ") ? "tree" : "begins", since: this.now() }) }, ranAt: null, over: false, card: kind.lock ? cardOf(p.card).name : null }));
     done.then((r) => { if (r.is === "no") this.log(`${phone.id}: a start didn't count: ${r.why}`); }, () => {});
     const run = this.runs.get(nameOf(id));
     return run?.text === text ? this.heard(run, line, until, done) : this.final(id, await done);
@@ -109,6 +122,9 @@ export class Start {
     if (p.pics !== "-" && pics.length !== p.pics.split(",").length) return "pictures";
     if (task !== null && typeof task !== "string") return "text";
     if (p.task === "-") return task?.trim() ? "text" : null;
+    // The Mac's own message isn't sent: it's compared once it's made. That of slices never is.
+    if (p.do === "build" && task !== null) return "text";
+    if (this.more.get(p.do)?.lock && task === null) return null;
     if (!task?.isWellFormed() || !task.trim() || task.includes("\0")) return "text";
     if (Buffer.byteLength(task) > TASK_LONGEST) return "long";
     return crypto.createHash("sha256").update(task).digest("hex") === p.task ? null : "text";
@@ -124,38 +140,68 @@ export class Start {
     let r = null;
     try {
       r = await this.tries(run);
-      if (r?.is === "no") x.more = { ...(r.said !== undefined && { said: r.said }), ...(r.code !== undefined && { code: r.code }), ...(r.open !== undefined && { open: r.open }), ...(r.pics && { pics: r.pics }) };
+      if (r?.is === "no") x.more = { ...(r.said !== undefined && { said: r.said }), ...(r.code !== undefined && { code: r.code }), ...(r.open !== undefined && { open: r.open }), ...(r.pics && { pics: r.pics }), ...Object.fromEntries(["held", "status", "late"].filter((k) => r[k] !== undefined).map((k) => [k, r[k]])) };
+      if (r?.is === "no" && ["tree", "script"].includes(r.why)) run.kind.keeps?.(x, x.more);
       return r;
     } catch (e) {
       // Once it's begun no error may say that it wasn't: a word would make the press one that never counted.
-      if (x.state !== "begun") throw e;
+      // But for one with a step before its agent: none runs, and it was told to stop.
+      if (x.state !== "begun" || (e?.word && before(x))) throw e;
       this.log("a start that was begun:", e?.kind ?? e?.code ?? e?.name);
       return null;
     } finally {
       run.wire?.close();
       run.over = true;
+      // When it isn't known whether one runs, the card's lock ends by itself.
+      // While a script runs on without this program it stands on the script.
+      if (run.lock && !run.left && (r?.is === "no" || x.state !== "begun" || before(x))) run.locked.then(() => run.lock.free());
       // Behind presses.js, which notes the end first.
       setImmediate(() => { this.runs.delete(k); if ([...run.lines.values()].some((said) => said !== null)) this.told(run); });
     }
   }
   async tries(run) {
-    const { x, p, phone } = run;
+    const { x, p, phone, kind } = run, own = Boolean(kind.lock);
     if (!this.clockOk(p)) return no("clock");
     this.on(x.ws);
     if (await this.reads.engine.known() !== "running") return no("engine");
     try { run.wire = await new Wire(this.socket() ?? "").connect(); } catch { return no("engine"); }
+    run.locked = Promise.resolve();
+    const held = own ? await kind.lock(run) : run.task && this.locks ? await this.holds(run) : null;
+    if (held) return held;
     const as = (v, now, list) => v === (now ?? "-") || (list ?? []).includes(v);
-    let def, f;
+    let def, f, made = null;
     // Reading it takes a while. When one of its files isn't what it was at the end of that, all of it is read again.
     for (let i = 0; !f || f.still?.() === false; i++) {
       if (i === AGAIN) return no("changed");
       def = this.on(x.ws);
-      f = await run.kind.find(def, p, phone);
-      if (f.why) return no(f.why, f.open !== undefined && { open: f.open });
+      const theirs = own ? await kind.holds(run, def) : null;
+      if (theirs) return theirs;
+      f = await kind.find(def, p, phone, { made });
+      if (f.why) return no(f.why, { ...(f.open !== undefined && { open: f.open }), ...(f.status !== undefined && { status: f.status, said: f.said }) });
       const { row } = f;
-      if (row.sum !== p.sum || row.asks !== p.asks || !as(p.model, row.model, row.models) || !as(p.effort, row.effort, row.efforts) || (run.task && row.task === "after") || (run.brings.pics.length && !row.pics)) return no("changed");
+      // A worktree made for it may ask more than the folder that was looked at: that's no worse than what was signed.
+      if (row.sum !== p.sum || (made === null ? row.asks !== p.asks : ASKS.indexOf(row.asks) > ASKS.indexOf(p.asks)) || !as(p.model, row.model, row.models) || !as(p.effort, row.effort, row.efforts) || (run.task && row.task === "after") || (run.brings.pics.length && !row.pics)) return no("changed");
       if (row.sign && !run.signed) return no("signature");
       if (!(await this.stands(f.place.at))) return no("place");
+      if (own) {
+        if (!run.task && crypto.createHash("sha256").update(f.text).digest("hex") !== p.task) return no("text");
+        run.task ||= f.text;
+        const has = await kind.holds(run, def, f);
+        if (has) return has;
+        let r;
+        try {
+          r = await kind.prepare(run, f);
+          // From the next line on the lock counts without this program: one that ends here is found by the disk, and its lock freed.
+          if (!r && x.state !== "begun") this.step(run, f, "ready");
+        } catch (e) { if (e instanceof Held) return no("held", { held: this.heldBy(e) }); if (e?.syscall) return no("write"); throw e; }
+        if (r?.is) return r;
+        if (r) {
+          // Git or a script may have run for minutes. The engine has nothing to say on a connection that asks nothing, and one that's silent is closed (wire.js SILENT).
+          if (!(await this.joins(run))) return no("engine");
+          made = r.made; f = null; i = -1; continue;
+        }
+      }
+      try { await run.lock?.run(`tab:${run.tab ??= newId("tb")}`); } catch (e) { return !own ? no("held", { open: null }) : e instanceof Held ? no("held", { held: this.heldBy(e) }) : no("write"); }
     }
     // From here to the call that runs it nothing waits, so nobody can change or switch off anything in between. What the
     // launcher reads of a preset later, behind the shell's own start, is a copy of the text that was compared here.
@@ -163,30 +209,35 @@ export class Start {
     run.app = row.app;
     const { files, lacks } = this.brought(x.phone, x.ws, run.brings, true);
     if (lacks.length) return no("pictures", { pics: lacks });
-    run.given = withPictures(row.app, run.task, files);
-    const space = this.reads.sessions.spaceFor(def, place.at) ?? newId("sp"), labels = labelsOf({ ws: x.ws, phone: x.phone, act: x.act, name: row.name, space, tab: newId("tb") });
+    const more = run.task && !own ? this.adds?.(x.ws, p.task) : null; // a card's steps that nobody was there for (back.js): their pictures go along, and the card names who has them
+    run.given = withPictures(row.app, run.task, [...files, ...(row.pics ? more?.files ?? [] : [])]);
+    const space = this.reads.sessions.spaceFor(def, place.at) ?? newId("sp"), labels = labelsOf({ ws: x.ws, phone: x.phone, act: x.act, name: row.name, space, tab: run.tab ?? newId("tb") });
+    run.begun = more && ((it) => more.begun(it, row.name));
     const file = `${this.tasks}/${x.phone}-${x.act}`, { argv, task: whole, checked } = f.launch(run.given), at = launcherIn(argv), copy = `${file}.preset`;
-    // The launcher hands it to these four as it has to be. For any other program a dash in front would be a flag, and a !
-    // may be a line for its shell.
-    const task = /^[-!]/.test(whole) && (at < 0 || !["claude", "codex", "agy", "pi"].includes(row.app)) ? ` ${whole}` : whole;
+    // The launcher hands it to these four as it has to be.
+    const task = at < 0 || !["claude", "codex", "agy", "pi"].includes(row.app) ? plain(whole) : whole;
     let begun = false;
     try {
-      const own = at < 0 ? [] : [...(checked !== undefined ? ["--checked", copy] : []), ...(task ? ["--task-file", file] : [])];
-      const cmd = at < 0 ? (task ? [...argv, task] : argv) : [...argv.slice(0, at + 1), ...own, ...argv.slice(at + 1)];
-      if (own.includes("--checked")) this.keep(copy, checked);
-      if (own.includes("--task-file")) this.keep(file, task);
+      const words = at < 0 ? [] : [...(checked !== undefined ? ["--checked", copy] : []), ...(task ? ["--task-file", file] : [])];
+      const cmd = at < 0 ? (task ? [...argv, task] : argv) : [...argv.slice(0, at + 1), ...words, ...argv.slice(at + 1)];
+      if (words.includes("--checked")) this.keep(copy, checked);
+      if (words.includes("--task-file")) this.keep(file, task);
       this.on(x.ws);
-      const shut = this.refuses(x.phone);
-      if (shut && shut !== "removed") throw stop("failed", "the phones are shut out");
-      if (shut || keyOf(this.book, x.phone) !== run.key) return no("phone");
-      if (!this.clockOk(p)) return no("clock"); // the Mac may have slept in the middle
+      const shut = this.barred(run);
+      if (shut) return shut;
+      if (!SLOW.includes(x.step) && !this.clockOk(p)) return no("clock"); // the Mac may have slept in the middle. A worktree and its script have their own time
       if (run.wire.over || this.stopped) return no("engine");
-      this.presses.begin(x, { was: null, to: null, by: { text: run.text, ...(run.sig !== null && { sig: run.sig }) }, look: { what: p.do, on: row.name, how: place.own ? null : place.name } });
+      more?.takes(labels["herdr.tab"]);
+      try {
+        if (own) kind.owe(run, f, labels["herdr.tab"]);
+        else if (more && run.lock && this.owes) run.owed = this.owes.add({ act: x.act, phone: x.phone, ws: x.ws, card: run.card, token: run.token, from: null, old: run.old, set: { terminal: null, tab: labels["herdr.tab"] }, was: {} });
+        this.step(run, f, "run");
+      } catch (e) { if (own && e?.syscall) return no("write"); throw e; }
       begun = true;
       if (files.length) this.pictures.sent(x.phone, x.ws, run.brings.pics);
       run.ranAt = clock();
       const params = { argv: agentArgv(cmd, { shell: this.shell ?? os.userInfo().shell, login: true, exit: true }), cwd: place.at, keep: true, no_parent: true, labels };
-      const asked = run.wire.call("terminal.run", params, (r) => (typeof r?.address === "string" && Number.isFinite(r.created_ms) ? { id: r.address, made: r.created_ms } : null));
+      const asked = run.wire.call("terminal.run", params, (r) => { run.pid = Number.isInteger(r?.pid) ? r.pid : null; return typeof r?.address === "string" && Number.isFinite(r.created_ms) ? { id: r.address, made: r.created_ms } : null; });
       let it = null;
       try { it = await asked; } catch (e) {
         // Its own no: nothing runs. No answer, or half a one, says nothing.
@@ -194,12 +245,57 @@ export class Start {
       }
       it ??= await this.found(run);
       if (!it) return null;
+      if (run.lock) run.locked = run.lock.agent(run.pid ?? this.reads.engine.terminals.get(it.id)?.pid ?? null, it.id).catch((e) => this.log("a card's lock:", e?.name));
       const r = await this.watch(run, it);
       if (r.is === "no") begun = false;
       return r;
-    } finally { if (!begun) for (const f of [file, copy]) this.gone(f); }
+    } finally {
+      if (!begun) for (const f of [file, copy]) this.gone(f);
+      more?.ends(begun);
+      if (run.owed) await (begun ? this.owes.leaves(run.owed) : this.owes.none(run.owed));
+    }
   }
+  // A new connection to the engine in place of the one the start has. False: nobody is there, or this program ends.
+  async joins(run) {
+    run.wire.close();
+    if (this.stopped) return false;
+    try { run.wire = await new Wire(this.socket() ?? "").connect(); } catch { return false; }
+    if (this.stopped) run.wire.close(); // stop() closed the one before
+    return !this.stopped;
+  }
+  // Its phone may not come in any more: what's said, or null.
+  barred({ x, key }) {
+    const shut = this.refuses(x.phone);
+    if (shut && shut !== "removed") throw stop("failed", "the phones are shut out");
+    return shut || keyOf(this.book, x.phone) !== key ? no("phone") : null;
+  }
+  // One step more, on the disk before it's done: tree, setup, ready, or run, the call to the engine itself. The others have that one alone, without a name.
+  step(run, f, name) {
+    const { x, p } = run, own = Boolean(run.kind.lock);
+    if (x.state === "begun") this.presses.step(x, name);
+    else this.presses.begin(x, { was: null, to: null, by: { text: run.text, ...(run.sig !== null && { sig: run.sig }), ...(own && { token: run.token, card: run.card }) }, look: { what: p.do, on: f.row.name, how: own ? f.way : f.place.own ? null : f.place.name, ...(own && { item: [f.task.id, f.task.title].filter(Boolean).join(" "), ...(p.do === "build" && { slices: p.slices.split(",") }) }) }, ...(own && { step: name }) });
+    if (own) this.tell(run, { is: "running", step: stepOf(name), since: this.now() });
+  }
+  heldBy(e) { return this.more.get("card").cards.saidOf(e); }
 
+  // One agent for a card: a task that its steps made takes the card's lock like any start on it (run.lock). Null: go on. Else what's
+  // said: somebody has it. The session of one that's just coming is waited for a moment.
+  async holds(run) {
+    const { whose, take } = this.locks, { x, p } = run, who = () => whose(x.ws, p.task), held = (t) => no("held", { open: t && this.gate.sessionAt(t.session, t.made) ? { session: t.session, made: t.made, ws: this.reads.sessions.at(t.session, t.made)?.ws ?? x.ws } : null });
+    for (const until = clock() + COMING; ; await sleep(150)) {
+      const c = who();
+      if (!c) return null;
+      if (c.by) return held(c.by);
+      try { run.token = newId(""); run.lock = await take(x.ws, c.card, run.token); Object.assign(run, { card: c.card, old: c.old ?? null }); } catch (e) {
+        if (!(e instanceof Held)) { this.log("a card's lock:", e?.message); return no("write"); }
+        const t = e.address ? this.reads.engine.terminals.get(e.address) : null;
+        if (t || this.stopped || clock() > until) return held(t && { session: t.id, made: t.made });
+        continue;
+      }
+      const by = who()?.by; // whoever had it before may have been done in between
+      return by ? held(by) : null;
+    }
+  }
   // Whether a folder is there and still that very one.
   async stands(at) {
     const look = async () => { try { const [real, s] = await Promise.all([fs.promises.realpath(at), fs.promises.stat(at)]); return real === at && s.isDirectory(); } catch { return false; } };
@@ -232,13 +328,18 @@ export class Start {
   // Answers { is: "in", … }, or { is: "no", … } once it's over already and gone.
   async watch(run, it) {
     const { x, task, given, phone } = run, { pics } = run.brings, { engine, sessions } = this.reads, wire = () => !run.wire.over;
-    let how = "begins", before = null, worked = false, listed = false, next = 0, there = true;
+    let how = "begins", before = null, worked = false, listed = false, next = 0, there = true, naming = null;
     const isIn = () => {
       listed = true;
       run.at = this.now();
-      if (run.p.do === "start") this.chat?.starts?.(it, run.app);
+      if (run.p.do !== "continue") this.chat?.starts?.(it, run.app);
       if (given) try { this.chat?.went({ id: phone.id, name: phone.name }, { id: it.id, made: it.made, conv: null }, { n: x.act, text: task, at: run.at, first: true, ...(pics.length && { pics }) }); } catch (e) { this.log("a start's first message:", e?.name ?? "?"); }
-      try { run.kind.after?.(run.p, it, phone); } catch (e) { this.log("after a start:", e?.name ?? "?"); }
+      // The card's lock is given back once the card names the agent. While that can't be written it stands on the agent.
+      try {
+        const named = run.begun?.(it);
+        if (run.owed) naming = within(run.locked.then(() => this.owes.runs(run.owed, it)), NAMED).then(() => { naming = null; });
+        else if (run.lock) Promise.all([named, run.locked]).then(([is]) => is !== false && run.lock.free());
+        run.kind.after?.(run.p, it, phone); } catch (e) { this.log("after a start:", e?.name ?? "?"); }
     };
     while (!this.stopped && clock() - run.ranAt < this.times.looks) {
       if (there && wire() && clock() >= next) {
@@ -263,11 +364,12 @@ export class Start {
       }
       // The app opens the session at once, so the list of its workspace has to have it.
       if (!listed && sessions.by.get(x.ws)?.some((r) => r.id === it.id && r.made === it.made)) isIn();
-      if (listed) this.tell(run, { is: "in", session: it.id, made: it.made, at: run.at, how });
+      if (listed && !naming) this.tell(run, { is: "in", session: it.id, made: it.made, at: run.at, how, ...this.cardSays(x) });
       if (listed && !(there && wire())) break; // it was taken away on the Mac, or the engine is gone: that isn't the start's any more
       await sleep(NEWS);
     }
     if (!listed) isIn(); // it runs, wherever it's listed
+    await naming;
     return { is: "in", now: { ...it, at: run.at, how } };
   }
   // Takes one away that's over: that terminal alone, by its address, its time and its label.
@@ -324,21 +426,29 @@ export class Start {
     }
   }
 
+  // For a start on a card: { card: what the card says of its agent }.
+  cardSays(x) {
+    const p = this.parts(x), kind = this.more.get(p?.do);
+    return kind?.lock ? { card: kind.card(x, cardOf(p.card).name) } : null;
+  }
   // The answer about one that's over, or was before this program began. r: what presses.js said of it, null: ask its entry.
   final(id, r) {
     const x = this.presses.of(id);
+    if (x?.state === "no" && !x.more) x.more = this.more.get("card")?.kept?.(x) ?? {};
     r ??= x?.state === "in" ? { is: "in", at: x.at, now: x.now } : x?.state === "no" ? no(x.why) : { is: x?.state === "void" ? "never" : "unsure" };
     if (r.is === "in") {
-      const t = x && this.terminal(x), was = x?.now ?? {}, at = was.at ?? r.at;
+      const t = x && this.terminal(x), was = x?.now ?? {}, at = was.at ?? r.at, card = x && this.cardSays(x);
       // With the engine away nobody can say that it ended: its sessions are there again with the next one.
-      if (!t && was.id && this.reads.engine.state !== "running") return { is: "in", session: was.id, made: was.made, at, how: was.how ?? "begins" };
-      if (!t?.live || (was.made && was.made !== t.made)) return { is: "in", session: null, made: null, at, how: null };
+      if (!t && was.id && this.reads.engine.state !== "running") return { is: "in", session: was.id, made: was.made, at, how: was.how ?? "begins", ...card };
+      if (!t?.live || (was.made && was.made !== t.made)) return { is: "in", session: null, made: null, at, how: null, ...card };
       const how = this.reads.engine.how?.(t), state = t.status?.state;
-      return { is: "in", session: t.id, made: t.made, at, how: how ?? (state === "blocked" ? "asks" : state ? "up" : was.how ?? "begins") };
+      return { is: "in", session: t.id, made: t.made, at, how: how ?? (state === "blocked" ? "asks" : state ? "up" : was.how ?? "begins"), ...card };
     }
     if (r.is === "no") return x?.state === "no" && x.why === r.why ? { ...no(r.why), ...x.more } : r;
+    // What it began runs on without the program that began it.
+    if (x?.state === "begun" && before(x)) return { is: "running", step: stepOf(x.step), since: x.at };
     // Begun, and whether it's there can't be looked up yet.
-    return r.is === "unsure" && x?.state === "begun" && this.reads.engine.state === null ? { is: "running" } : { is: r.is };
+    return r.is === "unsure" && x?.state === "begun" && this.reads.engine.state === null ? { is: "running", ...(x.step && { step: "begins", since: x.at }) } : { is: r.is, ...(r.is === "never" && SLOW.includes(x?.step) && { step: x.step }) };
   }
 
   async did(phone, { act }, ws, line) {
@@ -347,13 +457,22 @@ export class Start {
     if (run) return run.x.ws === ws.id ? this.heard(run, line, until) : { is: "never" };
     if (had?.what && had.what !== "start") return { is: "never" }; // it's another press's, so no start can have it
     if (had && ["begun", "in"].includes(had.state)) await within(this.reads.ready().catch(() => {}), this.times.answer - 200);
-    return this.final(id, await this.presses.did(id));
+    const r = this.final(id, await this.presses.did(id));
+    // This line hears how one ends that another program began.
+    if (had && r.is === "running" && before(had)) this.waits.set(nameOf(id), (this.waits.get(nameOf(id)) ?? new Set()).add(line));
+    return r;
   }
 
   // --- after a crash ---
 
   // Begun, and never ended here. "Not there" is no "never": it may have run and be gone.
   says(x) {
+    if (before(x)) {
+      const card = this.more.get("card");
+      if (card?.runsOn?.(x)) return { is: "unsure", later: true };
+      card?.lets?.(x);
+      return { is: "never" };
+    }
     if (this.reads.engine.state !== "running") return { is: "unsure", later: true };
     const t = this.terminal(x);
     return t ? { is: "in", now: { id: t.id, made: t.made } } : { is: "unsure" };
@@ -369,7 +488,12 @@ export class Start {
 
   // At the worker's start and every few seconds: those begun are judged as soon as the engine's list is there, once each, and tasks nobody read go.
   look() {
-    if (this.reads.engine.state === "running") for (const x of [...this.presses.known()?.values() ?? []]) if (x.what === "start" && x.state === "begun" && !x.going && !this.judged.has(x)) { this.judged.add(x); this.presses.settle(x); }
+    for (const x of [...this.presses.known()?.values() ?? []]) {
+      if (x.what !== "start" || x.state !== "begun" || x.going) continue;
+      if (before(x)) { this.presses.settle(x); if (x.state !== "begun") this.over(x); } // no engine says anything of these
+      else if (this.reads.engine.state === "running" && !this.judged.has(x)) { this.judged.add(x); this.presses.settle(x); }
+    }
+    this.more.get("card")?.tidy?.();
     let names = [];
     try { names = fs.readdirSync(this.tasks); } catch {}
     for (const n of names) {
@@ -377,8 +501,16 @@ export class Start {
       try { if (Math.abs(Date.now() - fs.statSync(file).mtimeMs) >= LEFT) this.gone(file); } catch {}
     }
   }
+  over(x) {
+    const lines = this.waits.get(nameOf(x)) ?? [];
+    this.waits.delete(nameOf(x));
+    if (this.gate.look().on.some((d) => d.id === x.ws)) for (const line of lines) if (!line.over) line.say({ event: "start", act: x.act, ...this.final(x, null) });
+  }
   stop() { this.stopped = true; for (const run of this.runs.values()) run.wire?.close(); }
 }
+// It ended in a step before the engine was asked for the agent.
+const before = (x) => Boolean(x?.step) && x.step !== "run";
+const stepOf = (name) => (SLOW.includes(name) ? name : "begins");
 // Where the launcher stands in a command, behind the assignments in front of it, or -1.
 function launcherIn(argv) {
   let i = argv[0] === "env" ? 1 : 0;

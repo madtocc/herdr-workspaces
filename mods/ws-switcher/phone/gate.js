@@ -15,7 +15,7 @@ const KINDS = ["none", "all", "one", "session"]; // and those of kind()
 // What an error may say. A sentence could hold a name, so its reason only goes to worker.log.
 const WORDS = new Set(["not_there", "too_long", "unreadable", "failed", "removed", "busy", "changed", "not_asked"]);
 // What each names: nothing, a workspace, or a conversation.
-const NUDGES = { workspaces: null, needs: null, home: null, sessions: "ws", specs: "ws", history: null, chat: "conv", files: "ws", changes: "ws", settings: "ws", alerts: null };
+const NUDGES = { workspaces: null, needs: null, home: null, sessions: "ws", specs: "ws", history: null, chat: "conv", files: "ws", changes: "ws", settings: "ws", alerts: null, board: "ws", boards: null, notes: "ws" };
 const ALWAYS = ["workspaces", "needs", "home", "sessions", "specs"]; // with every watch
 const APART = 500;        // ms between two nudges that say the same
 const AGAIN = 100;        // ms until it's asked again whether a phone may hear of a conversation
@@ -98,11 +98,12 @@ export class Gate {
   // says of args.session and args.made. after(line, ok, word, args, id): once the answer has left,
   // or didn't; word: "busy" when it never had its turn; id: the call's number, for what is sent after the answer. each: those to different sessions don't wait for each other.
   // follows: { what, key(args, found) }: the nudge its line hears after follow: true, and of which workspace or conversation.
-  add(name, kind, fn, after = null, each = false, follows = null) {
+  // writes: it changes something, so it's never run a second time for one call, whatever is switched off meanwhile.
+  add(name, kind, fn, after = null, each = false, follows = null, writes = false) {
     if (!(KINDS.includes(kind) || this.kinds.has(kind)) || typeof fn !== "function") throw new Error(`${name}: say what it reads (none, all, one, session or a kind that was told of)`);
     if (follows && (!Object.hasOwn(NUDGES, follows.what) || (NUDGES[follows.what] !== null && typeof follows.key !== "function"))) throw new Error(`${name}: say which nudge it follows, and of what`);
     if (this.by.has(name)) throw new Error(`${name}: there already`);
-    this.by.set(name, { kind, fn, after, each, follows });
+    this.by.set(name, { kind, fn, after, each, follows, writes });
     return this;
   }
   names() { return [...this.by.keys()]; }
@@ -173,7 +174,7 @@ export class Gate {
         // What was on when it began and isn't any more may be in it, by name.
         const then = this.look();
         if (c.kind === "one" && !then.on.some((d) => d.id === args.ws)) return said("not_there");
-        if (now.on.some((d) => !then.on.some((x) => x.id === d.id)) || (now.loose && !then.loose)) continue;
+        if (!c.writes && (now.on.some((d) => !then.on.some((x) => x.id === d.id)) || (now.loose && !then.loose))) continue;
       }
       if (word) return said(word);
       const b = message({ re: id, ok });

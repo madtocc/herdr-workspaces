@@ -28,6 +28,7 @@ import { Askings } from "./asking.js";
 import { Pace, FULL } from "./pace.js";
 import { Front, SHELLS } from "./front.js";
 import { sameAgent } from "./engine.js";
+import { isLauncher } from "./sessions.js";
 
 const SIZE = 2, PICTURE = 3, MARK = 4, TYPED = 5, REFUSED = 6, START = 8;
 const SEEN = 65, PRESS = 66, SHOWN = 67;
@@ -40,6 +41,8 @@ const STALE = 5000;           // no end of a picture for so long, with room to s
 const OLDER = 2000;           // lines
 const KNOWN = 5000;           // how long it may stay unknown whether a workspace is on
 const LAST = 2000;            // for a finished session's last screen
+const YOUNG = 15000;          // ms: so long after its start a session's agent may still be on its way
+const COMES = 5000;           // and so long whoever opens it waits for that
 const MARKS = 4096;
 const WATCH = 100;            // between two looks at a session that isn't open but has a mark
 const WATCHED = 8;            // sessions of one line that are looked at like that
@@ -116,9 +119,18 @@ class Live {
     await this.all.trial?.ready(this.wire.version);
     await this.wire.events((type) => { if (["finished", "removed", "lost", "restarted", "missed"].includes(type)) this.ended(type); else if (type === "status") { this.asked?.stir(); this.hears?.({ event: "status" }); } }, this.session);
   }
+  // In its first moments a started session has the shell or the launcher in front, and whatever is in front as it's opened counts
+  // for its agent: the agent itself would be another one then, and the phone would be told that the one before has ended. Who comes
+  // that early waits for it. A script that stays behind its shell is waited for in vain, and taken as it is.
+  async comes(is) {
+    const until = performance.now() + COMES, early = (t) => t.live && t.made === this.made && t.starts !== null && t.report === null && Date.now() - t.made < YOUNG && (t.agent === null || isLauncher(t.agent) || SHELLS.has(t.program));
+    while (early(is) && !this.over && performance.now() < until) { await new Promise((r) => setTimeout(r, 100)); is = await this.wire.get(this.session); }
+    return is;
+  }
   // What a call needs to know of it. is: the engine's word. named: the agent as the engine has it. One behind a wrapper, or
   // that began just now, only `ps` tells.
   async facts(is) {
+    is = await this.comes(is);
     if (!is.live || is.made !== this.made || is.pid === null) throw no("not_there");
     if (this.front?.pid !== is.pid) this.front = new Front(is.pid);
     const seen = is.agent === null || is.front === null ? await this.front.look() : null, agent = is.agent ?? seen?.agent ?? null;

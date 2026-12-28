@@ -110,9 +110,19 @@ export async function writeTextFile(file, text, expected) {
   await nfs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${hex(6)}.tmp`;
   // A shell run's log is yours only from the start: a script may print a token.
-  await nfs.writeFile(tmp, text, file.startsWith(`${runnerDir()}/logs/`) ? { mode: 0o600 } : undefined);
-  await nfs.rename(tmp, file);
+  const own = file.startsWith(`${runnerDir()}/logs/`) ? { mode: 0o600 } : {};
+  await nfs.writeFile(tmp, text, own);
+  if (expected === null) await placeNew(tmp, file, text, own);
+  else await nfs.rename(tmp, file);
   return null;
+}
+// A new file never goes over one that somebody made since it was looked: a rename would. A disk without links writes it in
+// place, where there's none.
+async function placeNew(tmp, file, text, own) {
+  try {
+    await nfs.link(tmp, file).catch((e) => { if (e?.code === "EEXIST") throw e; return nfs.writeFile(file, text, { ...own, flag: "wx" }); });
+  } catch (e) { throw e?.code === "EEXIST" ? new Error(`${file} changed`) : e; }
+  finally { await nfs.rm(tmp, { force: true }).catch(() => {}); }
 }
 
 // Resolves with the paths changed under dir the next time anything changes there.

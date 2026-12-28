@@ -164,11 +164,16 @@ export function touchesNotes(paths, root, ws) {
 
 // --- the card made from a note ---
 
-// The card's title and notes: the first line, then the rest of the note.
+// A title is one line: breaks, tabs, runs of blanks and signs nobody sees become one blank. One rule for a title typed on a phone
+// (phone/makes.js) and one out of a note.
+export const oneLine = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/g, " ").trim();
+
+// The card's title and notes: the first line, then the rest of the note. A first line that's too long for a title is cut
+// there, and stands whole at the start of the notes: the note goes, so what isn't on the card is lost.
 export function cardOf(body) {
-  const title = titleOf(body) || "Note";
+  const line = titleOf(body), title = oneLine(line) || "Note", cut = title.length > 120;
   const lines = String(body ?? "").split("\n");
   const first = lines.findIndex((l) => l.replace(/^\s*#+\s*/, "").trim());
-  const rest = first < 0 ? "" : lines.slice(first + 1).join("\n").trim();
-  return { title: title.length > 120 ? title.slice(0, 119).trimEnd() + "…" : title, notes: rest };
+  const rest = first < 0 ? "" : [...(cut ? [line] : []), ...lines.slice(first + 1)].join("\n").trim();
+  return { title: cut ? title.slice(0, 119).replace(/[\ud800-\udbff]$/, "").trimEnd() + "…" : title, notes: rest };
 }

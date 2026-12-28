@@ -143,6 +143,7 @@ import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, pauseEnds, lookFrom } from
 import { loadPause } from "./defs.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
+import { split, field, parentOf, withFields } from "./cardfields.js";
 import { cantBuild } from "./nobuildfacts.js";
 import { outcomeOf } from "./notif.js";
 import { parseSecretEnv, parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
@@ -265,6 +266,8 @@ export async function exists(path) {
 
 // --- copies of ws-board's (mods can't import across folders): keep them in step ---
 
+export { split, field, withFields };
+
 const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 // Today's date where you are (toISOString would give UTC's).
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -287,49 +290,6 @@ export function boardOf(def) {
     start: pick(b.start ?? "doing", columns[Math.min(2, columns.length - 1)]),
     finish: pick(b.finish ?? "review", columns[columns.length - 1]),
   };
-}
-
-export function split(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/.exec(text);
-  if (!m) return { head: [], body: text };
-  return { head: m[1] ? m[1].split(/\r?\n/) : [], body: text.slice(m[0].length) };
-}
-
-function unquote(raw) {
-  const v = raw.trim();
-  if (v.startsWith('"')) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
-  if (v.startsWith("'")) return v.slice(1, v.endsWith("'") ? -1 : undefined).replace(/''/g, "'");
-  const hash = v.search(/\s#/);
-  return (hash >= 0 ? v.slice(0, hash) : v).trim();
-}
-
-function quote(v) {
-  const s = String(v);
-  return /^[A-Za-z0-9_./~@(][^:#"'{}\[\]\n]*$/.test(s) && !/\s$/.test(s) && !/^(true|false|null|yes|no|on|off|-?[0-9.]+)$/i.test(s)
-    ? s : JSON.stringify(s);
-}
-
-export function field(head, key) {
-  const line = head.find((l) => l.startsWith(`${key}:`));
-  return line === undefined ? null : unquote(line.slice(key.length + 1));
-}
-
-export function withFields(text, fields, body) {
-  const parts = split(text);
-  const lines = [...parts.head];
-  for (const [k, v] of Object.entries(fields)) {
-    const i = lines.findIndex((l) => l.startsWith(`${k}:`));
-    if (v === null || v === undefined || v === "") { if (i >= 0) lines.splice(i, 1); continue; }
-    if (i >= 0) lines[i] = `${k}: ${quote(v)}`;
-    else lines.push(`${k}: ${quote(v)}`);
-  }
-  const rest = body === undefined ? parts.body : `\n${body.trim()}\n`;
-  return `---\n${lines.join("\n")}\n---\n${rest}`;
-}
-
-// A card file's parent: as the board reads it, or null.
-function parentOf(text) {
-  return typeof text === "string" ? field(split(text).head, "parent") || null : null;
 }
 
 // The next free card ID, the board's rule (idfacts.js): one more than the highest PREFIX-n in the folder,

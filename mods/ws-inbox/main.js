@@ -15,7 +15,8 @@
 //     on (a proposed decision or spec, a spec with open questions, one with checks by hand waiting); read when the
 //     screen shows, every minute while it's seen and when Specs changes something (workspaces.specs.changed)
 //   Cards in Review to try: each workspace's tasks/*.md in its board's finish column, with its ## To try steps;
-//     read when the screen shows and every 20 seconds while it's seen
+//     read when the screen shows, when one of them is written (the workspaces' folder is watched while the screen shows:
+//     a phone's tick is here within 2 s) and, whatever the watch said, every 20 seconds while it's seen
 // Each has its count; with nothing anywhere, one quiet "Nothing waiting on you". This workspace | Everywhere
 // chips pick the scope (Everywhere only, while no workspace is shown); Everywhere labels each row with its
 // workspace's mark and name.
@@ -48,8 +49,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input, Popup } from "gpui-base";
-import { agents, terminals, spaces, shared, setShared, theme, checking, window, run, home, appHome, hc, readTextFile, writeTextFile } from "herdr";
+import { agents, terminals, spaces, shared, setShared, theme, checking, window, run, home, appHome, hc, readTextFile, writeTextFile, watchFolder } from "herdr";
 import { exec } from "./posix.js";
+import * as fs from "fs/promises";
 import {
   ACT_KEY, STORE_KEY, RESTORES_KEY, buildItems, wsColorOf, ago, stamp, pushQueue,
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
@@ -57,7 +59,8 @@ import {
   quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT, SIDEBAR_NOTE,
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
 } from "./notif.js";
-import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, cardNow, cardKey, cardFiles, CARDS_SH, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection, macSection, headed } from "./inboxfacts.js";
+import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, cardNow, cardKey, cardFiles, CARDS_SH, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection, macSection, headed, picsOf, picsLeft } from "./inboxfacts.js";
+import { tryStep, tryCount } from "./trylook.js";
 // Always-on agents' active findings: the switcher's store publishes each agent's (alwaysfacts.js projectAgent items).
 import { STORE_KEY as ALWAYS_KEY } from "./alwaysfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
@@ -82,6 +85,7 @@ const switcherHere = () => Date.now() - Number(shared("workspaces.switcher.alive
 const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CARDS_EVERY = 20000;
+const MISSED_GAP = 5000; // a card is gone when two reads this far apart don't find it: a written file is read again at once
 const PHONES_EVERY = 2000;
 // Phone's page is there while its experiment is on (macOS): without it nothing gets in, and a row would lead nowhere.
 const phonesOn = () => settings()?.experimental?.phone === true && window()?.platform === "macos";
@@ -131,10 +135,13 @@ export default class Inbox extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
+    this.gonePics = new Set(); // pictures a step that didn't work names and that aren't there any more
     this.specs = {};      // workspace -> spec items (inboxfacts.js specItems)
     this.cards = {};      // workspace -> Review items (reviewItem)
     this.readAt = { specs: {}, cards: {} }; // workspace -> when last read
     this.busy = { specs: new Set(), cards: new Set() };
+    this.watch = null;    // the pending watch on the workspaces' folder, while the screen shows
+    this.watchAt = 0;     // when it was begun last
     this.phones = { rows: [], text: null, at: 0, busy: false, gone: new Set() }; // This Mac's rows; gone: dismissed here
     this.hover = null;    // the row under the pointer (its key)
     this.paged = null;    // the section "Show 20 more" / "Show 20 earlier" was last pressed on: { key, end } (longlistfacts.js)
@@ -167,7 +174,7 @@ export default class Inbox extends View {
     this.dataAt = { specs: {}, cards: {} }; // workspace -> when the rows it has were read
     this.over = [];           // lines for Not nows that are used up, as the last render found them
     this.ends = [];           // and as the last reads of cards and specs did (what left, seen by no render)
-    this.missed = { cards: {}, specs: {} }; // workspace -> what its last good read didn't find (putawayfacts.js lookAway)
+    this.missed = { cards: {}, specs: {} }; // workspace -> what its last good read didn't find (putawayfacts.js lookAway); cards: { at, ids }, by MISSED_GAP
     this.overAt = 0;
     this.writingOver = false;
     this.menu = null;         // Put away's menu: { key, section, item, rows }, as they were when it opened
@@ -195,12 +202,13 @@ export default class Inbox extends View {
     const back = showing && !this.showing;
     const left = !showing && this.showing;
     this.showing = showing;
-    if (left) { this.collapse(cx); this.menu = null; this.hiddenOpen = false; this.openWs.clear(); this.putNotes = {}; }
+    if (left) { this.collapse(cx); this.watch?.cancel?.(); this.watch = null; this.menu = null; this.hiddenOpen = false; this.openWs.clear(); this.putNotes = {}; }
     if (!showing) return;
     if (back) { this.handle.focus(); this.away = null; }
     const now = Date.now();
     const seen = window()?.visible !== false;
     const ids = this.scopeIds();
+    if (!this.watch && (back || now - this.watchAt >= CARDS_EVERY)) this.watchCards(cx); // before the cards are read
     if (back || now - this.phones.at >= PHONES_EVERY) this.readPhones(cx);
     if (back || !this.putRead || (shared(CHANGED_KEY)?.at ?? null) !== this.putSaid || (seen && now - this.putAt >= PUT_EVERY)) this.readPut(cx);
     this.writeOver(cx);
@@ -215,6 +223,29 @@ export default class Inbox extends View {
     // The bell's rows come from live state: drawn again when what they say changed, and "5m" stays true.
     const sig = this.bellSig();
     if (sig !== this.lastSig || now - (this.drawnAt ?? 0) > 30000) { this.lastSig = sig; this.drawnAt = now; cx.notify(); }
+  }
+
+  // Whoever writes a card's file: that workspace's cards are due, and the next beat reads them (once for a burst, and again
+  // when they were just being read). Where the folder can't be watched, CARDS_EVERY does.
+  watchCards(cx) {
+    const root = `${home()}/.herdr/workspaces`;
+    this.watchAt = Date.now();
+    let current;
+    try { current = this.watch = watchFolder(root); } catch { return; }
+    cx.spawn(async () => {
+      try {
+        for (;;) {
+          const paths = await current;
+          if (this.watch !== current) return;
+          current = this.watch = watchFolder(root);
+          for (const p of paths ?? []) {
+            const [id, folder] = String(p).startsWith(`${root}/`) ? String(p).slice(root.length + 1).split("/") : [];
+            if (!folder) for (const k in this.readAt.cards) this.readAt.cards[k] = 0; // the root or a workspace's folder itself: any card may have changed
+            else if (folder === "tasks") this.readAt.cards[id] = 0;
+          }
+        }
+      } catch { if (this.watch === current) this.watch = null; }
+    });
   }
 
   // What's hidden, read again. A read that a write overtook is dropped.
@@ -428,6 +459,9 @@ export default class Inbox extends View {
           if (!reviewItem(id, name, file, text, finish)) continue;
           // A card in review: its text as Herdr reads the file (what a tick compares and swaps against).
           const raw = await readTextFile(`${dir}/${name}`).catch(() => null);
+          for (const p of picsOf(raw)) {
+            if (await fs.exists(p.replace(/^~(?=\/)/, home())).catch(() => false)) this.gonePics.delete(p); else this.gonePics.add(p);
+          }
           const it = this.cardItem(id, name, raw, def);
           if (it) list.push(it);
         } catch {}
@@ -440,14 +474,15 @@ export default class Inbox extends View {
       this.dataAt.cards[id] = began;
       cx.notify();
       // What was put away for now and left Review.
+      const before = this.missed.cards[id], soon = Boolean(before) && began - before.at < MISSED_GAP;
       const left = await lookAtCards({
-        exec, missed: this.missed.cards[id],
+        exec, missed: soon ? null : before?.ids,
         marks: (await this.readSince("review", id, began)).filter((m) => m.file?.startsWith(`${dir}/`)),
         textOf: (m) => texts.get(m.file) ?? null,
         findCard: (m) => [...texts].find(([file, text]) => cardKey(id, file, text) === m.key)?.[1] ?? null,
         cardOf: (m, text) => cardNow(m.key, id, m.file, text, finish),
       });
-      this.missed.cards[id] = left.missed;
+      this.missed.cards[id] = soon ? { at: before.at, ids: new Set([...before.ids].filter((x) => left.missed.has(x))) } : { at: began, ids: left.missed };
       this.ends.push(...left.lines);
     });
   }
@@ -456,7 +491,7 @@ export default class Inbox extends View {
   cardItem(id, name, raw, def = defOf(id)) {
     if (typeof raw !== "string" || !def) return null;
     const it = reviewItem(id, name, `${home()}/.herdr/workspaces/${id}/tasks/${name}`, raw, finishOf(def.board), { wsName: def.name, wsColor: wsColorOf(def, shared("workspaces.defs") ?? []) });
-    return it ? { ...it, name, raw } : null;
+    return it ? { ...it, toTryItems: it.toTryItems.map((x) => picsLeft(x, this.gonePics)), name, raw } : null;
   }
   // A card as it is now in the list (text: its file's text now; null or not in review: it leaves the list).
   putCard(it, text) {
@@ -874,7 +909,7 @@ export default class Inbox extends View {
     };
     const titleOf = (it, sec) => (sec === "agents" || sec === "mac" ? it.title : sec === "specs" ? it.title || it.id : sec === "review" ? `${it.id} ${it.title}` : sec === "prs" ? `PR #${it.number ?? "?"}${it.title ? ` ${it.title}` : ""}` : it.bell?.title ?? it.text);
     const detailOf = (it, sec) => (sec === "mac" ? this.notes[it.key]?.text ?? it.reason : sec === "agents" ? [it.reason, it.by ? `From ${it.by}` : "", it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" · ") : sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
-      : sec === "review" ? (it.toTryTotal ? `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked` : "No To try steps")
+      : sec === "review" ? (it.toTryTotal ? `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked${it.toTryFailed ? `, ${it.toTryFailed} didn't work` : ""}` : "No To try steps")
       : sec === "prs" ? it.reason : it.bell?.detail ?? "");
     const answers = shared(ANSWERS_KEY) ?? {};
     const stop = (_e, cx) => cx.stop_propagation();
@@ -1022,16 +1057,8 @@ export default class Inbox extends View {
       const more = w ? this.moreRow(`${id}-try-more`, w, t, (p, cx) => this.pageSteps(p, cx), 4) : null;
       return v_flex().id(`${id}-try`).mt(6).flex_none().min_w(0).gap(2)
       .when(Boolean(earlier), (el) => el.child(earlier))
-      .children(shownSteps.map(({ n, ...x }) => h_flex().id(`${id}-try-${n}`).h(24).flex_none().min_w(0).gap(8).items_center().px(4).rounded(5)
-        .cursor_pointer().hover((st) => st.bg(t.hover))
-        .when(this.trying.has(it.key), (el) => el.opacity(0.6))
-        .tooltip(x.checked ? "Take the tick off, in the card's file" : "Tick it, in the card's file")
-        .on_mouse_down("left", stop)
-        .on_click((_e, cx) => { cx.stop_propagation(); this.toggleTry(it, n, cx); })
-        .child(h_flex().size(15).flex_none().rounded(4).border_1().items_center().justify_center()
-          .border_color(x.checked ? t.accent : t.input).when(x.checked, (el) => el.bg(t.accent).text_color(t.accent_foreground)
-            .child(svg("mods/workspace-chrome/check.svg").size(11))))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(x.checked ? t.dim : t.foreground).child(x.text))))
+      .children(shownSteps.map(({ n, ...x }) => tryStep(t, `${id}-try-${n}`, x, { now, press: { busy: this.trying.has(it.key), go: (cx) => this.toggleTry(it, n, cx),
+        tip: x.checked ? "Take the tick off, in the card's file" : `Tick it, in the card's file${x.failed ? ". This takes away what didn't work." : ""}` } })))
       .when(Boolean(more), (el) => el.child(more))
       .when(Boolean(this.tryNotes[it.key]), (el) => el.child(div().id(`${id}-try-note`).mt(2).min_w(0).text_size(11.5).text_color(t.blocked).child(this.tryNotes[it.key].text)));
     };
@@ -1077,7 +1104,7 @@ export default class Inbox extends View {
             .child(div().id(`${id}-title`).flex_1().min_w(0).truncate().tooltip(titleOf(it, sec)).text_size(12.8).font_medium().text_color(t.foreground).child(titleOf(it, sec)))
             .when(Boolean(at), (el) => el.child(div().id(`${id}-time`).flex_none().text_size(11).text_color(t.dim).tooltip(stamp(at, now)).child(ago(at, now)))))
           .when(Boolean(detail), (el) => el.child(div().id(`${id}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().tooltip(detail).text_size(11.8)
-            .text_color(putNote ? t.blocked : awayNote || ownNote ? t.foreground : hn?.tone === "blocked" && detail === handText ? t.blocked : t.muted).child(detail)))
+            .text_color(putNote ? t.blocked : awayNote || ownNote ? t.foreground : hn?.tone === "blocked" && detail === handText ? t.blocked : t.muted).child(sec === "review" && it.toTryFailed && detail === detailOf(it, sec) ? tryCount(t, `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked`, it.toTryFailed) : detail)))
           .child(h_flex().h(opener || canPut ? 20 : 16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
             .when(all && Boolean(it.wsName), (el) => el.child(markOf(it.wsName, it.wsColor, 12)))
             .child(div().id(`${id}-where`).flex_1().min_w(0).truncate().when(Boolean(place), (el) => el.tooltip(place)).child(place))

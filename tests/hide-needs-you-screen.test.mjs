@@ -383,6 +383,22 @@ test("the screen takes a card as gone only at its second read without it", async
   assert.match(overs(s).join(), /"why":"left"/);
 });
 
+test("two reads close together count as one: a card deleted and written again keeps its Not now", async () => {
+  const s = await inbox();
+  await choose(s, CARD_ROW, "later");
+  const text = s.file(CARD);
+  s.host.files.remove(s.host.full(CARD)); // the watched folder says so, and the card is read for at once
+  await s.wait(1500);
+  s.host.files.write(s.host.full("~/.herdr/workspaces/acme/tasks/acm-90.md"), "another card, half written");
+  await s.wait(1500);
+  assert.deepEqual(overs(s), [], "not after two reads within 5 s");
+  s.host.files.write(s.host.full(CARD), text);
+  await s.wait(21000);
+  await s.wait(21000);
+  assert.deepEqual(overs(s), []);
+  assert.ok(!ids(s).includes(CARD_ROW) && s.has("Hidden 1"), s.text);
+});
+
 test("a spec that stops waiting, or is deleted, ends its Not now from the screen's own reads", async () => {
   const changed = async (s) => { s.host.sharedKeys.set("workspaces.specs.changed", { at: s.host.now }); await s.wait(6000); };
   const answered = await inbox();
