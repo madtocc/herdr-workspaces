@@ -24,7 +24,7 @@
 # name in ~/.herdr/workspaces; --add and --off find it from the current folder,
 # the way herdr-ws-agent does, unless given --workspace. Times are this computer's.
 #
-# A pause is ~/.herdr/workspaces/<id>/.paused.json, { "from": ms, "until": ms or null }, as the Automations screen's
+# A pause is ~/.herdr/workspaces/<id>/.paused.json, { "from": ms, "until": ms or null, "past": [ended ones] }, as the Automations screen's
 # Pause writes it (../pausefacts.js): no automation's own file is touched, and a start from here still works.
 #
 # While Automations is off in Herdr's Settings > Features (~/.herdr/settings.jsonc,
@@ -353,14 +353,15 @@ resolve() {
   later "$x" "$now" || return 2
 }
 
-# Workspace $1's automations are paused now, as pausefacts.js reads its file: pfrom and puntil are its ms, puntil null
-# until somebody resumes. A file that can't be read holds until then too.
+# Workspace $1's automations are paused now, as pausefacts.js reads its file: pfrom and puntil are its ms (puntil null
+# until somebody resumes), ppast the ones before it ("from,until,from,until"). A file that can't be read holds until then too.
 is_paused() {
-  pfrom= puntil=null
+  pfrom= puntil=null ppast=
   [ -f "$dir/$1/.paused.json" ] || return 1
-  p=$(tr -d ' \t\r\n' < "$dir/$1/.paused.json" 2>/dev/null | sed -nE 's/^\{"from":([0-9]{1,15}),"until":(null|[0-9]{1,15})\}$/\1 \2/p') || p=
+  p=$(tr -d ' \t\r\n' < "$dir/$1/.paused.json" 2>/dev/null | sed -nE 's/^\{"from":([0-9]{1,15}),"until":(null|[0-9]{1,15})(,"past":\[([0-9,]*)\])?\}$/\1 \2 \4/p') || p=
   [ -n "$p" ] || return 0
-  pfrom=${p% *} puntil=${p#* }
+  pfrom=${p%% *} p=${p#* }
+  puntil=${p%% *} ppast=${p#* }
   [ "$puntil" = null ] || [ "$puntil" -gt "$(date +%s)000" ]
 }
 # When a pause with puntil $1 ends, in words: "until 15:40" today, else "until Mon 28 Dec 06:00".
@@ -463,18 +464,30 @@ $usage" ;;
   [ -n "$wsid" ] || die "this folder ($(pwd -P)) isn't in a Herdr workspace: run it from one, or pass --workspace <id> (ls ~/.herdr/workspaces)"
   case $wsid in */*|.*) die "\"$wsid\" is a workspace's folder name, not a path" ;; esac
   [ -d "$dir/$wsid" ] || die "there's no workspace \"$wsid\" (ls ~/.herdr/workspaces)"
-  now=$(date +%s)000 end=null
-  if [ -n "$for$till" ]; then
+  secs=$(date +%s) end=null
+  now=${secs}000
+  if [ -n "$for" ]; then
+    # A length is counted in seconds, not on the clock: an hour is an hour also when the clocks change. To the minute.
+    n=$(printf '%s' "$for" | sed -nE 's/^ *0*([1-9][0-9]{0,4}) *[A-Za-z]+ *$/\1/p')
+    case $(printf '%s' "$for" | tr 'A-Z' 'a-z' | tr -d ' 0-9') in
+      m|min|mins|minute|minutes) unit=60 ;;
+      h|hr|hrs|hour|hours) unit=3600 ;;
+      d|day|days) unit=86400 ;;
+      *) n= ;;
+    esac
+    [ -n "$n" ] || die "can't read \"$for\" as a length of time, so nothing is paused: try 30m, 1h or \"2 days\""
+    end=$(( (secs + n * unit) / 60 * 60 ))000
+  elif [ -n "$till" ]; then
     set +e
-    t=$(resolve "${till:-in $for}")
+    t=$(resolve "$till")
     r=$?
     set -e
-    [ $r -ne 2 ] || die "\"$for$till\" ($t) has already passed, so nothing is paused"
-    [ $r -eq 0 ] || { [ -n "$for" ] && die "can't read \"$for\" as a length of time, so nothing is paused: try 30m, 1h or \"2 days\""; die "can't read \"$till\" as a time, so nothing is paused: try \"tomorrow 6am\", \"18:30\", \"monday 9am\" or \"2026-11-12 06:00\""; }
+    [ $r -ne 2 ] || die "\"$till\" ($t) has already passed, so nothing is paused"
+    [ $r -eq 0 ] || die "can't read \"$till\" as a time, so nothing is paused: try \"tomorrow 6am\", \"18:30\", \"monday 9am\" or \"2026-11-12 06:00\""
     end=$(epoch "$t")000
   fi
   # Written aside, then moved in, so Herdr never reads half of it.
-  keep_pause() { printf '{"from":%s,"until":%s}\n' "$1" "$2" > "$dir/$wsid/.paused.json.$$.tmp" && mv "$dir/$wsid/.paused.json.$$.tmp" "$dir/$wsid/.paused.json"; }
+  keep_pause() { printf '{"from":%s,"until":%s%s}\n' "$1" "$2" "${ppast:+,\"past\":[$ppast]}" > "$dir/$wsid/.paused.json.$$.tmp" && mv "$dir/$wsid/.paused.json.$$.tmp" "$dir/$wsid/.paused.json"; }
   if [ "$mode" = resume ]; then
     is_paused "$wsid" || { echo "$wsid's automations aren't paused."; exit 0; }
     keep_pause "${pfrom:-0}" "$now" || die "couldn't write $dir/$wsid/.paused.json: they're still paused"
@@ -482,9 +495,12 @@ $usage" ;;
     off_note "none of them run until they're on again."
     exit 0
   fi
-  # Paused already: one pause, with the newer end.
-  is_paused "$wsid" || pfrom=
-  keep_pause "${pfrom:-$now}" "$end" || die "couldn't write $dir/$wsid/.paused.json: nothing is paused"
+  # Paused already: one pause, with the newer end. One that's over is kept among the last 20, as pausefacts.js does.
+  if ! is_paused "$wsid" && [ -n "$pfrom" ]; then
+    ppast=$(printf '%s' "${ppast:+$ppast,}$pfrom,$puntil" | tr ',' '\n' | tail -n 40 | paste -sd, -)
+    pfrom=
+  fi
+  keep_pause "${pfrom:-$now}" "$end" || die "couldn't write $dir/$wsid/.paused.json: nothing has changed"
   if [ "$end" = null ]; then echo "Paused $wsid's automations until you resume. herdr-ws-run --resume --workspace $wsid ends it."
   else echo "Paused $wsid's automations $(pause_end "$end"). herdr-ws-run --resume --workspace $wsid ends it sooner."; fi
   exit 0

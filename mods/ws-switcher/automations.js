@@ -139,7 +139,8 @@ import {
   shellOf, findChainCycle, pruneRuns,
 } from "./autofacts.js";
 import { OFF_NOTE, everyNext } from "./featuregate.js";
-import { PAUSE_FILE, PAUSED_NOTE, readPause, pausedNow, inPause, lookFrom } from "./pausefacts.js";
+import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, lookFrom } from "./pausefacts.js";
+import { loadPause } from "./defs.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
 import { cantBuild } from "./nobuildfacts.js";
@@ -578,7 +579,7 @@ export class Runner {
   // folder watch has read it (and one ended a moment ago doesn't).
   async pausedYet(ws) {
     const def = this.def(ws);
-    return Boolean(def) && pausedNow(readPause(await readTextFile(`${def.dir}/${PAUSE_FILE}`).catch(() => "")), Date.now());
+    return Boolean(def) && pausedNow(await loadPause(def.dir), Date.now());
   }
   // A start the pause refused on its way (id: its queued entry): noted as skipped, and nothing of it is kept that
   // would hold back the next one: its last start, and what its check printed (asked: it ran), which nobody saw.
@@ -1225,7 +1226,7 @@ export class Runner {
       for (let t = Math.floor(Math.max(from, cutoff) / 60e3) * 60e3; t < Math.floor(now / 60e3) * 60e3; t += 60e3) {
         if (t > last && !inPause(this.pauseOf(ws), t) && due(a.trigger, new Date(t))) missed = t;
       }
-      if (missed) { this.pending.push({ ws, name: a.name, why: `Missed ${shortTime(missed, now)} ${reason}` }); return; }
+      if (missed) { this.pending.push({ ws, name: a.name, why: `Missed ${shortTime(missed, now)} ${reason}`, missed: true }); return; }
       if (older >= cutoff) return;
       // Due minutes from `older` up to the cutoff, after its last run.
       let count = 0, latest = null;
@@ -1234,7 +1235,7 @@ export class Runner {
       }
       if (!latest) return;
       const when = `${count > 1 ? `${count} times, last ` : ""}${shortTime(latest, now)}`;
-      if (a.missed === "always") { this.pending.push({ ws, name: a.name, why: `Missed ${when} ${reason}` }); return; }
+      if (a.missed === "always") { this.pending.push({ ws, name: a.name, why: `Missed ${when} ${reason}`, missed: true }); return; }
       this.log({ ws, name: a.name, at: now, why: `Missed ${when} ${reason}`, status: "missed", note: "Over 12 hours ago, so it didn't run late. Run now runs it" });
       report.push(`${a.name} (${this.def(ws)?.name ?? ws}, ${when})`);
       one = report.length === 1 ? { ws, a } : null;
@@ -1356,7 +1357,9 @@ export class Runner {
     if (on) this.ask(now);
     for (const p of this.pending.splice(0)) {
       const a = this.find(p.ws, p.name);
-      if (a) this.fire(cx, p.ws, a, p.why);
+      // Due before the workspace's pause, and found missed in it: it doesn't run, and the runs say so.
+      if (a && on && p.missed && this.paused(p.ws, now)) this.log({ ws: p.ws, name: a.name, at: now, why: p.why, status: "skipped", note: PAUSED_NOTE });
+      else if (a) this.fire(cx, p.ws, a, p.why);
     }
     const minute = Math.floor(now / 60e3);
     if (minute !== this.minute) {
@@ -1569,7 +1572,8 @@ export class Runner {
     try {
       // Turned off while it waited its turn: it doesn't start (nor its check).
       if (!this.automationsOn()) { this.log({ ws, name: a.name, at, why, status: "skipped", note: OFF_NOTE }); return; }
-      if (!manual && await this.pausedYet(ws)) { this.pausedStart(ws, a, at, why, extra); return; }
+      const asked = extra.checked !== undefined; // its check ran before it waited for a slot
+      if (!manual && await this.pausedYet(ws)) { this.pausedStart(ws, a, at, why, { ...extra, asked }); return; }
       // A start on its own (a schedule, a card, a file, a chain): its file read now, and that record used for
       // everything below (on or off, its trigger, its check and script, tested against what was allowed).
       // A start on its own (a schedule, a card, a file, a chain) or by hand: its file read now, and that record
@@ -1633,6 +1637,8 @@ export class Runner {
         const verdict = await this.authLook(ws, a, acctAgent, pinned, throughLauncher(probe), manual);
         if (!verdict.go) { this.needsAuth(ws, a, at, why, verdict, manual); return; }
       }
+      // The looks above can take a while: paused meanwhile, nothing of it goes on.
+      if (!manual && await this.pausedYet(ws)) { this.pausedStart(ws, a, at, why, { ...extra, asked }); return; }
       // A one-time schedule has had its turn once its file, read above, agreed to this start and its text is
       // allowed (one that waits for you stays on): off from here, and a wait for a slot doesn't count as yours.
       if (!manual && a.trigger.kind === "once" && !extra.onceTurned) { this.turnOff(this.cx, a); extra = { ...extra, onceTurned: true }; }
@@ -2132,7 +2138,8 @@ export class Runner {
   //   labeled            recently updated open issues and PRs: per label, each number not seen with it before
   // What happens while Herdr is closed is picked up when it opens. What happened in a workspace's pause sets
   // nothing off there: GitHub says when (opened, merged, ci), or else the first look after the pause only notes
-  // what's there (state.githubAt: when each repo was last read).
+  // what's there (labeled, review-requested; state.githubAt: "<repo>\t<event>" -> when that was last read, each on
+  // its own, so one that can't be read doesn't hold back the other).
   github(cx) {
     if (this.ghBusy) return;
     const watch = new Map(); // repo -> [{ ws, a, folder }]
@@ -2155,8 +2162,10 @@ export class Runner {
         }
         for (const [repo, subs] of watch) {
           const rebase = Boolean(this.ghRebase?.has(repo));
-          const asked = Date.now(), since = (this.state.githubAt ??= {})[repo] ?? 0;
-          const old = (ws, at) => { const p = this.pauseOf(ws), t = Date.parse(at ?? ""); return Number.isFinite(t) ? inPause(p, t) : Boolean(p) && p.until !== null && since < p.until; };
+          const asked = Date.now(), before = {};
+          const read = (event) => { const k = `${repo}\t${event}`; before[event] = (this.state.githubAt ??= {})[k] ?? 0; this.state.githubAt[k] = asked; };
+          // at: when it happened, as GitHub says; or, when it doesn't, { event }: since the look before this one.
+          const old = (ws, at) => { const p = this.pauseOf(ws), t = Date.parse(at?.event ? "" : at ?? ""); return Number.isFinite(t) ? inPause(p, t) : Boolean(p) && p.until !== null && (before[at?.event] ?? asked) < p.until; };
           this.ghRebase?.delete(repo);
           const wants = (event) => subs.filter((x) => (x.a.trigger.event ?? "opened") === event);
           delete this.ghWarn[repo];
@@ -2202,9 +2211,10 @@ export class Runner {
             if (items) {
               const seen = rebase ? undefined : this.state.githubReview[repo];
               this.state.githubReview[repo] = items.map((it) => it.number);
+              read("review-requested");
               if (seen !== undefined) {
                 for (const it of items.filter((x) => !seen.includes(x.number)).slice(0, MAX_NEW)) {
-                  fireFor(wants("review-requested"), { ...it, pull_request: it.pull_request ?? {} }, null, `Your review is asked for on PR #${it.number} in ${repo}`, `${repo}#${it.number}:review`);
+                  fireFor(wants("review-requested"), { ...it, pull_request: it.pull_request ?? {} }, { event: "review-requested" }, `Your review is asked for on PR #${it.number} in ${repo}`, `${repo}#${it.number}:review`);
                 }
               }
             }
@@ -2268,15 +2278,15 @@ export class Runner {
                 if (seen !== undefined) for (const it of having) if (!seen.includes(it.number)) fresh.push({ it, label });
               }
               this.state.githubLabeled[repo] = byLabel;
+              read("labeled");
               for (const p of fresh.slice(0, MAX_NEW)) {
                 const who = wants("labeled").filter((x) => x.a.trigger.label.toLowerCase() === p.label);
-                fireFor(who, p.it, null, `${p.it.pull_request ? "PR" : "Issue"} #${p.it.number} got the label ${p.label} in ${repo}`, `${repo}#${p.it.number}:label:${p.label}`);
+                fireFor(who, p.it, { event: "labeled" }, `${p.it.pull_request ? "PR" : "Issue"} #${p.it.number} got the label ${p.label} in ${repo}`, `${repo}#${p.it.number}:label:${p.label}`);
               }
             }
           }
-          if (!this.ghWarn[repo]) this.state.githubAt[repo] = asked;
         }
-        for (const repo of Object.keys(this.state.githubAt ?? {})) if (!watch.has(repo)) delete this.state.githubAt[repo];
+        for (const k of Object.keys(this.state.githubAt ?? {})) if (!watch.has(k.split("\t")[0])) delete this.state.githubAt[k];
         this.save();
         this.publish();
       } finally {

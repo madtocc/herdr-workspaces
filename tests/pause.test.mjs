@@ -153,6 +153,20 @@ test("--pause and --resume, for the folder's workspace or the one named", { skip
     assert.ok(!existsSync(join(c.ws, "blog/.paused.json")));
   } finally { c.done(); }
 });
+test("One that's over is kept beside the new one, as the screen writes it", { skip }, () => {
+  const c = home();
+  try {
+    writeFileSync(c.file, pauseText({ from: 1000, until: 2000 }));
+    c.run("--pause", "--for", "1h");
+    assert.deepEqual(c.pause().past, [1000, 2000]);
+    c.run("--resume"); const { from, until } = c.pause();
+    c.run("--pause");
+    assert.deepEqual([c.pause().past, c.pause().until], [[1000, 2000, from, until], null]);
+    writeFileSync(c.file, pauseText({ from: 90, until: 91, past: Array.from({ length: 40 }, (_x, i) => i) }));
+    c.run("--pause");
+    assert.deepEqual(c.pause().past, [...Array.from({ length: 38 }, (_x, i) => i + 2), 90, 91]);
+  } finally { c.done(); }
+});
 test("--list, --add and --on say what a pause means", { skip }, () => {
   const c = home();
   try {
@@ -173,7 +187,7 @@ test("--list, --add and --on say what a pause means", { skip }, () => {
 test("A time that has passed or can't be read pauses nothing, and a pause that can't be read ends with --resume", { skip }, () => {
   const c = home();
   try {
-    for (const [args, why] of [[["--until", "2020-01-01 06:00"], /has already passed, so nothing is paused/], [["--until", "soonish"], /can't read "soonish" as a time/], [["--for", "a bit"], /can't read "a bit" as a length of time/], [["--for", "1h", "--until", "6am"], /not both/], [["a"], /takes no name/], [["--global"], /one workspace/], [["--workspace", "nope"], /there's no workspace "nope"/]]) {
+    for (const [args, why] of [[["--until", "2020-01-01 06:00"], /has already passed, so nothing is paused/], [["--until", "soonish"], /can't read "soonish" as a time/], [["--for", "a bit"], /can't read "a bit" as a length of time/], [["--for", "0m"], /length of time/], [["--for", "99999999999999d"], /^herdr-ws-run: can't read "99999999999999d" as a length of time/], [["--for", "1h", "--until", "6am"], /not both/], [["a"], /takes no name/], [["--global"], /one workspace/], [["--workspace", "nope"], /there's no workspace "nope"/]]) {
       const r = c.run("--pause", ...args);
       assert.equal(r.code, 1); assert.match(r.err, why); assert.equal(c.pause(), null);
     }

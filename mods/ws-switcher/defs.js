@@ -92,6 +92,14 @@ export async function loadOrder() {
   return readOrder(await readTextFile(orderFile()).catch(() => null));
 }
 
+// The pause in a workspace's folder (pausefacts.js), null without one. A file that's there and can't be opened is one
+// that can't be read: the runner's readTextFile says null for that too, so the folder is asked.
+export async function loadPause(at) {
+  let text = await readTextFile(`${at}/${PAUSE_FILE}`).catch(() => "");
+  if (text === null && (await fs.readdir(at).catch(() => [])).includes(PAUSE_FILE)) text = "";
+  return readPause(text);
+}
+
 // In the menu's order (arrange.js), Scratch last. saved: the order, read here if not given.
 // noFile: gets the id of every folder there that has no workspace.jsonc (now), which is in no list.
 export async function loadDefs(saved, noFile = []) {
@@ -126,7 +134,7 @@ export async function loadDefs(saved, noFile = []) {
         // Off with the block kept ("on": false) counts as off, by the command's own rule (specfacts blockOn).
         specs: blockOn(c),
         // Its automations' pause, the one going on or the last one (pausefacts.js); null: never paused.
-        paused: readPause(await readTextFile(`${at}/${PAUSE_FILE}`).catch(() => "")),
+        paused: await loadPause(at),
       });
     } catch (e) {
       defs.push({ id, dir: at, name: id, color: null, root: "", folders: [], children: [], hidden: [], instructions: "", error: String(e?.message ?? e) });

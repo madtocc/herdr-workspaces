@@ -231,6 +231,74 @@ const CASES = {
     await e.until(at("28T16:05:00"));
     assert.equal(e.ran("label"), 1);
   },
+  async "GitHub: one kind of look that always fails doesn't hold back the others after a pause"() {
+    set(at("28T14:00:10"));
+    const bin = join(HOME, "bin"), open = join(HOME, "open"), asks = join(HOME, "asks"), bug = (n) => ({ number: n, title: `b${n}`, labels: [{ name: "bug" }] });
+    write(join(bin, "gh"), `#!/bin/sh\ncase "$1 $2" in "api user") echo sam ;; repo*) echo main ;; *actions*) echo 'HTTP 403' >&2; exit 1 ;; *search*) cat ${asks} ;; *) cat ${open} ;; esac\n`); chmodSync(join(bin, "gh"), 0o755);
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    const say = (...n) => { write(open, JSON.stringify(n.map(bug))); write(asks, JSON.stringify({ items: n.map((x) => ({ number: x, title: "r", pull_request: {} })) })); };
+    auto("acme", "label", { when: "github acme/api issue labeled:bug" }); auto("acme", "ask", { when: "github acme/api pr review-requested" }); auto("acme", "ci", { when: "github acme/api ci failed" });
+    say(1);
+    const e = await runner(); await e.step(); await e.step();
+    await paused(e, "acme", null); await e.until(at("28T14:05:00")); say(1, 2); await e.until(at("28T14:08:00")); await resumed(e, "acme");
+    await e.until(at("28T14:11:00"));
+    assert.deepEqual([e.ran("label"), e.ran("ask")], [0, 0]);
+    say(1, 2, 3); await e.until(at("28T14:15:00"));
+    assert.deepEqual([e.ran("label"), e.ran("ask")], [1, 1]);
+    say(1, 2, 3, 4); await e.until(at("28T18:00:00"));
+    assert.deepEqual([e.ran("label"), e.ran("ask")], [2, 2]);
+  },
+  async "paused while a start looks at its account: no tab opens, and a one-time one stays on"() {
+    set(at("28T14:00:10"));
+    auto("acme", "agent", { when: "daily 14:01", run: "agent", agent: "claude" }, "Do it."); auto("acme", "once", { when: "once 2026-12-28 14:01", run: "agent", agent: "claude" }, "Do it.");
+    const e = await runner(), opened = [], was = readFileSync(join(WS, "acme/automations/once.md"), "utf8");
+    e.r.h.open = async (ws, name) => { opened.push(name); return { terminal: "t1", tab: "b1", space: "s1" }; };
+    e.r.authLook = async () => { pause("acme", null); return { go: true }; };
+    await e.step(at("28T14:01:00"));
+    assert.deepEqual([opened, e.notes("agent"), e.notes("once")], [[], [`skipped: ${PAUSED_NOTE}`], [`skipped: ${PAUSED_NOTE}`]]);
+    assert.equal(readFileSync(join(WS, "acme/automations/once.md"), "utf8"), was);
+  },
+  async "a queued one stopped by a pause not read yet: its check's news is news again after it"() {
+    set(at("28T14:00:10"));
+    for (let i = 1; i <= 4; i++) auto("acme", `slow${i}`, { when: "link" }, `while [ ! -f ${HOME}/go ]; do sleep 0.05; done`);
+    auto("acme", "waits", { when: "every 1m", check: "echo news" });
+    const e = await runner(), wait = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 25)); assert.ok(ok()); };
+    for (let i = 1; i <= 4; i++) e.r.fire(e.cx, "acme", e.r.find("acme", `slow${i}`), "Started by hand", {}, { manual: true });
+    await wait(() => e.r.state.runs.filter((x) => x.status === "running").length === 4);
+    set(at("28T14:01:30")); e.r.tick(e.cx);
+    await wait(() => e.r.state.runs.some((x) => x.name === "waits" && x.status === "queued"));
+    pause("acme", null); write(join(HOME, "go"), ""); await e.settle();
+    await e.step();
+    assert.deepEqual(e.notes("waits"), [`skipped: ${PAUSED_NOTE}`]);
+    await e.load(); await resumed(e, "acme"); await e.until(at("28T14:04:00"));
+    assert.equal(e.ran("waits"), 1);
+  },
+  async "missed before the pause and found in it: skipped, and the runs say so"() {
+    set(at("28T13:00:10"));
+    auto("acme", "clock", { when: "daily 13:30" });
+    const a = await runner(); await a.step(at("28T13:01:00"));
+    set(at("28T14:00:00")); pause("acme", at("28T15:00:00"));
+    set(at("28T14:15:10"));
+    const e = await runner(); await e.until(at("28T15:30:00"));
+    assert.equal(e.ran("clock"), 0);
+    assert.deepEqual(e.notes("clock"), [`skipped: ${PAUSED_NOTE}`]);
+  },
+  async "two pauses while it's closed: nothing from either runs late"() {
+    set(at("28T13:00:10"));
+    auto("acme", "first", { when: "daily 14:30" }); auto("acme", "between", { when: "daily 15:30" }); auto("acme", "second", { when: "daily 16:15" });
+    const a = await runner(); await a.step(at("28T13:01:00"));
+    set(at("28T14:00:00")); pause("acme", at("28T15:00:00"));
+    set(at("28T16:00:00")); pause("acme", at("28T16:30:00"));
+    set(at("28T17:00:10"));
+    const e = await runner(); await e.step();
+    assert.deepEqual([e.ran("first"), e.ran("between"), e.ran("second")], [0, 1, 0]);
+  },
+  async "a pause file that can't be opened holds too"() {
+    set(at("28T14:00:10"));
+    auto("acme", "clock", { when: "daily 14:05" }); pause("acme", null); chmodSync(pauseFile("acme"), 0);
+    const e = await runner(); await e.until(at("28T14:06:00"));
+    assert.deepEqual([e.ran("clock"), e.r.pauseOf("acme").broken], process.getuid?.() === 0 ? [0, undefined] : [0, true]);
+  },
   async "off in Settings > Features too: nothing starts until both are over"() {
     set(at("28T14:00:10"));
     let on = false;
@@ -274,6 +342,11 @@ const CASES = {
     assert.deepEqual([pausedWords(first, now), pausedWords(again, now), pausedWords(pauseTo(null, at("29T06:00:00"), now), now)], ["Paused until 15:40", "Paused until you resume", "Paused until Tue 06:00"]);
     assert.deepEqual([pausedNow(first, first.until - 1), pausedNow(first, first.until), pausedNow(null, now)], [true, false, false]);
     assert.deepEqual(resumeNow(first, first.until + HOUR), first); // ended by itself: its end stays
+    let p = null;
+    for (let i = 0; i < 30; i++) p = pauseTo(p, now + i * HOUR + MIN, now + i * HOUR);
+    assert.equal(p.past.length, 40); // the last 20 that are over
+    assert.deepEqual(readPause(pauseText(p)), p);
+    assert.equal(readPause('{"from":1,"until":2,"past":[1]}').broken, true);
   },
 };
 
