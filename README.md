@@ -1195,7 +1195,10 @@ folders, and `morning-review`'s also runs `git fetch` in each repo. The Projects
 list reads each project's git refs, runs `git fetch` (no prompts, a minute at most)
 in each repository every 5 minutes while the window is visible and on Refresh, and
 on Pull `git merge --ff-only` with the upstream; Hand to agent there types into the
-agent in that folder with `hc send` or starts the workspace's default agent. It writes `~/.herdr/workspaces/.index`, a new
+agent in that folder with `hc send` or starts the workspace's default agent. For a Claude that another agent starts as its
+helper, it answers "Trust this repository?" beforehand in the folders of your workspaces, by setting `hasTrustDialogAccepted`
+for that folder in Claude's own `~/.claude.json` (or your other account's): that project's hooks and tools then run without a
+question, for your own Claude too, and taking the mods out doesn't undo it. It writes `~/.herdr/workspaces/.index`, a new
 workspace's files when you make one, its `workspace.jsonc` when you rename it,
 change its group or add or remove a project (`folders` only, comments kept), show or hide a
 project in Projects (`hiddenProjects` only, from a row's menu or Workspace settings), its `AGENTS.md` or `BRIEF.md` when you open one that isn't
