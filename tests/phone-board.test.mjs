@@ -56,7 +56,7 @@ const BOARDS = { n: N, at: N, boards: [{ ws: S, start: { col: S, name: S, count:
 const STEP = { n: N, text: S, is: S, said: `${S}|${Z}`, day: `${S}|${Z}`, pics: `${N}|${Z}`, sent: `${N}|${Z}`, before: `${S}|${Z}`, more: `${S}|${Z}` }, SLICE = { slice: S, title: S, col: S, name: S, repo: `${S}|${Z}`, agent: [null, AGENT], branch: `${S}|${Z}` };
 const CARD = {
   state: S, n: N, at: N, ...ROW, try: [null, { sum: S, all: N, open: N, failed: N, steps: [STEP], after: `${S}|${Z}` }], columns: [{ col: S, name: S }], start: S, finish: S, text: S, cuts: { try: [null, [N]], slices: [null, [N]] }, size: N, whole: BO, sum: S,
-  runs: `${S}|${Z}`, slices: [null, [SLICE]], cards: [null, [ROW]], spec: [null, { item: S, title: S, status: `${S}|${Z}`, hand: N, here: BO }], tree: [null, { name: S, branch: `${S}|${Z}`, there: BO }], back: Z,
+  runs: `${S}|${Z}`, slices: [null, [SLICE]], cards: [null, [ROW]], spec: [null, { item: S, title: S, status: `${S}|${Z}`, hand: N, here: BO }], tree: [null, { name: S, branch: `${S}|${Z}`, there: BO }], back: Z, starting: [null, { step: S, since: N, by: S }], rest: `${S}|${Z}`,
 };
 function fits(v, k, at = "") {
   if (typeof k === "string") return assert.ok(k.split("|").includes(v === null ? "null" : typeof v), `${at}: ${JSON.stringify(v)} isn't ${k}`);

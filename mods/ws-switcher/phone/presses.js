@@ -11,8 +11,9 @@
 // the same press again from another one with its number. The number is part of each, so the same word looks different in
 // every press. by: what else finding or finishing it takes, keys and ids only. look: what the page Phone may say of it
 // ({ on, how, … }), never a text; the name of a project or a group in it (item) isn't written down here. void: it never came or was stopped before it wrote, and can't count any more. same: it was
-// so already. One that was begun and has no second line is judged by the files, by whoever knows its kind. Lines go after 30 days,
-// or as many as whoever makes such a list says (makes.js).
+// so already. A press with steps of its own (a card's start) has `step` in its first line, and one line more before each
+// further step: { act, state: "begun", at, phone, ws, step }; step is null in the last line of one that was stopped in the middle. One that was begun and has no last line is judged by the files, by
+// whoever knows its kind. Lines go after 30 days, or as many as whoever makes such a list says (makes.js).
 
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -21,7 +22,7 @@ import { read, write } from "./book.js";
 const DAY = 24 * 3600000;
 const ACT = /^[0-9a-f]{16}$/;
 // What the page Phone hears of already when it's begun: whether it runs shows only seconds later.
-const RUNS = ["start", "continue"];
+const RUNS = ["start", "continue", "card", "build"];
 
 // A value as text, for comparing: an object's keys in any order.
 const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) ?? "";
@@ -103,7 +104,7 @@ export class Presses {
     try { r = await fn(x); }
     catch (e) {
       if (e?.word === "busy") r = no("busy");
-      else if (e?.word) { this.end(x, "void"); throw e; }
+      else if (e?.word) { this.end(x, "void", x.step ? { step: null } : {}); throw e; }
       else if (e?.syscall) r = no("write");
       else this.log("a setting:", e?.name, String(e?.stack ?? "").split("\n").find((l) => /^\s+at /.test(l))?.trim() ?? ""); // its message may hold what's in a file
     }
@@ -115,11 +116,17 @@ export class Presses {
   }
   // Before anything is written into the person's file. was, to: the values. by: keys and ids, never something typed. Throws
   // when it can't be kept: then nothing is.
-  begin(x, { was, to, by, look }) {
-    const { act, phone, ws, sum, what } = x, fields = { was: printOf(act, was), to: printOf(act, to), ...(by && { by }) }, { item: _item, ...said } = look;
-    this.write({ act, state: "begun", at: this.now(), phone, ws, sum, what, ...fields, look: said });
-    Object.assign(x, { state: "begun", ...fields, look });
+  begin(x, { was, to, by, look, step }) {
+    const { act, phone, ws, sum, what } = x, fields = { was: printOf(act, was), to: printOf(act, to), ...(by && { by }) }, { item: _item, ...said } = look, at = step && { step };
+    this.write({ act, state: "begun", at: this.now(), phone, ws, sum, what, ...fields, look: said, ...at });
+    Object.assign(x, { state: "begun", ...fields, look, ...at });
     if (RUNS.includes(look.what)) this.note(x, true);
+  }
+  // The next step of one that was begun, on the disk before it's done. Throws when it can't be kept: then it isn't done.
+  step(x, step) {
+    const { act, phone, ws } = x;
+    this.write({ act, state: "begun", at: this.now(), phone, ws, step });
+    x.step = step;
   }
   // How it ended. In memory in any case: when it can't be written down, the next start asks the files again.
   end(x, state, more = {}) {

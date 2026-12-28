@@ -30,6 +30,9 @@ skipfacts.js ws-new-menu ws-switcher
 # file the Worktrees tab writes them with.
 treescripts.js ws-worktrees ws-board ws-switcher
 
+# One start at a time on a card: the board, the assistant and the part for phones take its lock by one rule.
+cardhold.js ws-switcher ws-board
+
 # The board's GitHub view and the watcher of taken cards read GitHub by the same rules.
 ghfacts.js ws-switcher ws-board
 

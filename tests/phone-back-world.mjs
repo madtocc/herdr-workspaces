@@ -5,6 +5,8 @@ import path from "node:path";
 import { ANN, StandIn, frame, home, mac, number, sha, until } from "./phone-start-world.mjs";
 import { Backs } from "../mods/ws-switcher/phone/back.js";
 import { CardPut } from "../mods/ws-switcher/phone/cardput.js";
+import { CardStarts } from "../mods/ws-switcher/phone/cardstarts.js";
+import { GoesOn } from "../mods/ws-switcher/phone/goeson.js";
 import { Front } from "../mods/ws-switcher/phone/front.js";
 import { Lives } from "../mods/ws-switcher/phone/live.js";
 import { triesOf } from "../mods/ws-switcher/phone/steps.js";
@@ -72,8 +74,10 @@ export function part(h, w = {}) {
   const sent = [], did = [], place = `${h}/work/acme`;
   const backs = new Backs({ reads: m.reads, lives, pictures: { sent: (...a) => sent.push(a) }, put: new CardPut({ reads: m.reads, refuses }), folders: async () => ({ places: [{ key: "root", at: place, kind: "root" }] }), socket: () => sock, refuses, file: `${m.dir}/backs.json`, did: (x) => did.push(x), log: (...a) => m.logs.push(a.join(" ")), times: TIMES });
   m.start.adds = (ws, sum) => backs.adds(ws, sum);
+  const goesOn = new GoesOn({ reads: m.reads, starts: m.starts, start: m.start, home: h }), cards = new CardStarts({ reads: m.reads, starts: m.starts, goesOn, home: h, appHome: `${h}/.config/herdr-app` });
+  m.start.locks = { whose: (ws, sum) => backs.whose(ws, sum), take: (ws, name) => cards.lock(ws, name) };
   backs.start();
-  return { m, lives, backs, sent, did };
+  return { m, lives, backs, cards, sent, did };
 }
 export async function world({ part: whole = true } = {}) {
   const h = home(), e = await new Streams(`${h}/e.sock`).open(), file = `${h}/.herdr/phone/backs.json`, cardFile = `${h}/.herdr/workspaces/acme/tasks/${CARD}.md`, pic = `~/.herdr/phone/pictures/${ANN.id}/${PIC}.jpg`;

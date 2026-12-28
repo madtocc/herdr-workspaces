@@ -60,6 +60,24 @@ export class CardPut {
     return said.is === "no" && said.why === "unsafe" ? { is: "no", why: "write" } : said;
   }
 
+  // The same for what the Mac owes a card (owes.js), which no phone sees: it goes by the workspaces there are, also one that's off for phones.
+  // change(text, workspace). Answers { is: "in", text }, { is: "gone" }, or { is: "no", why }.
+  async owed(ws, name, change) {
+    const { gate, homes } = this.reads, dir = `${homes.root}/${ws}`, def = gate.look().all.find((d) => d.id === ws && !d.gone);
+    if (!def) return isThere(dir) ? { is: "no", why: "busy" } : { is: "gone" };
+    if (def.error) return { is: "no", why: "busy" };
+    let names;
+    try { names = fs.readdirSync(`${dir}/tasks`); } catch (e) { return e.code === "ENOENT" ? { is: "gone" } : { is: "no", why: "write" }; }
+    const file = names.includes(`${name}.md`) ? `${dir}/tasks/${name}.md` : null;
+    if (!file) return { is: "gone" };
+    const said = await this.locked(file, () => put(file, (text) => (text === null ? { no: "gone" } : change(text, def))));
+    this.reads.cards.touch(ws);
+    if (said.is !== "in") return said.why === "gone" ? { is: "gone" } : said;
+    await new Promise((r) => setTimeout(r, AFTER));
+    const now = await settled(file);
+    return now.bytes === null ? { is: "gone" } : { is: "in", text: now.text ?? now.bytes.toString("utf8") };
+  }
+
   // What a phone hears of a card that it changed and that can't be shown now: gone, if its file is, else not_there. That says only that
   // nobody can tell.
   told({ is }, file = null) {

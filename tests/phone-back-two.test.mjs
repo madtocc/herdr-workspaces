@@ -266,6 +266,71 @@ test("one start goes with it: its tab is on the disk before it runs, a second on
   assert.deepEqual([w.kept().map((r) => r.text), w.backs.adds("acme", w.sha(task))], [["", ""], null]);
 });
 
+test("two phones press Start with the same words: one agent, and the other hears which", async () => {
+  await Promise.all([0, 0, 5, 40, 150, 400, 900, 2500].map(async (after) => {
+    const w = await make(), line = w.m.line();
+    w.card({ terminal: null });
+    const { task } = await w.send();
+    assert.equal((await w.send({}, BEN)).task, task);
+    const a = await w.m.asks(w.l, "agent claude", { task }), b = await w.m.asks(line, "agent claude", { task, phone: BEN });
+    const [one, two] = await Promise.all([w.m.ask(w.l, "start", a), wait(after).then(() => w.m.ask(line, "start", b, BEN))]), [won, lost] = one.is === "in" ? [one, two] : [two, one];
+    assert.deepEqual([won.is, lost, w.e.runs.length], ["in", { is: "no", why: "held", open: { session: won.session, made: won.made, ws: "acme" } }, 1], `${after} ms later`);
+    await until(() => !w.m.start.runs.size);
+    assert.match(w.text(), new RegExp(`^terminal: "?${won.session}"?$`, "m"));
+    await until(async () => await w.cards.starting("acme", CARD) === null); // the card names it: the lock is free
+  }));
+});
+
+test("another start was over between the look and the lock: it's asked once more who has the card", async () => {
+  const w = await make(), line = w.m.line(), { locks } = w.m.start, { take } = locks;
+  w.card({ terminal: null });
+  const { task } = await w.send(), a = await w.m.asks(w.l, "agent claude", { task }), b = await w.m.asks(line, "agent claude", { task, phone: BEN });
+  let n = 0;
+  locks.take = async (...x) => { if (n++) await until(async () => w.kept()[0].state === "in" && await w.cards.starting("acme", CARD) === null); return take(...x); };
+  const [one, two] = await Promise.all([w.m.ask(w.l, "start", a), wait(60).then(() => w.m.ask(line, "start", b, BEN))]);
+  assert.deepEqual([one.is, two.why, two.open?.session, w.e.runs.length], ["in", "held", one.session, 1]);
+  await until(async () => await w.cards.starting("acme", CARD) === null);
+});
+
+test("the card's lock and a start with its words: held by the Mac, by nobody any more, and as each start ends", async () => {
+  const w = await make(), lock = () => w.cards.starting("acme", CARD), of = async (o) => w.m.starts1(w.l, "agent claude", o);
+  w.card({ terminal: null });
+  const { task } = await w.send(), t = await w.agent(), mine = await w.cards.lock("acme", CARD);
+  assert.deepEqual([(await of({ task })).why, w.e.runs.length], ["held", 0]);
+  await mine.agent(process.pid, t.address);
+  assert.deepEqual((await of({ task })).open, { session: t.address, made: t.created_ms, ws: "acme" }, "one that the card doesn't name yet");
+  assert.equal((await of({ task: "Something else" })).is, "in", "a task that's no card's asks no lock");
+  await mine.free();
+  w.e.answers = "refuse";
+  assert.deepEqual([(await of({ task })).why, await until(async () => await lock() === null)], ["engine", true]);
+  w.e.answers = "ok";
+  w.e.plays = (x) => setTimeout(() => w.e.ends(x, 1, "not signed in"), 450);
+  await of({ task });
+  await until(() => !w.m.start.runs.size);
+  await until(async () => await lock() === null);
+  w.e.plays = () => {};
+  // The engine never says whether it runs: nobody may start another one for a while.
+  w.e.answers = "lost";
+  w.e.once("run", () => setTimeout(() => { for (const s of w.e.socks) s.destroy(); }, 30));
+  assert.equal((await of({ task })).is, "unsure");
+  await until(() => !w.m.start.runs.size && w.m.reads.engine.state === "running", 9000);
+  assert.equal((await lock()).step, "run");
+  w.e.answers = "ok";
+  assert.deepEqual([(await of({ task })).why, w.e.runs.length], ["held", 4]);
+});
+
+test("a card that can't be written names its agent later: until then the lock stands on that agent", async () => {
+  const w = await make(), { put } = w.backs, { edit } = put;
+  w.card({ terminal: null });
+  const { task } = await w.send();
+  put.edit = async () => { throw Object.assign(new Error("no"), { word: "failed" }); };
+  w.e.plays = (t) => { t.pid = process.pid; };
+  const r = await w.m.starts1(w.l, "agent claude", { task });
+  await until(() => !w.m.start.runs.size);
+  assert.deepEqual([r.is, await w.cards.starting("acme", CARD)].map((x) => x?.address ?? x), ["in", r.session]);
+  put.edit = edit;
+});
+
 test("a start that didn't run, and one that ended at once, leave it on offer, and the next one is named", async () => {
   const w = await make(), act = number();
   w.card({ terminal: null });

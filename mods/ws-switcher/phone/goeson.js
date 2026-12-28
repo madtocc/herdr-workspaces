@@ -43,7 +43,7 @@ const atShell = (t) => !t.coder && SHELL.test(t.program);
 const names = (word, id) => word.split(/[^0-9A-Za-z-]+/).includes(id);
 const programIn = (argv) => base(argv[programAt(argv)]);
 // What's asked of the disk: null when it isn't there, undefined when it can't be told, or not in time.
-async function told(ask) {
+export async function told(ask) {
   let t;
   const late = new Promise((r) => { t = setTimeout(r, SLOW); });
   try { return await Promise.race([ask, late]); }

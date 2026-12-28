@@ -8,12 +8,13 @@ import { no, short, under } from "./homes.js";
 import { entryOf } from "./cards.js";
 import { shelfOf, terminalsFor, boardAnswer, boardsAnswer, cardAnswer, wordOf, treeOf } from "./boardrows.js";
 
+const STEPS = new Set(["tree", "setup"]);
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 
 export class Board {
   // backOf(ws id, card's name): what became of what was sent to its agent, { back, sent(step) -> ms or null }, or null. Whoever
-  // sends it sets this.
-  constructor({ reads, home }) { Object.assign(this, { reads, home, backOf: () => null, said: new Map(), stood: new Map() }); }
+  // sends it sets this. startingOf(ws id, name): the card's lock, { by, step, since }, or null (cardstarts.js). owed(ws id, name): owes.js on().
+  constructor({ reads, home }) { Object.assign(this, { reads, home, backOf: () => null, startingOf: async () => null, owed: () => null, said: new Map(), stood: new Map(), watch: null }); }
   forget() { this.said.clear(); }
   on() { return this.reads.features()?.board !== false; }
 
@@ -89,7 +90,21 @@ export class Board {
     if (r.instead) return r.instead;
     const c = find();
     if (!c) return { state: "gone" };
-    return this.stamped(cardAnswer(r.s, c, r.ctx, { spec: this.spec(r.ws, c, r.now), there: (p) => there.get(p) !== false, picture: (p) => this.picture(p), back: this.backOf(id, name) }));
+    return this.stamped(cardAnswer(r.s, c, r.ctx, { spec: this.spec(r.ws, c, r.now), there: (p) => there.get(p) !== false, picture: (p) => this.picture(p), back: this.backOf(id, name), starting: await this.starts(id, name), owed: this.owed(id, name) }));
+  }
+  // An agent is being started on it at this moment, by whomever: { step, since, by }, or null. One that runs already isn't.
+  async starts(ws, name) {
+    if (!fs.existsSync(`${this.locks()}/${ws}/${name}`)) return null;
+    const lock = await this.startingOf(ws, name);
+    return lock && lock.step !== "agent" ? { step: STEPS.has(lock.step) ? lock.step : "begins", since: lock.since, by: lock.by === "phone" ? "phone" : "mac" } : null;
+  }
+  locks() { return `${this.home}/.herdr/starting`; }
+  // A word for what the cards' locks say, and whether anybody still has them: a start that ended by itself changes no file.
+  lockWord(ws, name) {
+    let text;
+    try { text = fs.readFileSync(`${this.locks()}/${ws}/${name}`, "utf8"); } catch { return null; }
+    const [pids, , until] = text.split("\n"), over = Number(until) !== 0 && Number(until) * 1000 <= Date.now();
+    return [text, !over && (pids === "-" || pids.split(",").some((p) => { try { process.kill(Number(p), 0); return true; } catch (e) { return e.code === "EPERM"; } }))];
   }
   stamped({ state, n, ...rest }) { return { ...(state && { state }), n, at: Date.now(), ...rest }; }
 
@@ -121,13 +136,24 @@ export class Board {
   follows(what, key) { return [...this.reads.gate.watching].some((l) => !l.over && this.reads.gate.hears(l, what, key)); }
   // A word for all of one workspace's board, or why there's none.
   word(id) {
-    try { const r = this.here(id); return r.instead ? JSON.stringify(r.instead) : wordOf(r.s, r.ctx, r.s.cards.map((c) => this.backOf(id, r.s.entry(c).name)?.back ?? null)); } catch (e) { if (e.word) return null; throw e; }
+    try { const r = this.here(id); return r.instead ? JSON.stringify(r.instead) : wordOf(r.s, r.ctx, r.s.cards.map((c) => { const { name } = r.s.entry(c); return [this.backOf(id, name)?.back ?? null, this.lockWord(id, name), this.owed(id, name)?.session ?? null]; })); } catch (e) { if (e.word) return null; throw e; }
   }
   // An answer left: what it was made of is what the next look compares with, or a change in between would go unheard.
   heard(id) { if (!this.said.has(id) && this.follows("board", id)) this.said.set(id, this.word(id)); }
+  // The cards' locks, watched only while somebody follows a board.
+  watches(on) {
+    if (!on) { this.watch?.close(); this.watch = null; return; }
+    if (this.watch) return;
+    let t = null;
+    try {
+      this.watch = fs.watch(this.locks(), { recursive: true, persistent: false }, () => { t ??= setTimeout(() => { t = null; if (this.watch) this.look(); }, 50); t.unref?.(); });
+      this.watch.on("error", () => { this.watch?.close(); this.watch = null; });
+    } catch { this.watch = null; } // there's no such folder yet: the next look tries again
+  }
   // Each second, and when a file or a session changed. Nothing is worked out for a board that nobody follows.
   look() {
     const { gate, log } = this.reads, on = gate.look().on.map((d) => d.id), now = new Map();
+    this.watches(on.some((id) => this.follows("board", id)));
     try {
       for (const id of on) if (this.follows("board", id)) now.set(id, this.word(id));
       if (this.follows("boards", null)) now.set("", this.motion().n ?? "off");

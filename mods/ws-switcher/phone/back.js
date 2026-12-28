@@ -404,6 +404,17 @@ export class Backs {
   same(r) { return this.list.filter((x) => x.state === "nobody" && x.ws === r.ws && x.card === r.card && x.text === r.text); }
   // Whether a start has it already. Until that one is in or none, nobody else is asked to start one.
   held(r) { return this.same(r).some((x) => x.tab); }
+  // For start.js, before it reads anything: the card that a task of the last hour is of, by its sum, and who works on that card by now:
+  // { card, by: { session, made } or null }, or null when it's no card's. One that was started with these very words has them.
+  whose(ws, sum) {
+    const r = this.list.findLast((x) => x.ws === ws && (x.state === "nobody" ? sha(x.text) === sum : x.state === "in" && x.began?.sum === sum) && Math.abs(this.now() - x.at) < HOUR);
+    if (!r) return null;
+    const { cards, gate, board, engine } = this.reads, g = gate.look(), def = g.on.find((d) => d.id === ws);
+    cards.touch(ws);
+    const e = def && !def.error ? cards.named(def, g, r.card) : null, a = e && agentFor(e.card, board.context().who), t = r.state === "in" ? engine.terminals.get(r.session) : null;
+    const by = a?.session ? a : t?.live && t.made === r.made ? r : null;
+    return { card: r.card, by: by && { session: by.session, made: by.made } };
+  }
   // For start.js: what belongs to a task of the last hour, by its sum, or null, also when another start has it. files: its pictures.
   // takes(tab): right before it runs, on the disk or it throws, so it's found again whatever ends (finds()). begun(session): it's in.
   // ends(ran): that start is over; when nothing runs, the next one may have it.
@@ -435,8 +446,8 @@ export class Backs {
   begun(tab, { id, made }, name) {
     const [r, ...others] = this.list.filter((x) => x.state === "nobody" && x.tab === tab), words = this.starting.has(tab) ? {} : NO_WORDS;
     if (!r || this.stopped) return null;
-    const { pics } = r;
-    for (const x of [r, ...others]) this.end(x, { ...words, state: "in", session: id, made, name, tab: null, began: { tab, at: 0, busy: false, done: x !== r } });
+    const { pics } = r, sum = sha(r.text);
+    for (const x of [r, ...others]) this.end(x, { ...words, state: "in", session: id, made, name, tab: null, began: { tab, at: 0, busy: false, done: x !== r, sum } });
     for (const [phone, pic] of pics) this.pictures.sent(phone, r.ws, [pic]);
     this.did({ phone: r.phone, name: r.by, what: "back", ws: r.ws, card: r.card });
     return this.names(r);
@@ -460,7 +471,7 @@ export class Backs {
       if (t) this.begun(tab, t, startOf(t.labels)?.name ?? null); else this.frees(tab);
     }
   }
-  // Writes the new agent on its card, and tries again while that can't be written. Not over another one that was put there since.
+  // Writes the new agent on its card, answers whether that's done, and tries again while that can't be written. Not over another one that was put there since.
   async names(r) {
     const { began, session } = r, ours = (text) => [r.term, ...r.tried ?? []].includes(field(split(text).head, "terminal") || null);
     Object.assign(began, { busy: true, at: this.now() });
@@ -469,5 +480,6 @@ export class Backs {
       began.done = said.is === "gone" || said.is === "not_there" || (said.is === "in" && !ours(said.text)); // what stands there now, not what was written
     } catch (e) { began.done = e?.word === "not_there"; } finally { began.busy = false; }
     try { this.keep(); } catch {}
+    return began.done;
   }
 }

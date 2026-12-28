@@ -4,7 +4,7 @@
 //   { v: 1, things:    [{ at, phone, name, what, ws, place, on, item, from, of, how, for, face, unsure, n }],
 //           stretches: [{ phone, name, ws, place, all, what, from, to }] }
 //
-// what: show, share, setting, start (of an agent) or continue (of a conversation); of a stretch files, changes or chats. ws: null for the conversations without a workspace,
+// what: show, share, setting, start (of an agent), continue (of a conversation), card or build (an agent on a card or on a spec's slices: item is the card's number and title, how new, own or folder); of a stretch files, changes or chats. ws: null for the conversations without a workspace,
 // and with all: true for a list over every workspace.
 // name (the phone's) and place (the workspace's) are as they were then. on: a file with its path in the project, a
 // setting's name, or the name of the agent or preset that was started. item: the name of the project, the session or the spec it was about. from "chat": it was shared out of
@@ -23,7 +23,7 @@ export const KEEP = 30 * 24 * 3600000;
 const SAME = 5 * 60000;
 const LATER = 5000;              // ms until something without a number is written down
 const MINUTE = 60000, HOUR = 3600000;
-const THINGS = ["show", "share", "setting", "start", "continue"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
+const THINGS = ["show", "share", "setting", "start", "continue", "card", "build"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
 
 // What the file holds. None there: nothing yet. Throws when it isn't such a list.
 export function read(file) {
@@ -75,7 +75,7 @@ export class Looked {
     };
     const had = n == null ? null : this.things.find((x) => x.n === n && x.phone === phone.id && x.ws === ws && ["what", "on", "how", "for"].every((k) => x[k] === e[k]));
     if (had && (!had.unsure || e.unsure)) { if (this.unwritten) this.write(); return true; }
-    if (had) { e.at = had.at; this.things.splice(this.things.indexOf(had), 1); }
+    if (had) { e.at = had.at; if (had.item !== undefined) e.item ??= had.item; /* a press that's judged after a restart doesn't know it */ this.things.splice(this.things.indexOf(had), 1); }
     if (n == null && this.things.some((x) => x.n === undefined && near(when, x.at) && ["phone", "what", "ws", "on", "item", "from", "of", "how", "for", "face", "unsure"].every((k) => x[k] === e[k]))) return;
     // What comes late goes where it belongs. What happens now is first, also after the clock was put back.
     const i = e.at < now - MINUTE ? this.things.findIndex((x) => x.at <= e.at) : 0;

@@ -121,6 +121,33 @@ test("another terminal at that address isn't it", async () => {
   assert.deepEqual(w.e.keys, []);
 });
 
+test("a session opened while its launcher is still in front waits for its agent, and isn't said to have ended", async () => {
+  // made: when it was started. front: what's in front as it's opened, and argv: what it was started with. waits: whether whoever opens it waits.
+  for (const [what, { front, argv = ["/bin/zsh", "-lic", '"$@"; exec "$0" -li', "/bin/zsh", "herdr-ws-agent", "claude"], made = Date.now(), waits }] of [
+    ["the shell", { front: { name: "zsh" }, waits: true }],
+    ["the launcher", { front: { name: "bash", argv: ["bash", "/opt/bin/herdr-ws-agent", "claude"] }, waits: true }],
+    ["a plain terminal", { front: { name: "zsh" }, argv: ["/bin/zsh", "-li"], waits: false }],
+    ["one from before", { front: { name: "zsh" }, made: Date.now() - 60000, waits: false }],
+  ]) {
+    const w = await make(), t = await w.agent(), l = Object.assign(w.m.line(), { send: () => true, put: () => true });
+    w.lives.fits.take = () => null; // the size is another matter
+    Object.assign(t, { argv, created_ms: made, status: null, foreground: { pid: process.ppid, cwd: t.cwd, ...front } });
+    w.e.tell("created", t.address, t);
+    await until(() => w.m.reads.engine.terminals.get(t.address)?.made === made);
+    const began = performance.now(), comes = () => { t.foreground = { pid: process.pid, name: "claude", cwd: t.cwd }; w.e.tell("foreground", t.address, t.foreground); }, late = waits && setTimeout(comes, 400);
+    const said = await w.lives.open(ANN, { session: t.address, made, cols: 100, rows: 40 }, l), took = performance.now() - began;
+    clearTimeout(late);
+    if (!waits) { assert.ok(took < 390, `${what}: ${took}`); l.end(); continue; }
+    const live = w.lives.by.get(l);
+    live.begin();
+    // Two looks in a row would tell the phone of another process.
+    await new Promise((r) => setTimeout(r, 3300));
+    assert.deepEqual([said.app, live.changed, live.ran], ["claude", false, process.pid], what);
+    assert.ok(took >= 390 && took < 3000, `${what}: ${took}`);
+    l.end();
+  }
+});
+
 test("an agent started anew in the same terminal: the card still names it and it's the same program, or nobody", async () => {
   for (const [what, change, is] of [
     ["the same program", (w, t) => { t.foreground = { ...t.foreground, pid: process.ppid }; }, "in"],

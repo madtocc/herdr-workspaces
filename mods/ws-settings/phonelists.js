@@ -158,11 +158,17 @@ function shareWords({ on, item, of: part, from }) {
 }
 // A start or a continued conversation. on: the agent's or preset's name. how: the folder's name, none for the workspace's own.
 const startWords = (verb, { on, how }) => (text(on) ? `${verb} ${on} in ${text(how) || "the workspace's folder"}` : null);
+// An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
+function cardWords({ on, item, how }) {
+  const card = text(item) ? `the card "${text(item)}"` : "a card";
+  if (!text(on)) return null;
+  return how === "own" ? `Carried on ${card} with ${text(on)}` : `Started ${text(on)} on ${card}${how === "new" ? " in a new worktree" : ""}`;
+}
 // What one thing of looked.json says, or null for a kind this version doesn't know. face: how its phone asks. unsure: nobody
 // can tell any more whether it was written, so it only "may have" been.
-function thingWords(e, face) {
+export function thingWords(e, face) {
   const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e)
-    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : null;
+    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e) : null;
   return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.

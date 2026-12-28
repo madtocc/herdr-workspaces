@@ -24,7 +24,7 @@ const STARTS = 15000;    // how long the person's shell may take before the agen
 // A look at the screens of agents that say nothing: some only show there that they ask whether to trust their folder.
 const LOOKED = new Set(["claude", "claude-code", "codex", "agy", "antigravity", "pi", "herdr-ws-agent", "herdr-ws-resume"]), AGAIN = 3000, AT_ONCE = 5, LONGEST = 600000;
 const WATCHED = 12000;   // one that a phone started is looked at by start.js for its first 10 seconds
-const isLauncher = (coder) => /^herdr-ws-/.test(coder ?? "");
+export const isLauncher = (coder) => /^herdr-ws-/.test(coder ?? "");
 
 // A file's JSON, kept until the file changes: the window's own is long, and it's asked for before each answer. Null when
 // it can't be read.

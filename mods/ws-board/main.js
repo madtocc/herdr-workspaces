@@ -94,9 +94,11 @@ import { View, div, svg, image } from "gpui-kit";
 import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, window, home, appHome, watchFolder, readTextFile, writeTextFile, notify, knownAgents, checking } from "herdr";
-import { exec } from "./posix.js";
+import { exec, onWindows } from "./posix.js";
 import * as fs from "fs/promises";
 import { cardStarter, words } from "./startcard.js";
+// One start at a time on a card, with a phone and the assistant too: its lock, and what the engine says runs on it.
+import { holdBy, engineBy, Held } from "./cardhold.js";
 import { programOf, startChoices, firstPick, overOf, columnWidth, WIDE_COLUMN, agentChips, folderChips, presetsOf } from "./startfacts.js";
 import { normShape, SHAPE_CHIPS, shapeNote, readSpecShow, readSpecInfos, oneReadAtATime, sliceRow } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
@@ -373,7 +375,7 @@ async function herdr(command, args) {
   const r = await exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 60000 });
   let out = null;
   try { out = JSON.parse(r.stdout); } catch {}
-  if (!out || out.error) throw new Error(out?.error || r.stderr.trim() || `herdr-app do ${command} failed`);
+  if (!out || out.error) throw Object.assign(new Error(out?.error || r.stderr.trim() || `herdr-app do ${command} failed`), { refused: Boolean(out?.error) });
   return out;
 }
 
@@ -419,7 +421,8 @@ async function specInfos(workspace, ids) {
 
 // How an agent is started on a card, and what it's told (startcard.js).
 const { brief, worktreeRoot, adrTitles, specsGate, startCard } = cardStarter({ home, appHome, exec, readTextFile, writeTextFile, isThere: (p) => fs.exists(p), platform: () => window()?.platform,
-  launcher: () => shared("workspaces.launcher") === true, knownAgents, presetsFor, specInfo });
+  launcher: () => shared("workspaces.launcher") === true, knownAgents, presetsFor, specInfo,
+  hold: holdBy({ exec, file: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-once`, none: onWindows }, "window"), ...engineBy(exec) });
 
 // Build slices… (boardplan.js planOf, buildfacts.js): the plan for a parent card, from every card on the board
 // and the agents running now. The card's button, the start dialog and Specs all read it.
@@ -733,7 +736,8 @@ export default class Board extends View {
     if (ask.group) return this.makeGroup(ask.group, ask.over ?? {}, cx);
     const go = (task) => {
       if (ask.clearSel) this.clearSel(cx);
-      this.start(task, Boolean(ask.worktree), cx, ask.over ?? null);
+      // The agent the card had when the dialog opened: one that came since is somebody else's. Specs asks to start a card that has none.
+      this.start(task, Boolean(ask.worktree), cx, ask.over ?? null, false, null, ask.had ?? (screen && agentOf(task, agents(), terminals())?.live ? {} : null));
     };
     const task = this.tasks.find((x) => x.file === ask.file);
     if (task) return go(task);
@@ -1024,11 +1028,13 @@ export default class Board extends View {
   // this start only; the rest (status, terminal, tab, started, worktree) is the same.
   // `stay`: Shift held on Start or Worktree: the new tab or space is made without being shown
   // (focus: false), so the board stays in view for the next card.
-  // A build (Build slices…, `over.build`): one at a time per parent card, in every copy (BUILDING), and
-  // none while the card's own agent runs, read from its file as it is now.
+  // One start at a time on a card, whoever begins it (startCard's lock): the one that comes second says who has it, and the
+  // card shows that agent a moment later. A build (Build slices…, `over.build`): also one at a time per parent card in every
+  // copy (BUILDING, which holds where there's no lock), and none while the card's own agent runs.
   // done(why, started): called once it's over, with null when the agent started and the card recorded it,
   // else what went wrong; started tells whether the agent's tab was made (makeGroup notes it on the group card).
-  start(task, worktree, cx, over = null, stay = false, done = null) {
+  // had: { terminal, tab }, the card's agent as the person saw it, where that's not what the card says now (startCard).
+  start(task, worktree, cx, over = null, stay = false, done = null, had = null) {
     const def = defOf(this.workspace);
     if (!def || this.busy[task.id]) { done?.("A start of this card was already under way."); return; }
     const build = Boolean(over?.build);
@@ -1042,14 +1048,9 @@ export default class Board extends View {
       let failed = "The start stopped before its agent was there.";
       let started = false; // the agent's tab or space was made
       try {
-        if (build) {
-          const head = split((await readTextFile(task.file)) ?? "").head;
-          const now = agentOf({ ...task, terminal: field(head, "terminal"), tab: field(head, "tab") }, agents(), terminals());
-          if (now?.live) throw new Error(`Its builder (${now.name}) is running already: Go to on the card shows it.`);
-        }
         // The start itself (startcard.js, the assistant's code tasks' too); here only where its terminal goes.
         const specId = String(task.spec ?? "").trim() || (build && !isGroupCard(task) ? mainSpecOf(task, this.tasks) : "");
-        await startCard({ def, task, worktree, over, specId, update: (t, fields) => this.update(t, fields),
+        await startCard({ def, task, worktree, over, specId, had, update: (t, fields) => this.update(t, fields),
           launch: async ({ folder, tree, argv, first }) => {
             const rest = { argv, ...(first ? { task: first } : {}), ...(stay ? { focus: false } : {}) }, space = tree ? null : spaceFor(def, folder);
             const made = space ? await herdr("tab.new", { space: space.id, name: task.id, folder, ...rest }) : await herdr("space.new", { folder, tab: task.id, ...rest });
@@ -1067,7 +1068,7 @@ export default class Board extends View {
         failed = null;
       } catch (e) {
         failed = message(e);
-        notify({ title: `Couldn't start ${task.id}`, body: failed, level: "error" });
+        notify(e instanceof Held ? { title: `Didn't start ${task.id}`, body: failed, ...(e.address ? { action: { name: "agent.focus", args: { terminal: e.address } } } : {}) } : { title: `Couldn't start ${task.id}`, body: failed, level: "error" });
       }
       try { await done?.(failed, started); } catch (e) { console.error(`ws-board: after starting ${task.id}: ${message(e)}`); }
       delete this.busy[task.id];
@@ -3013,7 +3014,7 @@ export default class Board extends View {
     if (!over) { this.swError = this.swChoices().length ? "Pick an agent and a folder first." : "No agents yet: still checking which are installed."; return; }
     if (this.swDone) return; // asked once already (the key and the box can both say so)
     this.swDone = true;
-    setShared(START_WITH, { owner: p.owner, file: p.task.file, worktree: this.swTree, over, at: Date.now() });
+    setShared(START_WITH, { owner: p.owner, file: p.task.file, worktree: this.swTree, over, had: { terminal: p.task.terminal ?? null, tab: p.task.tab ?? null }, at: Date.now() });
     closeOverlay(p.overlay);
   }
 
@@ -3352,7 +3353,7 @@ export default class Board extends View {
         }
         const text = this.bdText.value();
         // Picked cards: the board copy clears its selection as the start goes ahead, as for loose ones.
-        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, run, keep }, at: Date.now() });
+        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", had: { terminal: p.task?.terminal ?? null, tab: p.task?.tab ?? null }, over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, run, keep }, at: Date.now() });
         closeOverlay(p.overlay);
       } catch (e) {
         this.bdError = `Couldn't start it: ${message(e)}`;

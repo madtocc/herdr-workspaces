@@ -177,15 +177,16 @@ export function heldBy(s, card, ctx) {
 }
 // The folder its work lies in, by its full path, or null.
 export const treeOf = (card, ws, home) => (card.worktree ? folderPath(ws, card.worktree, home) : null);
-// The answer to `card`, but for `at`. spec: board.js found it; there(path): whether that worktree's folder is; back: what
+// The answer to `card`, but for `at`. starting: who's being started on it. owed: the agent that it can't name yet (owes.js), or null. spec: board.js found it; there(path): whether that worktree's folder is; back: what
 // became of what was sent to its agent, { back, sent(step) }, or null.
-export function cardAnswer(s, card, ctx, { spec, there, picture, back }) {
+export function cardAnswer(s, card, ctx, { spec, there, picture, back, starting = null, owed = null }) {
   const e = s.entry(card), slices = slicesOf(s, card, ctx.who), tree = treeOf(card, s.ws, ctx.home);
   const said = {
     ...rowOf(s, card, ctx), try: tryOf(e.tries, { there: picture, ...(back?.sent && { sent: back.sent }) }), columns: columnsOf(s), start: s.start, finish: s.finish,
     text: e.text, cuts: cutsOf(e.text, e.tries, slices), size: e.size, whole: e.whole, sum: e.sum, runs: sixOf(e, s.columns, ctx.home).runs, slices, cards: heldBy(s, card, ctx), spec,
-    tree: tree ? { name: short(tree.split("/").at(-1), 120), branch: text(card.branch, 200), there: there(tree) } : null, back: back?.back ?? null,
+    tree: tree ? { name: short(tree.split("/").at(-1), 120), branch: text(card.branch, 200), there: there(tree) } : null, back: back?.back ?? null, starting, rest: owed ? "later" : null,
   };
+  if (owed) said.agent = agentFor({ ...card, terminal: owed.session, tab: owed.set.tab }, ctx.who);
   return { state: "here", n: numberOf(said), ...said };
 }
 // All of a workspace's board that a phone which follows it hears of: each card's file, who works on it and on its slices, and its

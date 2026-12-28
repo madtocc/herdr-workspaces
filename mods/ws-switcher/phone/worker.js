@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Book, write, onList, cleanName, freeName } from "./book.js";
@@ -39,9 +40,12 @@ import { Start } from "./start.js";
 import { GoesOn } from "./goeson.js";
 import { PicPut } from "./picput.js";
 import { CardPut } from "./cardput.js";
+import { CardStarts } from "./cardstarts.js";
 import { Steps } from "./steps.js";
 import { Writing } from "./writing.js";
 import { Backs } from "./back.js";
+import { Owes } from "./owes.js";
+import { CardRuns } from "./cardrun.js";
 import { signedBy } from "./startsig.js";
 import { Outages, EVERY } from "./around.js";
 import { Alerts } from "./alerts.js";
@@ -119,6 +123,7 @@ export class Worker {
     this.starting.verify = signedBy(this.book);
     this.starting.shut = (id, made) => this.closing.shut(id, made);
     this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
+    this.cardStarts = new CardStarts({ reads: this.reads, starts: this.starts, goesOn: this.goesOn, home: this.reads.home, appHome: this.starts.appHome, log: this.d.log });
     this.pictures = new PicPut({ gate: this.gate, dir: this.book.file("pictures"), now: this.d.now, log: this.d.log, ...d.pictures });
     this.lives.pictures = this.starting.pictures = this.reads.chats.pictures = this.pictures; // who hands them to an agent, and who shows them again
     const cardPut = new CardPut({ reads: this.reads, refuses: (id) => this.refuse(id) }), did = (x) => this.did.card(x);
@@ -127,6 +132,15 @@ export class Worker {
     this.backs = new Backs({ reads: this.reads, lives: this.lives, pictures: this.pictures, put: cardPut, folders: (def) => this.starts.folders(def), socket, refuses: (id) => this.refuse(id), file: this.book.file("backs.json"), did, now: this.d.now, log: this.d.log, ...d.backs });
     this.closing.backs = this.backs;
     this.starting.adds = (ws, sum) => this.backs.adds(ws, sum);
+    this.starting.locks = { whose: (ws, sum) => this.backs.whose(ws, sum), take: (ws, card, token) => this.cardStarts.lock(ws, card, token) };
+    // What the Mac owes a card is written also after its phone was removed or its workspace switched off: its agent runs.
+    this.owes = this.starting.owes = new Owes({
+      file: this.book.file("owes.json"), put: new CardPut({ reads: this.reads, refuses: () => null }), once: (args) => this.cardStarts.once(args), terminal: (o) => this.starting.terminal(o), none: (o) => ["no", "void"].includes(this.settings.sets.presses.of(o)?.state), running: () => this.reads.engine.state === "running",
+      live: (id) => Boolean(this.reads.engine.terminals.get(id)?.live), borrow: (fn) => this.reads.borrow(fn), now: this.d.now, log: this.d.log, ...d.owes,
+    });
+    this.cardRuns = new CardRuns({ reads: this.reads, start: this.starting, cards: this.cardStarts, owes: this.owes, shell: d.starting?.shell ?? os.userInfo().shell, home: this.reads.home, log: this.d.log, ...d.cardRuns });
+    this.reads.board.startingOf = (ws, name) => this.cardStarts.starting(ws, name);
+    this.reads.board.owed = (ws, name) => this.owes.on(ws, name);
     this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), now: this.d.now, log: this.d.log, ...(d.desk ? { desk: d.desk } : {}), ...d.alerts });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
@@ -190,6 +204,7 @@ export class Worker {
     const alerts = this.alerts.stop(why === "off");
     this.settings.stop();
     this.starting.stop();
+    this.owes.stop();
     this.backs.stop();
     this.reads.stop();
     this.left.stop();
@@ -249,6 +264,7 @@ export class Worker {
     this.reads.look(rest);
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
+    this.owes.look();
     this.pictures.look(list); // a removed phone's go, and what's too old
     this.backs.look(rest);
     this.alerts.look();
