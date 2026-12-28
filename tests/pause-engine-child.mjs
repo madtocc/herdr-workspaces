@@ -293,6 +293,19 @@ const CASES = {
     const e = await runner(); await e.step();
     assert.deepEqual([e.ran("first"), e.ran("between"), e.ran("second")], [0, 1, 0]);
   },
+  async "a second pause leaves one that wasn't due in it where it was"() {
+    set(at("28T12:30:10"));
+    auto("acme", "every", { when: "every 2h" });
+    const e = await runner(); await e.step();
+    set(at("28T14:00:00")); await paused(e, "acme", at("28T15:00:00"));
+    assert.equal(e.next("every"), at("28T17:00:00")); // due 14:30, in it
+    set(at("28T16:00:00")); await paused(e, "acme", at("28T16:05:00"));
+    assert.equal(e.next("every"), at("28T17:00:00"));
+    await e.step(at("28T16:06:00")); await e.step(at("28T16:59:00"));
+    assert.equal(e.ran("every"), 0);
+    await e.step(at("28T17:00:30"));
+    assert.equal(e.ran("every"), 1);
+  },
   async "a pause file that can't be opened holds too"() {
     set(at("28T14:00:10"));
     auto("acme", "clock", { when: "daily 14:05" }); pause("acme", null); chmodSync(pauseFile("acme"), 0);

@@ -31,6 +31,9 @@ export const pauseText = (p) => `${JSON.stringify({ from: p.from, until: p.until
 export const pausedNow = (p, now) => Boolean(p) && (p.until === null || now < p.until);
 export const inPause = (p, t) => Boolean(p) && ((t >= p.from && (p.until === null || t < p.until)) || (p.past ?? []).some((from, i, all) => i % 2 === 0 && t >= from && t < all[i + 1]));
 
+// When its pauses ended or will, oldest first (none for one without an end).
+export const pauseEnds = (p) => (p ? [...(p.past ?? []).filter((_t, i) => i % 2 === 1), ...(p.until === null ? [] : [p.until])] : []);
+
 // Paused from now, or going on with another end. Resumed: over now (one that had ended stays as it was).
 export function pauseTo(p, until, now) {
   if (!p || p.broken) return { from: now, until };

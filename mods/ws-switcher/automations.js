@@ -139,7 +139,7 @@ import {
   shellOf, findChainCycle, pruneRuns,
 } from "./autofacts.js";
 import { OFF_NOTE, everyNext } from "./featuregate.js";
-import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, lookFrom } from "./pausefacts.js";
+import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, pauseEnds, lookFrom } from "./pausefacts.js";
 import { loadPause } from "./defs.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
@@ -1257,7 +1257,9 @@ export class Runner {
     if (from === null) return null;
     if (a.trigger.kind === "every") {
       const k = `${ws}/${a.name}`;
-      return everyNext(this.state.last[k] ?? this.state.base[k] ?? now, a.trigger.ms, Math.max(this.state.resumed ?? 0, p?.until ?? 0));
+      // From each time they came back, in order: only the one it came due before moves it.
+      const ends = [...pauseEnds(p), ...(this.state.resumed ? [this.state.resumed] : [])].sort((x, y) => x - y);
+      return ends.reduce((t, end) => everyNext(t - a.trigger.ms, a.trigger.ms, end), (this.state.last[k] ?? this.state.base[k] ?? now) + a.trigger.ms);
     }
     return nextAt(a.trigger, from);
   }
