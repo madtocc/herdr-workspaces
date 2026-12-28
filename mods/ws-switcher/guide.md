@@ -41,7 +41,7 @@ Once you've got the person's app or server running for them in a workspace (not 
 
 ## What's waiting for the person
 
-When asked what is waiting for them ("what needs me?"), run `herdr-ws-inbox --all` (without `--all`: this workspace; `--json` for fields) and answer from it. It is read-only; accepting, declining and allowing stay theirs in Herdr.
+When asked what is waiting for them ("what needs me?"), run `herdr-ws-inbox --all` (without `--all`: this workspace; `--json` for fields) and answer from it. It leaves out what the person put away there and says how many; `--hidden` lists those. It is read-only; putting away, bringing back, accepting, declining and allowing stay theirs in Herdr.
 
 ## When you need an answer
 

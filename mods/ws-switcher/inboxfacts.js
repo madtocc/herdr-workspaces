@@ -202,15 +202,17 @@ export function specItems(ws, decisions, specs, { wsName = "", wsColor = null } 
   const base = { workspace: ws, wsName, wsColor };
   if (decisions && decisions.on !== false) {
     for (const d of arr(decisions.decisions)) {
+      // Its file, so that what was put away is known to be gone (putawayfacts.js).
+      const at = typeof d?.file === "string" ? { file: d.file } : {};
       // In force, but its spec was withdrawn: the person keeps it or takes it out (an agent's answer, or none came).
       if (d && !d.error && d.status === "accepted" && d.settle?.waits) {
         const c = d.settle.check ?? {};
         const words = c.phase === "answered" ? `${c.agent ?? "the agent"} recommends ${c.say === "out" ? "taking it out" : "keeping it"}` : c.phase === "ended" ? "the agent that read the code ended without an answer" : c.phase === "failed" ? "no agent could read the code for it" : "couldn't be changed with its spec";
-        out.push({ ...base, key: `decision:${d.id}`, id: d.id, kind: "decision", title: String(d.title ?? ""), reason: "keep_or_out", count: 0, text: `${d.id}${d.title ? ` ${d.title}` : ""} — ${words}, waits for Keep it or Take out` });
+        out.push({ ...base, ...at, key: `decision:${d.id}`, id: d.id, kind: "decision", title: String(d.title ?? ""), reason: "keep_or_out", count: 0, text: `${d.id}${d.title ? ` ${d.title}` : ""} — ${words}, waits for Keep it or Take out` });
         continue;
       }
       if (!d || d.error || d.status !== "proposed") continue;
-      out.push({ ...base, key: `decision:${d.id}`, id: d.id, kind: "decision", title: String(d.title ?? ""), reason: "proposed", count: 0,
+      out.push({ ...base, ...at, key: `decision:${d.id}`, id: d.id, kind: "decision", title: String(d.title ?? ""), reason: "proposed", count: 0,
         text: `${d.id}${d.title ? ` ${d.title}` : ""} — proposed, waits for Accept or Decline` });
     }
   }
@@ -222,7 +224,10 @@ export function specItems(ws, decisions, specs, { wsName = "", wsColor = null } 
       if (!reason) continue;
       const count = reason === "open_questions" ? open : reason === "hand_checks" ? hand : 0;
       const words = reason === "proposed" ? "proposed, waits for Accept or Decline" : reason === "open_questions" ? plural(open, "open question") : `${plural(hand, "check")} by hand waiting`;
-      out.push({ ...base, key: `spec:${s.id}`, id: s.id, kind: "spec", title: String(s.title ?? ""), reason, count, text: `${s.id} — ${words}` });
+      // Its open questions' numbers, so what was put away comes back at a new one (putawayfacts.js).
+      const questions = reason !== "hand_checks" && Array.isArray(s.questions) ? { questions: s.questions } : {};
+      const at = typeof s.file === "string" ? { file: s.file } : {};
+      out.push({ ...base, ...at, key: `spec:${s.id}`, id: s.id, kind: "spec", title: String(s.title ?? ""), reason, count, ...questions, text: `${s.id} — ${words}` });
     }
   }
   return out;
@@ -301,6 +306,34 @@ export function finishOf(board) {
   return columns.includes(want) ? want : columns[columns.length - 1];
 }
 
+// A step's "- Didn't work (2026-12-27): what was said", looked for in the lines under it that are deeper than
+// its sign: { day, said }, or null. A card put away comes back when a step is marked so (putawayfacts.js).
+const DIDNT_WORK = /^\s*[-*+]\s+(?:\*\*)?didn['\u2019]t work(?:\*\*)?\s*\((\d{4}-\d\d-\d\d)\)/i;
+function failedNote(lines, at) {
+  const depth = (l) => /^[ \t]*/.exec(l)[0].replace(/\t/g, "    ").length;
+  let note = null;
+  for (let i = at + 1; i < lines.length; i++) {
+    const l = lines[i].replace(/\r$/, "");
+    if (!l.trim() || depth(l) <= depth(lines[at]) || TRY_ITEM.test(l)) break;
+    const m = DIDNT_WORK.exec(l);
+    if (m) note = { day: m[1], said: l.slice(m[0].length).replace(/^\s*:?\s*/, "").trim() };
+  }
+  return note;
+}
+
+// Each card file's name and text, one workspace's tasks/ ($1) at once: a record separator (\036) before each
+// name and after it, then the text. cardFiles: that output as path -> text.
+export const CARDS_SH = `cd "$1" 2>/dev/null || exit 0
+for f in *.md; do [ -f "$f" ] || continue; printf '\\036%s\\036' "$f"; cat "./$f"; done`;
+export function cardFiles(dir, stdout) {
+  const parts = String(stdout ?? "").split("\u001e"), out = new Map();
+  for (let i = 1; i + 1 < parts.length; i += 2) if (parts[i].endsWith(".md")) out.set(`${dir}/${parts[i]}`, parts[i + 1]);
+  return out;
+}
+const idOf = (head, name) => headField(head, "id") || String(name).replace(/\.md$/, "");
+// A card's key, as its Review item has it, whichever column it's in.
+export const cardKey = (ws, file, text) => `card:${ws}/${idOf(cardHead(text).head, file.slice(file.lastIndexOf("/") + 1))}`;
+
 // One card file as a Review item, or null when it isn't in the finish column. name: the file's name
 // (ACM-11.md); finish: the board's finish column (specfacts.js boardColumns' finish).
 export function reviewItem(ws, name, file, text, finish = "review", { wsName = "", wsColor = null } = {}) {
@@ -309,12 +342,26 @@ export function reviewItem(ws, name, file, text, finish = "review", { wsName = "
   const status = String(headField(head, "status") ?? "").toLowerCase();
   if (!status || status !== String(finish || "review").toLowerCase()) return null;
   const firstLine = String(body).split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
-  const id = headField(head, "id") || String(name).replace(/\.md$/, "");
+  const id = idOf(head, name);
   const title = headField(head, "title") || firstLine || id;
   const t = toTryOf(text);
   const words = t.total ? `${t.unchecked} of ${t.total} To try unchecked` : "no To try steps";
+  const lines = text.split("\n");
+  const toTryItems = t.items.map(({ text: x, checked, line }) => {
+    const failed = checked ? null : failedNote(lines, line);
+    return { text: x, checked, ...(failed ? { failed } : {}) };
+  });
   return { workspace: ws, wsName, wsColor, key: `card:${ws}/${id}`, id, title, file, toTryUnchecked: t.unchecked, toTryTotal: t.total,
-    toTryItems: t.items.map(({ text: x, checked }) => ({ text: x, checked })), text: `${id} ${title} — ${words}` };
+    toTryItems, text: `${id} ${title} — ${words}` };
+}
+
+// What a card file's text says about a Not now on the card (key): its Review item; false: it isn't in the
+// finish column; undefined: nothing (half written, so no status to read, or another card's id now).
+export function cardNow(key, ws, file, text, finish) {
+  if (!headField(cardHead(text).head, "status")) return undefined;
+  const item = reviewItem(ws, file.slice(file.lastIndexOf("/") + 1), file, text, finish);
+  if (!item) return false;
+  return item.key === key ? item : undefined;
 }
 
 // --- scope, totals, words ---

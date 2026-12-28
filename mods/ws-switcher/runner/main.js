@@ -43,6 +43,7 @@ import { PrWatcher } from "../prs.js";
 import { GhWatcher } from "../ghboard.js";
 import { SpecsTell } from "../specstell.js";
 import { AlwaysRunner } from "../alwaysrun.js";
+import { PutAway } from "../putawaywatch.js";
 import { dir, loadDefs, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "../defs.js";
 import { SETTINGS_FILE, parseSettings, automationSetting } from "../settingsfacts.js";
 import { Features, flips, FOLLOWED } from "../featuregate.js";
@@ -209,6 +210,8 @@ async function main() {
   prs = new PrWatcher();
   gh = new GhWatcher();
   tell = new SpecsTell();
+  // What's put away in Needs you (../putawaywatch.js): a card that leaves Review is seen with Herdr closed too.
+  const away = new PutAway({ home, readTextFile, exec, shared, setShared, specCli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-spec") });
   // Always-on agents' checks (../alwaysrun.js): here while the runner is on, so they go on with Herdr closed.
   always = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor, featureOn: (k) => features.on(k),
     log: (m) => log(m), secretCli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-secret"),
@@ -261,7 +264,7 @@ async function main() {
     if (busy) return;
     busy = true;
     try { await refresh(); } catch {} // herdr-core is away: the schedules still tick
-    try { runner.tick(cx); always?.tick(cx); work?.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); } catch (e) { log("tick failed:", said(e)); }
+    try { runner.tick(cx); always?.tick(cx); work?.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); away.tick(); } catch (e) { log("tick failed:", said(e)); }
     busy = false;
     if (dirty || noted) beat().catch(() => {});
   }, 500);

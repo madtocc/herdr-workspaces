@@ -197,8 +197,8 @@ function bellGuards(main) {
   return bad;
 }
 
-// Needs you (ws-inbox): inboxlistfacts.js inboxDraw over the six sections, as main.js builds them: inboxfacts.js scoped()
-// keeps This workspace's rows or Everywhere's.
+// Needs you (ws-inbox): inboxlistfacts.js inboxDraw over the sections and Hidden, as main.js builds them: inboxfacts.js
+// scoped() keeps This workspace's rows or Everywhere's.
 async function inboxCases(m) {
   const f = await load("mods/ws-inbox/inboxfacts.js");
   const out = [];
@@ -216,7 +216,8 @@ async function inboxCases(m) {
   ];
   for (const [name, all] of shapes) for (const [where, ids, everywhere] of [["This workspace", ["acme"], false], ["Everywhere", wss, true]]) {
     const shown = f.scoped(all, ids, everywhere);
-    const secs = f.SECTIONS.map((x) => ({ key: x.key, items: shown[x.key] }));
+    // Hidden, opened, is a list of its own after the sections: 200 things put away.
+    const secs = f.SECTIONS.map((x) => ({ key: x.key, items: shown[x.key] })).concat({ key: "hidden", items: Array.from({ length: N }, (_, i) => ({ key: `hidden:${i}` })) });
     const draw = (pin) => (paged) => {
       // A To try step's own "Show N more" pages that card's steps (paged.fold), a section's the section.
       const d = m.inboxDraw(secs, { paged: paged && !paged.fold ? paged : null, pin, stepsOf: (x) => x?.toTryItems?.length ?? 0, stepPaged: paged?.fold ? paged : null });
@@ -230,10 +231,11 @@ async function inboxCases(m) {
   return out;
 }
 
-// main.js draws every section's rows from inboxDraw, all six sections of SECTIONS go through it, and the open row is its pin.
+// main.js draws every section's rows from inboxDraw, all the sections of SECTIONS and Hidden go through it, and the open row is its pin.
 function inboxGuards(main) {
   const bad = [];
   if (!/inboxDraw\(SECTIONS\.map\(/.test(main)) bad.push("no inboxDraw(SECTIONS.map(…), …) found: every section must be laid out by it (renamed? update inboxGuards)");
+  if (!/\.concat\(\{ key: "hidden", items: hiddenRows \}\)/.test(main) || !/d\.rows\.forEach\(\(r\) => list\.push\(r\.w \? hiddenWorkspace\(r\) : hiddenThing\(r\)\)\)/.test(main)) bad.push("Hidden's rows aren't laid out by inboxDraw and drawn from its drawn rows: they would draw whole");
   if (!/pin: this\.open\?\.key \?\? null/.test(main)) bad.push("the row opened in place isn't passed to inboxDraw as its pin: it could be cut past the drawn rows");
   if (!/\bd\.rows\.forEach\(\(it\) => list\.push\(row\(it, s\.key\)\)\)/.test(main)) bad.push("the rows aren't drawn from the section's drawn rows (d.rows.forEach … row(it, s.key))");
   if (!/inboxDraw\([^;]*stepsOf:/.test(main)) bad.push("inboxDraw isn't given stepsOf: a card's To try steps would be drawn outside the ceiling");

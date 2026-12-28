@@ -2930,7 +2930,7 @@ function collectSpecs(w, opts = {}) {
       // met: those with nothing left to check by hand; handChecks: met but waiting for one.
       criteria: { total: p.criteria.length, met: Object.entries(verdicts).filter(([n, v]) => v === "met" && !hand.includes(Number(n))).length, differs: Object.values(verdicts).filter((v) => v === "differs").length, handChecks: hand.length },
       quotes: { total: quotes.length, found: quotes.filter((q) => q.found === true).length, gone: quotes.filter((q) => q.found === false).length, unchecked: quotes.filter((q) => q.found === null).length },
-      open: p.open.length, unanswered: p.open.filter((q) => !q.answer).length, agent, changed_at: changed,
+      open: p.open.length, unanswered: p.open.filter((q) => !q.answer).length, questions: p.open.map((q) => q.n), agent, changed_at: changed,
       changedAfterAccept: F.changedAfterAccept(p.status, st, e.text),
       wasAcceptedAt: p.status === "proposed" ? st.was_accepted_at ?? null : null,
       // What it can't be proposed or accepted without (specfacts.js specMissing, the rule spec check uses): Specs
