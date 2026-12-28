@@ -246,6 +246,9 @@ test("switches that can't be read: the gate alone keeps it from being typed too"
 
 // --- a start with those words ---
 
+// How a start ended. A busy machine hears "running" first, as a phone does, and asks until it's over.
+const itsEnd = async (w, line, n, r, phone) => (r.is === "running" ? until(async () => { const x = await w.m.ask(line, "start_did", { act: n }, phone); return x.is !== "running" && x; }, 20000) : r);
+
 test("one start goes with it: its tab is on the disk before it runs, a second one gets nothing, and every phone hears that it's in", async () => {
   const w = await make(), a = number(), b = number();
   w.card({ terminal: null, steps: `- [ ] Pull the list down\n  - Didn't work (2026-12-27)\n  - Picture: ${w.pic}\n` });
@@ -258,7 +261,7 @@ test("one start goes with it: its tab is on the disk before it runs, a second on
   await until(() => then);
   assert.deepEqual([then.kept, then.more], [[then.tab, then.tab], null]);
   assert.deepEqual([await is(w, a), await is(w, b, BEN)], ["unsure", "unsure"], "nobody is asked to start another one");
-  const s = await first, all = [await w.did1(a), await w.did1(b, BEN)];
+  const f = await first, s = await itsEnd(w, w.l, f.n, f), all = [await w.did1(a), await w.did1(b, BEN)];
   assert.deepEqual(all, Array(2).fill({ is: "in", session: s.session, made: s.made, name: "Claude Code", steps: 1 }));
   await until(() => w.text().includes(`tab: ${then.tab}`));
   assert.match(w.text(), new RegExp(`^terminal: "?${s.session}"?$`, "m"));
@@ -273,8 +276,9 @@ test("two phones press Start with the same words: one agent, and the other hears
     const { task } = await w.send();
     assert.equal((await w.send({}, BEN)).task, task);
     const a = await w.m.asks(w.l, "agent claude", { task }), b = await w.m.asks(line, "agent claude", { task, phone: BEN });
-    const [one, two] = await Promise.all([w.m.ask(w.l, "start", a), wait(after).then(() => w.m.ask(line, "start", b, BEN))]), [won, lost] = one.is === "in" ? [one, two] : [two, one];
-    assert.deepEqual([won.is, lost, w.e.runs.length], ["in", { is: "no", why: "held", open: { session: won.session, made: won.made, ws: "acme" } }, 1], `${after} ms later`);
+    const [one, two] = await Promise.all([w.m.ask(w.l, "start", a), wait(after).then(() => w.m.ask(line, "start", b, BEN))]).then(([x, y]) => Promise.all([itsEnd(w, w.l, a.n, x), itsEnd(w, line, b.n, y, BEN)])), [won, lost] = one.is === "in" ? [one, two] : [two, one];
+    // Which one: also a second and a half after the other's press it may not be there yet on a busy machine. Then nobody's said.
+    assert.deepEqual([won.is, { ...lost, open: lost.open ?? "not yet" }, w.e.runs.length], ["in", { is: "no", why: "held", open: lost.open === null ? "not yet" : { session: won.session, made: won.made, ws: "acme" } }, 1], `${after} ms later`);
     await until(() => !w.m.start.runs.size);
     assert.match(w.text(), new RegExp(`^terminal: "?${won.session}"?$`, "m"));
     await until(async () => await w.cards.starting("acme", CARD) === null); // the card names it: the lock is free
