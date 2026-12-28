@@ -7,7 +7,7 @@
 import { lookup, checkStandardHost, standardValues, noteUse, noteAttempt } from "../vault/use.js";
 import { VaultError } from "../vault/base.js";
 import { readMetaSoft } from "../vault/store.js";
-import { findPlaceholders, schemeAllowed, headerRefused, resolveEntry, isExpired, hostMatches, validName } from "../vaultfacts.js";
+import { findPlaceholders, schemeAllowed, headerRefused, resolveEntry, isExpired, hostMatches, askedName } from "../vaultfacts.js";
 import { fail, protectedRefusal, vaultKind, linkState } from "./browserfacts.js";
 
 const asBrowserError = (err) => (err instanceof VaultError ? fail(vaultKind(err.kind), err.message) : err);
@@ -75,9 +75,9 @@ export function noteFailed(found, url, who) {
 
 // ---- links (cookies set --secret, profile link) ----
 
-// A secret's name as --secret takes it.
+// A secret's name as --secret takes it (one in capitals too: looking it up says which was meant).
 export function checkSecretName(name) {
-  if (!validName(name)) throw fail("usage", `--secret takes a secret's name (a-z 0-9 . _ -, at most 64), not "${String(name ?? "").slice(0, 40)}"`);
+  if (!askedName(name)) throw fail("usage", `--secret takes a secret's name (a-z 0-9 . _ -, at most 64), not "${String(name ?? "").slice(0, 40)}"`);
   return name;
 }
 

@@ -17,6 +17,15 @@ export function validName(name) {
   return typeof name === "string" && NAME_RE.test(name);
 }
 
+// A name as someone may ask for one: validName's, in capitals too (SOME_API_KEY). No secret is called
+// that, so looking it up fails, and says which one was meant (nearNames).
+const ASKED = "[A-Za-z0-9][A-Za-z0-9._-]{0,63}";
+const ASKED_RE = new RegExp(`^${ASKED}$`);
+
+export function askedName(name) {
+  return typeof name === "string" && ASKED_RE.test(name);
+}
+
 export function validWorkspace(id) {
   return typeof id === "string" && WS_RE.test(id);
 }
@@ -48,6 +57,14 @@ export function resolveEntry(entries, wsId, name) {
     if (own) return own;
   }
   return list.find((e) => e && e.scope === "global" && e.name === name) || null;
+}
+
+// The names a caller in workspace W can list (its own, then every workspace's) that differ from name
+// only in case or in - _ and . (SOME_API_KEY, some-api-key): for "Did you mean …?", never used unasked.
+export function nearNames(entries, wsId, name) {
+  const plain = (n) => String(n).toLowerCase().replace(/[._]/g, "-");
+  const names = filterEntries(entries, { ws: wsId }).map((e) => e.name);
+  return [...new Set(names)].filter((n) => n !== name && plain(n) === plain(name));
 }
 
 // Why name can't be a secret's name in scope (a new secret's, or a renamed one's), or null: the same
@@ -338,9 +355,10 @@ export function isWidening(oldPolicy, patch) {
 
 // ---- placeholders ----
 
-const PH_RE = /\{\{secret:([a-z0-9][a-z0-9._-]{0,63})\}\}/g;
+const PH_RE = new RegExp(`\\{\\{secret:(${ASKED})\\}\\}`, "g");
 
-// The names in {{secret:<name>}} placeholders, each once, in order.
+// The names in {{secret:<name>}} placeholders, each once, in order. One in capitals counts: left out,
+// {{secret:SOME_API_KEY}} would be sent as it stands instead of failing as a name no secret has.
 export function findPlaceholders(text) {
   const out = [];
   const s = String(text || "");
