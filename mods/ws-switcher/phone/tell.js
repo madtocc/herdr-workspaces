@@ -185,9 +185,11 @@ async function lineNow(live) {
 }
 
 // onto: what to do when the line holds text already. null: say so, both: behind it, aside: put that text away (Claude).
+// alone: nobody pressed Send just now (back.js), so someone at the Mac may begin to type behind it: Enter is pressed only
+// when nothing but this text stands in the line.
 // pics: pictures that go with it, get(pic) one of them as picput.js has it, or null. They're a part of the text (picfacts.js),
 // so all of it goes in or nothing does.
-export async function message(live, { mark, text, onto = null, pics = null }, { done, get = () => null }) {
+export async function message(live, { mark, text, onto = null, pics = null, alone = false }, { done, get = () => null }) {
   const agent = knows(live.agent), brings = Boolean(pics?.length), files = brings && takes(agent) ? pics.map((p) => get(p)?.file ?? null) : [];
   if (brings && !takes(agent)) return notIn("no-pictures");
   if (!agent) return notIn("agent");
@@ -236,7 +238,15 @@ export async function message(live, { mark, text, onto = null, pics = null }, { 
       let a;
       // A busy one draws later. Only a text that was seen in the line can be seen to leave it.
       for (const by = Date.now() + HOLDS; ;) { a = await stood(live, agent, l, `${had ?? ""}${said}`); await wait(LOOK); if (!a.clear || a.there || Date.now() > by) break; }
-      const s = await live.stand(), may = live.all.gate.may(live.session, live.made);
+      let s = await live.stand();
+      if (alone) {
+        // The last look before Enter is at the line. One that can't be read may have more in it, so there it isn't pressed either.
+        let z;
+        for (const by = Date.now() + HOLDS; ; s = await live.stand()) { z = await stood(live, agent, l, said); if (!z.clear || z.there || Date.now() > by) break; await wait(LOOK); }
+        if (!z.clear) return STANDS("question");
+        if (!z.there || more(z.raw, said)) return STANDS("changed");
+      }
+      const may = live.all.gate.may(live.session, live.made);
       const other = gone(live, s.is, s.front);
       // The agent ended: its text went with it, and nobody asks.
       if (other === WHY.program) return UNSURE;
@@ -277,6 +287,17 @@ async function stood(live, agent, was, text) {
 }
 // All the words in a line that has some, without a space.
 const rawOf = (line) => (line.text === null ? line.raw : bare(line.text));
+// Whether more stands in the line than what was pasted. An agent may draw a paste as a word for it, all of it or its middle; what it
+// can't draw counts on neither side. raw: rawOf(), null: it can't be read.
+const TAIL = 20, FOLD = /\[[^[\]]{0,9}(?:paste|truncated)[^[\]]{0,40}\]/i, unseen = (s) => bare(s).replace(/[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}]/gu, "");
+export function more(raw, said) {
+  const line = unseen(raw ?? ""), own = unseen(said), parts = line.split(FOLD);
+  if (own.includes(line)) return false;
+  // Of a tall text some agents draw only the end, with a word above it for the rest: what's typed behind it still shows.
+  if (parts.length === 1) return line.length > own.length || !own.endsWith(line.slice(-TAIL));
+  if (parts.length > 2) return true; // a second paste behind ours
+  return /truncated/i.test(FOLD.exec(line)[0]) ? !own.startsWith(parts[0]) || !own.endsWith(parts.at(-1)) : parts.some(Boolean);
+}
 // Whether it was taken: only when the agent's line had it and lets go of it (or has back what was put away). That it works or
 // has finished a turn says nothing: it may do so by itself. was: the last look before Enter; stood: the line then; back: what
 // was put away. When that has the same words as the message, only an empty line tells.

@@ -727,7 +727,7 @@ export function orderNote(plan) {
 
 // --- The first message ---
 
-const tildeOf = (p, home) => (home && p && String(p).startsWith(home + "/") ? `~${String(p).slice(home.length)}` : p ?? "");
+export const tildeOf = (p, home) => (home && p && String(p).startsWith(home + "/") ? `~${String(p).slice(home.length)}` : p ?? "");
 // A slice card's file as the message names it: tasks/ACM-22.md, the card's own folder being beside the
 // parent's (always, on one board).
 const shortFile = (file) => { const parts = String(file ?? "").split(/[\\/]/); return parts.length >= 2 ? parts.slice(-2).join("/") : String(file ?? ""); };

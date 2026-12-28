@@ -79,6 +79,17 @@ function didWords(e) {
     case "message": return `Sent a message to ${on}`;
     case "interrupted": return `Interrupted ${on}`;
     case "closed": return `Closed ${on}`;
+    case "step": {
+      const some = n === 1 ? "a step" : `${n} steps`;
+      switch (e.how) {
+        case "tick": return `Ticked ${some} of ${quoted}`;
+        case "untick": return `Unticked ${some} of ${quoted}`;
+        case "failed": return `Marked ${some} of ${quoted} as not working`;
+        case "back": return `Took back that ${some} of ${quoted} didn't work`;
+        default: return null;
+      }
+    }
+    case "back": return `Sent what didn't work in ${quoted} to its agent`;
     case "question": return `Answered a question in ${on}${e.by === "alert" ? ", from an alert" : ""}`;
     case "accept": return `Accepted the ${thing} ${quoted}`;
     case "decline": return `Declined the ${thing} ${quoted}`;

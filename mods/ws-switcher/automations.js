@@ -135,6 +135,7 @@ import {
 import { OFF_NOTE, everyNext } from "./featuregate.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
+import { withFields } from "./cardfields.js";
 import { cantBuild } from "./nobuildfacts.js";
 import { outcomeOf } from "./notif.js";
 import { parseSecretEnv, parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
@@ -257,6 +258,8 @@ export async function exists(path) {
 
 // --- copies of ws-board's (mods can't import across folders): keep them in step ---
 
+export { withFields };
+
 const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 // Today's date where you are (toISOString would give UTC's).
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -295,28 +298,9 @@ function unquote(raw) {
   return (hash >= 0 ? v.slice(0, hash) : v).trim();
 }
 
-function quote(v) {
-  const s = String(v);
-  return /^[A-Za-z0-9_./~@(][^:#"'{}\[\]\n]*$/.test(s) && !/\s$/.test(s) && !/^(true|false|null|yes|no|on|off|-?[0-9.]+)$/i.test(s)
-    ? s : JSON.stringify(s);
-}
-
 export function field(head, key) {
   const line = head.find((l) => l.startsWith(`${key}:`));
   return line === undefined ? null : unquote(line.slice(key.length + 1));
-}
-
-export function withFields(text, fields, body) {
-  const parts = split(text);
-  const lines = [...parts.head];
-  for (const [k, v] of Object.entries(fields)) {
-    const i = lines.findIndex((l) => l.startsWith(`${k}:`));
-    if (v === null || v === undefined || v === "") { if (i >= 0) lines.splice(i, 1); continue; }
-    if (i >= 0) lines[i] = `${k}: ${quote(v)}`;
-    else lines.push(`${k}: ${quote(v)}`);
-  }
-  const rest = body === undefined ? parts.body : `\n${body.trim()}\n`;
-  return `---\n${lines.join("\n")}\n---\n${rest}`;
 }
 
 // A card file's parent: as the board reads it, or null.

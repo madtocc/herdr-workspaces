@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { START, Updates, install } from "../mods/ws-switcher/phone/install.js";
+import { BOARD, START, Updates, install } from "../mods/ws-switcher/phone/install.js";
 import { phoneView } from "../mods/ws-settings/phonefacts.js";
 
 const MODS = fileURLToPath(new URL("../mods", import.meta.url)), OTHERS = ["ws-history", "ws-new-menu"];
@@ -27,7 +27,7 @@ const selftest = (w) => w.run(process.execPath, `${w.at}/phone/main.js`, "--self
 
 test("a copy has what a start and what the alerts need, and works", async () => {
   const w = await made();
-  for (const n of [...START, "menu/hidefacts.js", "menu/modelfacts.js", "menu/knobs.js", "history/scan.js", "vaultfacts.js", "vault/cli.js", "vault/store.js", "phone/start.js", "phone/startsig.js", "phone/picput.js", "phone/goeson.js", "phone/alerts.js", "phone/alertawake.js", "phone/guard.js"]) assert.ok(fs.existsSync(`${w.at}/${n}`), n);
+  for (const n of [...START, ...BOARD, "menu/hidefacts.js", "menu/modelfacts.js", "menu/knobs.js", "history/scan.js", "vaultfacts.js", "vault/cli.js", "vault/store.js", "phone/start.js", "phone/startsig.js", "phone/picput.js", "phone/goeson.js", "phone/alerts.js", "phone/alertawake.js", "phone/guard.js"]) assert.ok(fs.existsSync(`${w.at}/${n}`), n);
   assert.equal(selftest(w).stdout.trim(), "ok");
 });
 
@@ -50,6 +50,22 @@ test("copied by an updater that knew none of a start's files, it brings the rest
   assert.equal(r.status, 3, r.stdout + r.stderr); // launchd starts it again
   assert.ok(START.every((n) => fs.existsSync(`${w.dir}/app/current/${n}`)));
   assert.equal(selftest(w).stdout.trim(), "ok");
+});
+
+test("copied by an updater that knew a start's files and none of the board's, it brings those by itself", async () => {
+  const w = await made(), text = fs.readFileSync(`${w.mod}/phone/install.js`, "utf8"), old = text.replace(/^export const BOARD = \[.*\];$/m, "export const BOARD = [];").replace("./book.js", `${MODS}/ws-switcher/phone/book.js`);
+  assert.notEqual(old, text);
+  fs.writeFileSync(`${w.home}/last.mjs`, old);
+  const { Updates: Last } = await import(`${w.home}/last.mjs`), u = new Last({ dir: w.dir, node: process.execPath });
+  for (let i = 0; i < 3 && !u.ready; i++) await u.look();
+  const at = `${w.dir}/app/current`;
+  assert.deepEqual([u.ready, u.why, START.every((n) => fs.existsSync(`${at}/${n}`)), BOARD.some((n) => fs.existsSync(`${at}/${n}`))], [true, null, true, false]);
+  fs.writeFileSync(`${w.dir}/switch`, "on\n");
+  assert.equal(w.run("/bin/sh", `${w.dir}/serve`).status, 3);
+  assert.ok(BOARD.every((n) => fs.existsSync(`${at}/${n}`)));
+  assert.equal(w.run(process.execPath, `${fs.realpathSync(at)}/phone/main.js`, "--selftest").stdout.trim(), "ok");
+  fs.rmSync(`${fs.realpathSync(at)}/${BOARD[0]}`);
+  assert.notEqual(w.run(process.execPath, `${fs.realpathSync(at)}/phone/main.js`, "--selftest").status, 0, "one that misses only some isn't used");
 });
 
 test("switched off it brings nothing and ends, and one that only misses some files isn't used", async () => {

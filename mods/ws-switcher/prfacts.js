@@ -13,6 +13,7 @@ export const QUIET = 120e3; // new reviews wait for this much quiet, so a burst 
 export const HOLD = 300e3;  // … but never longer than this
 const SLACK = 15e3;         // GitHub's clock and this one may differ by this much
 const KEEP_SEEN = 300;
+const STALE = 600e3;        // a status this old isn't shown while GitHub can't be read: it may no longer be true
 
 const FAILED = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"]);
 const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", COMMENTED: "commented" };
@@ -84,6 +85,10 @@ export function ready(f) {
   return f.state === "open" && !f.draft && f.mergeable === true && !f.checks.failed.length && !f.checks.pending.length
     && (f.decision === "" || f.decision === "APPROVED") && !["BLOCKED", "BEHIND", "DIRTY", "UNKNOWN", "DRAFT"].includes(f.merge);
 }
+
+// Why a card's pull request couldn't be read for a while, or null: until then its last status stays. e: what prs.js remembers
+// of it, { at (when it was last read), err (why the last try failed) }.
+export const staleOf = (e, now) => (e.err && now - (e.at ?? 0) > STALE ? e.err : null);
 
 // The one status a card shows: { number, url, label, tone, tip, draft, state, conflicts, title, branch, base }. `tone` is a
 // theme color's name; `draft`: open and a draft, whatever the label says (the board's Mark ready); `state` ("open" |

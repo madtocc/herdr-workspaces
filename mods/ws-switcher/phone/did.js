@@ -2,8 +2,9 @@
 //
 //   { v: 1, list: [{ at, until, last, what, phone, name, ws, place, on, of, count, n, s, by }] }
 //
-// what: connected, opened, typed, message, interrupted, closed, question, accept, decline, changes, answers. name, place (the
-// workspace's name) and on (the session's name, or the title) are as they were then. n: a signed answer's number. s: which
+// what: connected, opened, typed, message, interrupted, closed, question, accept, decline, changes, answers, step (how: tick, untick,
+// failed, back; count: how many, on one card), back (a card's steps that didn't work, sent to its agent). name, place (the
+// workspace's name) and on (the session's name, the title, or the card's number and title) are as they were then. n: a signed answer's number. s: which
 // session, and last: when it was last open or typed in there, for telling whether the same goes on. by: "alert", for a question
 // answered from an alert and not in the app. Never in it: what was typed, written, picked or read, or a press that was
 // refused. No call hands it to a phone.
@@ -25,7 +26,8 @@ const ANSWERS = ["accept", "decline", "changes", "answers"];
 
 export class Did {
   // file: did.json. homes: homes.js, for the workspaces' names and their signed answers. sessionOf(id): { ws, name } or null.
-  constructor({ file, homes, sessionOf = () => null, now = Date.now, log = () => {}, later = LATER }) { Object.assign(this, { file, homes, sessionOf, now, log, later, list: [], timer: null }); }
+  // cardOf(ws, name): { id, title } or null.
+  constructor({ file, homes, sessionOf = () => null, cardOf = () => null, now = Date.now, log = () => {}, later = LATER }) { Object.assign(this, { file, homes, sessionOf, cardOf, now, log, later, list: [], timer: null }); }
 
   start() {
     fs.rmSync(`${this.file}.broken`, { force: true });
@@ -86,6 +88,14 @@ export class Did {
     if (!what) return;
     const at = was ?? this.sessionOf(session);
     this.put({ at: now, what, phone, name, ws: at?.ws ?? null, place: at?.ws ? this.place(at.ws) : null, on: at?.name ?? "Terminal", s, ...(what === "question" && from === "alert" && { by: "alert" }) });
+    this.soon();
+  }
+  // Something done to a card (steps.js, back.js), never with what was written.
+  card({ phone, name, what, how, ws, card }) {
+    const now = this.now(), s = `card ${ws}/${card}`, c = this.cardOf(ws, card);
+    const same = what === "step" && this.list.find((e) => e.what === what && e.how === how && e.phone === phone && e.s === s);
+    if (same && near(now, same.until ?? same.at)) Object.assign(same, { until: now, count: (same.count ?? 1) + 1 });
+    else this.put({ at: now, what, phone, name, ws, place: this.place(ws), on: short([c?.id ?? card, c?.title].filter(Boolean).join(" "), 200), s, ...(how && { how }) });
     this.soon();
   }
   // A signed answer that counted: once, however often the phone asks what became of it. On the disk at once.

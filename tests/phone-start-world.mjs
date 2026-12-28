@@ -30,7 +30,7 @@ export function keys() {
 
 // --- the engine ---
 
-const frame = (channel, kind, payload) => { const h = Buffer.alloc(9); h.writeUInt32LE(channel, 0); h[4] = kind; h.writeUInt32LE(payload.length, 5); return Buffer.concat([h, payload]); };
+export const frame = (channel, kind, payload) => { const h = Buffer.alloc(9); h.writeUInt32LE(channel, 0); h[4] = kind; h.writeUInt32LE(payload.length, 5); return Buffer.concat([h, payload]); };
 export class StandIn extends EventEmitter {
   // answers: how it takes the next terminal.run: "ok", "refuse", "never" (it runs, and nobody hears), "lost" (it doesn't run, and
   // nobody hears), "cut" (it runs, and the connection breaks), or a number of ms it takes.
@@ -53,9 +53,9 @@ export class StandIn extends EventEmitter {
       for (;;) {
         if (c.framed) {
           if (held.length < 9 || held.length < 9 + held.readUInt32LE(5)) return;
-          const n = held.readUInt32LE(5), channel = held.readUInt32LE(0), m = held.subarray(9, 9 + n);
+          const n = held.readUInt32LE(5), channel = held.readUInt32LE(0), kind = held[4], m = held.subarray(9, 9 + n);
           held = held.subarray(9 + n);
-          if (channel === 0) this.call(c, JSON.parse(m));
+          if (channel === 0) this.call(c, JSON.parse(m)); else this.typed(c, channel, kind, m);
         } else {
           const i = held.indexOf(10);
           if (i < 0) return;
@@ -82,6 +82,7 @@ export class StandIn extends EventEmitter {
     if (method === "terminal.rm") { if (t.state === "live") return no("live"); this.terminals.delete(t.address); this.tell("removed", t.address); return ok({}); }
     no("unknown");
   }
+  typed() {} // a frame on a stream: phone-back.test.mjs has streams
   // Its helpers that were started to end with it end too, as the engine does it.
   kills(t) { t.state = "finished"; this.tell("finished", t.address); for (const k of this.list()) if (k.parent === t.address && k.die_with_parent) this.kills(k); }
   list() { return [...this.terminals.values()].filter((t) => t.state === "live"); }

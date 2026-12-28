@@ -17,8 +17,8 @@ const AGAIN = 60000;  // the cards are read again this often, whatever the watch
 const MAY_WAIT = ({ r, hand }) => r.status === "proposed" || (r.status === "shaping" && r.unanswered > 0) || (r.status === "accepted" && hand > 0);
 
 export class Needs {
-  constructor({ home, appHome, reads }) { Object.assign(this, { home, appHome, reads, files: new Map(), cards: new Map(), first: {} }); }
-  forget() { this.files.clear(); this.cards.clear(); this.first = {}; }
+  constructor({ home, appHome, reads }) { Object.assign(this, { home, appHome, reads, files: new Map(), cards: new Map(), asked: new Map(), first: {} }); }
+  forget() { this.files.clear(); this.cards.clear(); this.asked.clear(); this.first = {}; }
 
   // A file through fn, kept until it changes. One that's gone, or doesn't parse: none.
   file(f, fn, none = null) {
@@ -47,24 +47,25 @@ export class Needs {
     return { runs: arr(json(`${dir}/automations.json`)?.runs), automations: {}, prs: obj(json(`${dir}/prs.json`)?.items) };
   }
   // Whether a card's file may be read. One that's a link out of the workspace's own folder goes by the rule of Files, which has to
-  // look first: until then it doesn't count.
+  // look first: until then it doesn't count. One it said no to is looked at again after a minute.
   may(at, ws, now) {
     const { homes, gate } = this.reads;
     if (inOwn(ws, at, homes)) return homes.mayRead(at, ws, now.all, now.isOff);
-    const fence = fenceOf(homes, gate), is = fence.opens(ws.id, at) === true;
-    if (!is) fence.learn(ws.id, at).then(() => { if (fence.opens(ws.id, at) === true) this.cards.delete(ws.id); }).catch(() => {});
+    const fence = fenceOf(homes, gate), is = fence.opens(ws.id, at) === true, key = `${ws.id}\n${at}`, had = this.asked.get(key);
+    if (!is && !(had && (had.job || Math.abs(Date.now() - had.at) < AGAIN))) {
+      const mine = { ws: ws.id, at: Date.now(), job: null };
+      mine.job = fence.learn(ws.id, at).then(() => { if (fence.opens(ws.id, at) === true) this.cards.delete(ws.id); }).catch(() => {}).finally(() => { mine.job = null; });
+      this.asked.set(key, mine);
+    }
     return is;
   }
+  // Until it's known of every file that may() was asked about whether it may be read.
+  told(ids) { return Promise.all([...this.asked.values()].filter((x) => ids.includes(x.ws)).map((x) => x.job)); }
   // How many cards wait in the board's finish column.
   toTry(ws, now) {
     const had = this.cards.get(ws.id);
     if (had && this.reads.watcher && Math.abs(Date.now() - had.at) < AGAIN) return had.n;
-    const dir = `${ws.dir}/tasks`, finish = I.finishOf(ws.board);
-    let names = [], n = 0;
-    try { names = fs.readdirSync(dir).filter((x) => x.endsWith(".md")); } catch {}
-    for (const x of names) {
-      try { const at = fs.realpathSync(`${dir}/${x}`); if (this.may(at, ws, now) && this.file(at, (t) => (I.reviewItem(ws.id, x, "", t, finish) ? "yes" : "no")) === "yes") n++; } catch {}
-    }
+    const finish = I.finishOf(ws.board), n = this.reads.cards.read(ws, now).filter((e) => e.waits && e.waits === finish).length;
     this.cards.set(ws.id, { at: Date.now(), n });
     return n;
   }

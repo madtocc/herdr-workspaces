@@ -104,7 +104,10 @@ import {
   boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, putBackWords,
 } from "./boardplan.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
-import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards } from "./slicefacts.js";
+import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards, searchCards } from "./slicefacts.js";
+// A card's To try steps, and what didn't work under one: Needs you's rule and look (ws-switcher's and ws-inbox's copies).
+import { toTryOf, picsLeft } from "./inboxfacts.js";
+import { tryStep, tryCount } from "./trylook.js";
 import {
   buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf,
   buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn, buildOwn, NO_RUN,
@@ -263,6 +266,14 @@ function withFields(text, fields, body) {
   return `---\n${lines.join("\n")}\n---\n${rest}`;
 }
 
+// A card's To try while a step of it didn't work: { unchecked, failed, steps } (steps: those), else null.
+async function failedSteps(text) {
+  const t = toTryOf(text), steps = t.items.filter((x) => x.failed), gone = new Set();
+  if (!steps.length) return null;
+  for (const p of steps.flatMap((x) => x.failed.pics)) if (!(await fs.exists(expand(p)).catch(() => false))) gone.add(p);
+  return { unchecked: t.unchecked, failed: t.failed, steps: steps.map((x) => picsLeft(x, gone)) };
+}
+
 // The specs a list of cards names, being read (loadTasks): done when each card has its specInfo.
 const SPECS_READ = new WeakMap();
 const specsRead = (tasks) => SPECS_READ.get(tasks) ?? Promise.resolve();
@@ -277,7 +288,7 @@ async function loadTasks(id, readSpecs = specInfos) {
     const file = `${dir}/${name}`;
     const text = await readTextFile(file);
     if (text === null) continue;
-    tasks.push(cardFromText(text, name, file));
+    tasks.push({ ...cardFromText(text, name, file), toTry: await failedSteps(text) });
   }
   // Specs' lines for brief(): whether Specs is on here, and each slice card's spec. Not waited for,
   // as the titles below (start() asks again; specsRead waits for it).
@@ -346,17 +357,6 @@ async function nextId(id, prefix, tasks = null) {
     }
   }
   return nextIdFrom(names, prefix, taken);
-}
-
-// The Tasks side's search: the cards holding every typed word in their id, title, folder,
-// agent or notes (any case), as the GitHub side's search matches its items.
-function filterTasks(tasks, text) {
-  const words = String(text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return tasks;
-  return tasks.filter((x) => {
-    const hay = `${x.id ?? ""} ${x.title ?? ""} ${x.folder ?? ""} ${x.agent ?? ""} ${x.body ?? ""}`.toLowerCase();
-    return words.every((w) => hay.includes(w));
-  });
 }
 
 // --- folders, spaces and agents ---
@@ -568,7 +568,7 @@ export default class Board extends View {
     const x = this.tasks.find((t) => t.id === added.id);
     if (!x) { this.addedSeen = null; return; } // not read yet: the next read or beat looks again
     this.pin = nextPin(this.pin, x.id, "add"); // drawn even past its column's drawn cards
-    if (this.taskSearch?.value() && !filterTasks([x], this.taskSearch.value()).length) { this.taskSearch.set_value(""); cx?.notify(); }
+    if (this.taskSearch?.value() && !searchCards([x], this.taskSearch.value()).length) { this.taskSearch.set_value(""); cx?.notify(); }
   }
 
   // With mode "reveal" (Specs' Open on board and its toast): no dialog; the card is shown and lit (revealCard). A
@@ -599,10 +599,10 @@ export default class Board extends View {
     const columnOf = (x) => (b.columns.includes(x.status) ? x.status : b.columns[0]);
     if (this.source === "github") this.setSource("tasks", cx);
     const q = this.taskSearch?.value();
-    const matches = !q || filterTasks([task], q).length > 0;
+    const matches = !q || searchCards([task], q).length > 0;
     if (!matches) this.taskSearch.set_value("");
     const folds = sliceView(this.tasks, b.columns, b.finish);
-    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, folds);
+    const shown = boardCards(searchCards(this.tasks, this.taskSearch?.value()), this.tasks, folds);
     const target = revealTarget(task, shown, folds?.nested);
     if (!target) { cx?.notify(); return; }
     const col = columnOf(target), last = col === b.columns[b.columns.length - 1];
@@ -1321,7 +1321,7 @@ export default class Board extends View {
     // How wide each open column is, for the cards' Worktree button (agentArea()).
     this.colWidth = columnWidth({ width: this.width, columns: b.columns.length, folded: this.lastFolded, squeezed: this.squeezed(b), min: COL_MIN });
     // A GROUP card's cards are rows of its fold, not cards in their columns (slicefacts.js boardCards).
-    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
+    const shown = boardCards(searchCards(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
     // The selection's bar: drawn over the columns, which scroll BAR_ROOM further while it's there.
     const st = this.selState(new Set(shown.map((x) => x.file)));
     this.barUp = st.show;
@@ -1381,7 +1381,7 @@ export default class Board extends View {
       cx.notify();
     };
     // A GROUP card's cards are rows of its fold, under its row (slicefacts.js boardCards).
-    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
+    const shown = boardCards(searchCards(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
     // Not shown: hidden by the search or in a folded section.
     const st = this.selState(new Set(shown.filter((x) => !folded.has(columnOf(x))).map((x) => x.file)));
     this.barUp = st.show;
@@ -2012,6 +2012,7 @@ export default class Board extends View {
         .when(Boolean(task.assistant), (el) => el.child(this.fromTask(task, t)))
         .when(Boolean(sliceOf), (el) => el.child(div().id(`partof-${task.id}`).text_size(11.5).text_color(t.dim).tooltip(sliceOfTip(this.slices, task) ?? sliceOf).child(sliceOf))))
       .when(Boolean(kids), (el) => el.child(this.sliceFold(task, kids, b, t, ag, tm)))
+      .when(Boolean(task.toTry), (el) => el.child(tryCount(t, `${task.toTry.unchecked} to try`, task.toTry.failed).flex_wrap().text_size(11.5).text_color(t.muted)))
       .when(Boolean(hub), (el) => el.child(h_flex().min_w(0).child(hub.max_w_full())))
       .when(Boolean(pull), (el) => { const marks = [...this.markButtons(task, t, "card"), ...this.mergeBtns(task, t, "card")];
         return el.child(marks.length ? h_flex().gap(6).flex_wrap().items_center().min_w(0).child(pull).children(marks) : pull); })
@@ -2772,10 +2773,10 @@ export default class Board extends View {
           for (let i = 0; ; i++) {
             const text = await readTextFile(old.file);
             if (text === null) throw new Error("its file is gone");
-            // Notes edited: the card's Slices table as the file has it now, unless the person changed it here too
-            // (slicefacts.js bodyToSave): an agent's spec start or done meanwhile isn't written over.
+            // Notes edited: the card's Slices table and To try steps as the file has them now, unless the person changed
+            // them here too (slicefacts.js bodyToSave): an agent's spec start or done, or a phone's tick, isn't written over.
             const kept = bodyChanged ? bodyToSave({ opened: old.body, edited: body, current: split(text).body }) : null;
-            if (kept?.error) throw new Error(`${old.id}'s slices changed while it was open: reopen it`);
+            if (kept?.error) throw new Error(`${old.id}'s ${kept.error === "totry" ? "To try steps" : "slices"} changed while it was open: reopen it`);
             try { await writeTextFile(old.file, closedRows(withFields(text, fields, bodyChanged ? kept.body : undefined), fields, b.columns), text); break; }
             catch (e) { if (i >= 2) throw e; }
           }
@@ -2915,6 +2916,10 @@ export default class Board extends View {
         .child(v_flex().flex_1().min_w(0).min_h(0).pr(18)
           .child(section("Title"))
           .child(Input.new(this.titleInput).h(36).px(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground))
+          // The steps that didn't work, over the text they stand in; it scrolls rather than push Notes out.
+          .when(Boolean(task?.toTry), (el) => el.child(section("Didn't work"))
+            .child(v_flex().id("task-failed").flex_none().max_h(170).overflow_y_scroll().p(6).rounded(9).border_1().border_color(t.border)
+              .children(task.toTry.steps.map((x, n) => tryStep(t, `task-failed-${n}`, x)))))
           .child(section("Notes"))
           .child(div().flex_1().min_h(120).child(Textarea.new(this.bodyInput).size_full().p(8).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))))
         .child(v_flex().id("task-props").w(260).flex_none().min_h(0).pl(18).border_l(1).border_color(t.border).overflow_y_scrollbar()

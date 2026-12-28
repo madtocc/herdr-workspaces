@@ -30,6 +30,7 @@ import { labelsOf, startOf } from "../phonestartfacts.js";
 import { agentArgv } from "../agentargv.js";
 import { withPictures } from "../picfacts.js";
 import { no as stop } from "./homes.js";
+import { plain } from "./acts.js";
 import { keyOf } from "./book.js";
 import { Wire } from "./wire.js";
 import { mask } from "./secret.js";
@@ -58,7 +59,7 @@ export class Start {
   // used(number): whether a check of an account had it. refuses(phone id): why it may not come in, or null. chat: chatlive.js. look: startlook.js's. times, shell: for a test.
   constructor({ reads, starts, presses, socket, book, dir, refuses, used = () => false, chat = null, look = lookOf, now = Date.now, log = () => {}, times = {}, shell = null }) {
     Object.assign(this, { reads, starts, presses, socket, book, dir, refuses, used, chat, lookOf: look, now, log, shell, times: { answer: ANSWER, early: EARLY, looks: LOOKS, each: EACH, ...times } });
-    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), judged: new WeakSet(), stopped: false, pictures: null, shut: null }); // pictures: picput.js, shut(id, made): whether a phone closed it (close.js), both put there by the worker
+    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), judged: new WeakSet(), stopped: false, pictures: null, shut: null, adds: null }); // pictures: picput.js, shut(id, made): whether a phone closed it (close.js), adds(ws id, a task's sum): back.js, all put there by the worker
     // Whether a signature is this phone's for these bytes: (phone, bytes, sig) => null or why not (startsig.js). Without it
     // no signature counts, and what needs one can't start.
     this.verify = null;
@@ -163,12 +164,13 @@ export class Start {
     run.app = row.app;
     const { files, lacks } = this.brought(x.phone, x.ws, run.brings, true);
     if (lacks.length) return no("pictures", { pics: lacks });
-    run.given = withPictures(row.app, run.task, files);
+    const more = run.task ? this.adds?.(x.ws, p.task) : null; // a card's steps that nobody was there for (back.js): their pictures go along, and the card names who has them
+    run.given = withPictures(row.app, run.task, [...files, ...(row.pics ? more?.files ?? [] : [])]);
     const space = this.reads.sessions.spaceFor(def, place.at) ?? newId("sp"), labels = labelsOf({ ws: x.ws, phone: x.phone, act: x.act, name: row.name, space, tab: newId("tb") });
+    run.begun = more && ((it) => more.begun(it, row.name));
     const file = `${this.tasks}/${x.phone}-${x.act}`, { argv, task: whole, checked } = f.launch(run.given), at = launcherIn(argv), copy = `${file}.preset`;
-    // The launcher hands it to these four as it has to be. For any other program a dash in front would be a flag, and a !
-    // may be a line for its shell.
-    const task = /^[-!]/.test(whole) && (at < 0 || !["claude", "codex", "agy", "pi"].includes(row.app)) ? ` ${whole}` : whole;
+    // The launcher hands it to these four as it has to be.
+    const task = at < 0 || !["claude", "codex", "agy", "pi"].includes(row.app) ? plain(whole) : whole;
     let begun = false;
     try {
       const own = at < 0 ? [] : [...(checked !== undefined ? ["--checked", copy] : []), ...(task ? ["--task-file", file] : [])];
@@ -181,6 +183,7 @@ export class Start {
       if (shut || keyOf(this.book, x.phone) !== run.key) return no("phone");
       if (!this.clockOk(p)) return no("clock"); // the Mac may have slept in the middle
       if (run.wire.over || this.stopped) return no("engine");
+      more?.takes(labels["herdr.tab"]);
       this.presses.begin(x, { was: null, to: null, by: { text: run.text, ...(run.sig !== null && { sig: run.sig }) }, look: { what: p.do, on: row.name, how: place.own ? null : place.name } });
       begun = true;
       if (files.length) this.pictures.sent(x.phone, x.ws, run.brings.pics);
@@ -197,7 +200,7 @@ export class Start {
       const r = await this.watch(run, it);
       if (r.is === "no") begun = false;
       return r;
-    } finally { if (!begun) for (const f of [file, copy]) this.gone(f); }
+    } finally { if (!begun) for (const f of [file, copy]) this.gone(f); more?.ends(begun); }
   }
 
   // Whether a folder is there and still that very one.
@@ -238,7 +241,7 @@ export class Start {
       run.at = this.now();
       if (run.p.do === "start") this.chat?.starts?.(it, run.app);
       if (given) try { this.chat?.went({ id: phone.id, name: phone.name }, { id: it.id, made: it.made, conv: null }, { n: x.act, text: task, at: run.at, first: true, ...(pics.length && { pics }) }); } catch (e) { this.log("a start's first message:", e?.name ?? "?"); }
-      try { run.kind.after?.(run.p, it, phone); } catch (e) { this.log("after a start:", e?.name ?? "?"); }
+      try { run.begun?.(it); run.kind.after?.(run.p, it, phone); } catch (e) { this.log("after a start:", e?.name ?? "?"); }
     };
     while (!this.stopped && clock() - run.ranAt < this.times.looks) {
       if (there && wire() && clock() >= next) {
