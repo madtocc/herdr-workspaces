@@ -6,7 +6,11 @@
 //   herdr-ws-inbox                 the workspace of the current folder
 //   herdr-ws-inbox --all           every workspace, each item labelled with its own
 //   herdr-ws-inbox --workspace ID  one workspace
-//   --json                         { scope, workspaces, total, counts, sections } for scripts and agents
+//   --json                         { scope, workspaces, total, counts, sections, hidden } for scripts and agents
+//   --hidden                       what's been put away in Needs you, in place of what's waiting
+//
+// What the person put away there (~/.herdr/needs-you.jsonl, ../putawayfacts.js) is left out; the last line
+// says how many. Nothing here puts away or brings back: that's theirs, on the screen.
 //
 // Where it looks (the rules are ../inboxfacts.js, the bell's ../notif.js):
 //   agents: `hc ls --json` (a terminal's workspace by its folder, as herdr-ws-agent finds it; a helper with
@@ -26,6 +30,7 @@
 // off changes nothing here: it only hides the bell and the screen.
 
 import * as I from "../inboxfacts.js";
+import * as P from "../putawayfacts.js";
 import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
 import { parseJsonc } from "../specfacts.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
@@ -45,7 +50,7 @@ const APP_HOME = process.env.HERDR_APP_HOME || `${process.env.XDG_CONFIG_HOME ||
 const ALIVE_MS = 30000; // the background runner's alive file older than this: it isn't running
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-const USAGE = `usage: herdr-ws-inbox [--all | --workspace ID] [--json]
+const USAGE = `usage: herdr-ws-inbox [--all | --workspace ID] [--hidden] [--json]
   (no flag: the workspace of the current folder)`;
 
 const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
@@ -70,11 +75,12 @@ function fail(msg, code, json) {
 // word it doesn't know; missing: a --workspace with no id after it (an id never starts with "-": the next flag
 // is not its value). Both are usage errors (exit 2).
 function parseArgs(argv) {
-  const o = { all: false, workspace: null, json: false, help: false, bad: null, missing: false };
+  const o = { all: false, workspace: null, json: false, hidden: false, help: false, bad: null, missing: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--all") o.all = true;
     else if (a === "--json") o.json = true;
+    else if (a === "--hidden") o.hidden = true;
     else if (a === "--help" || a === "-h" || a === "help") o.help = true;
     else if (a === "--workspace") {
       if (argv[i + 1] != null && !argv[i + 1].startsWith("-")) o.workspace = argv[++i];
@@ -264,10 +270,43 @@ function main() {
     if (f.board !== false) sections.review.push(...reviewCards(w));
     sections.agents.push(...I.alwaysSection(alwaysItems(id, notes, mine), { names }));
   }
-  const kept = I.scoped(sections, ids, o.all);
+  const state = putAway();
+  if (state.broken) notes.push(`${P.BROKEN_WHY} Everything is listed.`);
+  const { shown, hidden } = P.view(I.scoped(sections, ids, o.all), state, { ids, all: o.all });
   const scope = o.all ? "all" : "workspace";
-  if (o.json) process.stdout.write(JSON.stringify(I.inboxJson({ scope, workspaces: ids, sections: kept, notes }), null, 2) + "\n");
-  else process.stdout.write(I.inboxText({ scope, workspaces: ids, sections: kept, names, notes }) + "\n");
+  if (o.hidden) return printHidden({ scope, workspaces: ids, hidden, names, notes, json: o.json });
+  if (o.json) process.stdout.write(JSON.stringify({ ...I.inboxJson({ scope, workspaces: ids, sections: shown, notes }), hidden: hidden.count }, null, 2) + "\n");
+  else {
+    const last = hidden.count || hidden.workspaces.length ? `\n\n${hidden.count} hidden (herdr-ws-inbox ${o.all ? "--all " : o.workspace ? `--workspace ${o.workspace} ` : ""}--hidden lists ${hidden.count === 1 ? "it" : "them"}).` : "";
+    process.stdout.write(I.inboxText({ scope, workspaces: ids, sections: shown, names, notes }) + last + "\n");
+  }
+}
+
+// What's put away. No file: nothing; one that can't be read: broken, and nothing is left out.
+function putAway() {
+  try { return P.parseLog(fs.readFileSync(`${HOME}/${P.LOG_FILE}`, "utf8")); }
+  catch (e) { return e?.code === "ENOENT" ? P.emptyState() : P.brokenState(); }
+}
+
+// --hidden: the things under Hidden, and each archived workspace with what waits in it.
+function printHidden({ scope, workspaces, hidden, names, notes, json }) {
+  const day = (ms) => { const d = new Date(ms), two = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
+  // An item's plain fields, as --json lists them.
+  const plain = ({ section, item }) => ({ section, ...I.inboxJson({ sections: { [section]: [item] } }).sections[section][0] });
+  if (json) {
+    const items = hidden.things.map((x) => ({ ...plain(x), how: x.how, at: x.at }));
+    const archived = hidden.workspaces.map((w) => ({ workspace: w.ws, at: w.at, count: w.count, items: w.things.map(plain) }));
+    process.stdout.write(JSON.stringify({ scope, workspaces, hidden: hidden.count, items, archived, ...(notes.length ? { notes } : {}) }, null, 2) + "\n");
+    return;
+  }
+  const L = [hidden.count || hidden.workspaces.length ? `Hidden (${hidden.count})` : "Nothing is hidden."];
+  for (const x of hidden.things) L.push(`  ${x.ws === "*" ? "[every workspace]" : `[${x.ws}]`} ${x.item.text} (${x.how === "archive" ? "Archive" : "Not now"}, ${day(x.at)})`);
+  for (const w of hidden.workspaces) {
+    L.push(`  ${names[w.ws] || w.ws}: the whole workspace, ${w.count} waiting (Archive, ${day(w.at)})`);
+    for (const x of w.things) L.push(`    ${x.item.text}`);
+  }
+  for (const n of notes) L.push("", n);
+  process.stdout.write(L.join("\n") + "\n");
 }
 
 // A workspace's always-on agents' active findings (alwaysfacts.js); damaged files only a note.

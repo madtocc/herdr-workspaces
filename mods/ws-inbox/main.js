@@ -33,6 +33,13 @@
 // written, the row says so and shows the card as it is now. Accept, Decline and Checked stay in Specs. While a
 // Reply or a Show is open, Esc closes it (overlay.close, as in the bell's list).
 //
+// Putting away (putawayfacts.js has what's hidden and what comes back; nothing of it is decided here): the row under
+// the pointer has Put away, whose menu (also a right-click) has Not now, Archive and the two for its whole workspace.
+// What a Not now stopped hiding (changed, or left) is written down from the screen's own reads too (ends, over).
+// A press counts at once and is taken back, with why, when ~/.herdr/needs-you.jsonl can't be written. An agent's or a
+// run's Not now is the bell's own dismiss, through the switcher. This Mac and always-on agents' findings have neither.
+// Under the list, Hidden (folded) lists what's put away, each with Bring back.
+//
 // A row's click goes to its thing: an agent's terminal (its workspace shown first), a run that waits on you
 // to its tab, any other run and a check or script to allow to the automation in Automations, a spec or a
 // decision to Specs on it (nothing is accepted, declined or checked here), a card to the board with it shown
@@ -41,7 +48,7 @@
 // row says "Show the sidebar to do this" in place and nothing is asked.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, spaces, shared, setShared, theme, checking, window, run, home, appHome, hc, readTextFile, writeTextFile, watchFolder } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
@@ -52,7 +59,7 @@ import {
   quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT, SIDEBAR_NOTE,
   HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
 } from "./notif.js";
-import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection, macSection, headed, picsOf, picsLeft } from "./inboxfacts.js";
+import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, cardNow, cardKey, cardFiles, CARDS_SH, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection, macSection, headed, picsOf, picsLeft } from "./inboxfacts.js";
 import { tryStep, tryCount } from "./trylook.js";
 // Always-on agents' active findings: the switcher's store publishes each agent's (alwaysfacts.js projectAgent items).
 import { STORE_KEY as ALWAYS_KEY } from "./alwaysfacts.js";
@@ -61,6 +68,11 @@ import { heldElsewhere, sendElsewhere } from "./windowask.js";
 // Long lists stay drawn: each section draws its first rows within the screen's ceiling, "N more · Show 20 more" under it.
 import { moreLine, earlierLine, pressMore, pressEarlier, drawnOf } from "./longlistfacts.js";
 import { inboxDraw } from "./inboxlistfacts.js";
+// What's put away: the rules and the log, a byte copy of ws-switcher's.
+import {
+  LOG_FILE, CHANGED_KEY, BROKEN_WHY, emptyState, readState, write as writeLog, withLines, view as putView,
+  howFor, putLines, workspaceLines, backLines, workspaceBackLines, laterMarks, lookAtCards, lookAtSpecs,
+} from "./putawayfacts.js";
 
 const settings = () => shared("workspaces.settings") ?? null;
 const featureOn = (key) => settings()?.features?.[key] !== false;
@@ -73,11 +85,24 @@ const switcherHere = () => Date.now() - Number(shared("workspaces.switcher.alive
 const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CARDS_EVERY = 20000;
+const MISSED_GAP = 5000; // a card is gone when two reads this far apart don't find it: a written file is read again at once
 const PHONES_EVERY = 2000;
 // Phone's page is there while its experiment is on (macOS): without it nothing gets in, and a row would lead nowhere.
 const phonesOn = () => settings()?.experimental?.phone === true && window()?.platform === "macos";
 const SPECS_EVERY = 60000;
 const AWAY_WORDS = SIDEBAR_NOTE;
+const logFile = () => `${home()}/${LOG_FILE}`;
+const PUT_EVERY = 1000;    // what's hidden is read this often while the screen is seen, and at once when something says it wrote
+const DISMISS_WAIT = 3000; // a dismissed row stays gone this long for the switcher to say so, else it's back
+const OVER_EVERY = 5000;   // a Not now that's used up is written again no sooner than this
+const MENU_W = 318;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// The day something was put away: "today", "yesterday", "12 Dec" (another year's with its year).
+const dayWord = (at, now) => {
+  const d = new Date(at), n = new Date(now), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const ago = Math.round((day(n) - day(d)) / 86400e3);
+  return ago <= 0 ? "today" : ago === 1 ? "yesterday" : `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === n.getFullYear() ? "" : ` ${d.getFullYear()}`}`;
+};
 const tilde = (p) => { const h = home(); return p === h ? "~" : String(p).startsWith(`${h}/`) ? `~${String(p).slice(h.length)}` : String(p); };
 // What's typed in a Reply, per agent (its terminal), while Herdr runs (as the bell keeps its own): gone once
 // sent, after an hour, or past 20 agents.
@@ -89,10 +114,6 @@ const setDraft = (address, text) => {
   if (String(text ?? "").trim()) DRAFTS.set(address, { text: String(text), at: Date.now() });
   while (DRAFTS.size > 20) DRAFTS.delete(DRAFTS.keys().next().value);
 };
-// Each card file's name and text, one workspace's tasks/ at once: a record separator (\036) before each name
-// and after it, then the text.
-const CARDS_SH = `cd "$1" 2>/dev/null || exit 0
-for f in *.md; do [ -f "$f" ] || continue; printf '\\036%s\\036' "$f"; cat "./$f"; done`;
 // A pull request's page, in the browser: GitHub's own pages only (ws-board's rule).
 const openLink = (url) => {
   if (/^https:\/\/github\.com\//.test(String(url ?? ""))) exec("sh", ["-c", 'command -v open >/dev/null 2>&1 && exec open "$1"; command -v explorer.exe >/dev/null 2>&1 && exec explorer.exe "$1"; exec xdg-open "$1"', "sh", url]).catch(() => {});
@@ -140,6 +161,28 @@ export default class Inbox extends View {
     this.tryNotes = {};   // card key -> { text, tone }: a To try tick that wasn't written, and why
     this.trying = new Set(); // cards whose tick is being written
     this.cardGen = {};    // workspace -> a count bumped by each tick written, so an older read doesn't undo it
+    this.disk = emptyState(); // what's hidden, as last read (putawayfacts.js)
+    this.putRead = false;     // read once: until then no row is drawn that would then go
+    this.pending = [];        // presses being written: their lines count already
+    this.putGen = 0;          // bumped by each write, so a read begun before it is dropped
+    this.putSig = null;
+    this.putAt = 0;
+    this.putSaid = null;
+    this.putReading = false;
+    this.putNotes = {};       // row key -> why its press wasn't saved
+    this.dismissed = new Map(); // an agent's or a run's row just dismissed -> when
+    this.dataAt = { specs: {}, cards: {} }; // workspace -> when the rows it has were read
+    this.over = [];           // lines for Not nows that are used up, as the last render found them
+    this.ends = [];           // and as the last reads of cards and specs did (what left, seen by no render)
+    this.missed = { cards: {}, specs: {} }; // workspace -> what its last good read didn't find (putawayfacts.js lookAway); cards: { at, ids }, by MISSED_GAP
+    this.overAt = 0;
+    this.writingOver = false;
+    this.menu = null;         // Put away's menu: { key, section, item, rows }, as they were when it opened
+    this.menuShut = null;     // a press beside the menu just closed it: { key, at }
+    this.awaySkip = false;
+    this.rowSkip = false;
+    this.hiddenOpen = false;
+    this.openWs = new Set();  // archived workspaces under Hidden that are opened
     if (checking()) return;
     // On a timer, not in render: a task started while rendering never gets to run.
     cx.timer.every(500, (cx) => this.tick(cx));
@@ -159,7 +202,7 @@ export default class Inbox extends View {
     const back = showing && !this.showing;
     const left = !showing && this.showing;
     this.showing = showing;
-    if (left) { this.collapse(cx); this.watch?.cancel?.(); this.watch = null; }
+    if (left) { this.collapse(cx); this.watch?.cancel?.(); this.watch = null; this.menu = null; this.hiddenOpen = false; this.openWs.clear(); this.putNotes = {}; }
     if (!showing) return;
     if (back) { this.handle.focus(); this.away = null; }
     const now = Date.now();
@@ -167,6 +210,8 @@ export default class Inbox extends View {
     const ids = this.scopeIds();
     if (!this.watch && (back || now - this.watchAt >= CARDS_EVERY)) this.watchCards(cx); // before the cards are read
     if (back || now - this.phones.at >= PHONES_EVERY) this.readPhones(cx);
+    if (back || !this.putRead || (shared(CHANGED_KEY)?.at ?? null) !== this.putSaid || (seen && now - this.putAt >= PUT_EVERY)) this.readPut(cx);
+    this.writeOver(cx);
     // What's read by itself: when the screen comes back, for a workspace not read yet, and while it's seen.
     const changed = shared("workspaces.specs.changed")?.at ?? null;
     const specsAgain = changed !== this.specsChanged;
@@ -201,6 +246,118 @@ export default class Inbox extends View {
         }
       } catch { if (this.watch === current) this.watch = null; }
     });
+  }
+
+  // What's hidden, read again. A read that a write overtook is dropped.
+  readPut(cx) {
+    if (this.putReading) return;
+    this.putReading = true;
+    this.putAt = Date.now();
+    this.putSaid = shared(CHANGED_KEY)?.at ?? null;
+    const gen = this.putGen;
+    cx.spawn(async (cx) => {
+      const state = await readState({ readTextFile, exec, file: logFile() });
+      this.putReading = false;
+      if (gen !== this.putGen) { this.putAt = 0; return; }
+      const sig = JSON.stringify(state);
+      const changed = !this.putRead || sig !== this.putSig;
+      this.disk = state;
+      this.putSig = sig;
+      this.putRead = true;
+      if (changed) cx.notify();
+    });
+  }
+  // What's hidden, the presses still being written included.
+  putState() { return this.pending.length ? withLines(this.disk, this.pending.flat()) : this.disk; }
+  // Writes a press's lines: they count at once, and are taken back with why (on the row noteKey) if it fails.
+  save(lines, noteKey, cx) {
+    if (!lines.length) return;
+    if (this.disk.broken) { this.putNotes[noteKey] = BROKEN_WHY; cx.notify(); return; }
+    delete this.putNotes[noteKey];
+    this.pending.push(lines);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await writeLog({ exec, setShared, file: logFile() }, lines, this.disk);
+      this.pending = this.pending.filter((x) => x !== lines);
+      this.putGen++;
+      if (r.ok) this.disk = withLines(this.disk, lines);
+      else this.putNotes[noteKey] = r.why;
+      this.putSig = null;
+      this.putAt = 0;
+      cx.notify();
+    });
+  }
+  // The Not nows a read may end: this workspace's, made before the read began (a later one may be about
+  // something the read couldn't see).
+  async readSince(section, ws, began) {
+    const state = this.putRead ? this.putState() : await readState({ readTextFile, exec, file: logFile() });
+    return state.broken ? [] : laterMarks(state, section).filter((m) => m.ws === ws && m.at < began);
+  }
+  // Writes down the Not nows that the reads and the last render found used up, so what came back stays. A spec's or a card's only
+  // from rows read after it was put away (another window's press may be newer than them): else they're read again.
+  writeOver(cx) {
+    const now = Date.now();
+    if (!(this.over.length || this.ends.length) || this.writingOver || now - this.overAt < OVER_EVERY) return;
+    const lines = [...this.ends.splice(0), ...this.over].filter((line) => {
+      const { ws, key, of } = JSON.parse(line);
+      const kind = key.startsWith("card:") ? "cards" : key.startsWith("spec:") || key.startsWith("decision:") ? "specs" : null;
+      if (!kind || this.dataAt[kind][ws] > of) return true;
+      this.readAt[kind][ws] = 0;
+      return false;
+    });
+    this.over = [];
+    if (!lines.length) return;
+    this.writingOver = true;
+    this.overAt = now;
+    cx.spawn(async (cx) => {
+      const r = await writeLog({ exec, setShared, file: logFile() }, lines, this.disk);
+      this.writingOver = false;
+      if (!r.ok) return;
+      this.putGen++;
+      this.disk = withLines(this.disk, lines);
+      cx.notify();
+    });
+  }
+
+  // Put away's menu on a row: the row as it is now, and its workspace's specs, decisions and cards that wait now
+  // (shown), so what changes while it's open shows again.
+  openMenu(it, sec, shown, cx) {
+    if (tooSoon(this.slidAt, Date.now())) return;
+    this.collapse(null);
+    const of = (list) => (list ?? []).filter((x) => it.workspace && x.workspace === it.workspace);
+    this.menu = { key: it.key, section: sec, item: it, rows: { specs: of(shown.specs), review: of(shown.review) } };
+    this.handle.focus(); // Esc closes it
+    cx.notify();
+  }
+  closeMenu(cx) {
+    this.menu = null;
+    cx.notify();
+  }
+  // Not now or Archive on the menu's row. An agent's or a run's is the bell's own dismiss.
+  putAway(how, cx) {
+    const m = this.menu;
+    if (!m || tooSoon(this.slidAt, Date.now())) return;
+    this.closeMenu(cx);
+    if (m.section === "blocked") {
+      if (!switcherHere()) { this.away = m.key; return; }
+      this.dismissed.set(m.key, Date.now());
+      cx.timer.after(DISMISS_WAIT + 100, (cx) => cx.notify());
+      ask("dismiss", { item: m.key });
+      return;
+    }
+    this.save(putLines(m.section, m.item, how), m.key, cx);
+  }
+  // The menu's two for its row's whole workspace.
+  putWorkspace(how, cx) {
+    const m = this.menu;
+    if (!m || tooSoon(this.slidAt, Date.now())) return;
+    this.closeMenu(cx);
+    this.save(workspaceLines(this.putState(), m.rows, m.item.workspace, how), m.key, cx);
+  }
+  // Bring back under Hidden.
+  bringBack(lines, noteKey, cx) {
+    if (tooSoon(this.slidAt, Date.now())) return;
+    this.save(lines, noteKey, cx);
   }
 
   // The bell's list now (notif.js buildItems, as the bell builds it), with the runs and pull requests it read.
@@ -257,6 +414,7 @@ export default class Inbox extends View {
     const def = defOf(id);
     if (!def || !specsOn() || def.specs !== true) { if (this.specs[id]?.length) { this.specs[id] = []; cx.notify(); } else this.specs[id] = []; return; }
     this.busy.specs.add(id);
+    const began = Date.now();
     cx.spawn(async (cx) => {
       const one = async (args) => {
         const r = await exec(specBin(), [...args, "--workspace", id, "--json"], { timeout: 60000 }).catch(() => null);
@@ -266,8 +424,16 @@ export default class Inbox extends View {
       const [dec, sp] = await Promise.all([one(["list"]), one(["spec", "list"])]);
       this.busy.specs.delete(id);
       // A read that failed keeps what the last one said.
-      if (dec || sp) this.specs[id] = specItems(id, dec, sp, { wsName: def.name, wsColor: wsColorOf(def, shared("workspaces.defs") ?? []) });
+      const items = specItems(id, dec, sp, { wsName: def.name, wsColor: wsColorOf(def, shared("workspaces.defs") ?? []) });
+      if (dec || sp) {
+        this.specs[id] = items;
+        this.dataAt.specs[id] = began;
+      }
       cx.notify();
+      // What was put away for now and has changed or left.
+      const left = await lookAtSpecs({ exec, marks: await this.readSince("specs", id, began), dec, sp, items, own: `${home()}/.herdr/workspaces/${id}`, missed: this.missed.specs[id] });
+      this.missed.specs[id] = left?.missed;
+      if (left) this.ends.push(...left.lines);
     });
   }
 
@@ -279,19 +445,18 @@ export default class Inbox extends View {
     if (!def || !featureOn("board")) { this.cards[id] = []; return; }
     this.busy.cards.add(id);
     const dir = `${home()}/.herdr/workspaces/${id}/tasks`;
-    const gen = this.cardGen[id] ?? 0;
+    const gen = this.cardGen[id] ?? 0, began = Date.now();
     cx.spawn(async (cx) => {
       const r = await exec("sh", ["-c", CARDS_SH, "sh", dir], { timeout: 15000 }).catch(() => null);
       if (!r || r.code !== 0) { this.busy.cards.delete(id); cx.notify(); return; }
-      const parts = String(r.stdout ?? "").split("\u001e");
+      const texts = cardFiles(dir, r.stdout);
       const finish = finishOf(def.board);
       const wsColor = wsColorOf(def, shared("workspaces.defs") ?? []);
       const list = [];
-      for (let i = 1; i + 1 < parts.length; i += 2) {
-        const name = parts[i];
-        if (!name.endsWith(".md")) continue;
+      for (const [file, text] of texts) {
+        const name = file.slice(dir.length + 1);
         try {
-          if (!reviewItem(id, name, `${dir}/${name}`, parts[i + 1], finish)) continue;
+          if (!reviewItem(id, name, file, text, finish)) continue;
           // A card in review: its text as Herdr reads the file (what a tick compares and swaps against).
           const raw = await readTextFile(`${dir}/${name}`).catch(() => null);
           for (const p of picsOf(raw)) {
@@ -306,7 +471,19 @@ export default class Inbox extends View {
       if ((this.cardGen[id] ?? 0) !== gen) { this.readAt.cards[id] = 0; return; }
       list.sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
       this.cards[id] = list;
+      this.dataAt.cards[id] = began;
       cx.notify();
+      // What was put away for now and left Review.
+      const before = this.missed.cards[id], soon = Boolean(before) && began - before.at < MISSED_GAP;
+      const left = await lookAtCards({
+        exec, missed: soon ? null : before?.ids,
+        marks: (await this.readSince("review", id, began)).filter((m) => m.file?.startsWith(`${dir}/`)),
+        textOf: (m) => texts.get(m.file) ?? null,
+        findCard: (m) => [...texts].find(([file, text]) => cardKey(id, file, text) === m.key)?.[1] ?? null,
+        cardOf: (m, text) => cardNow(m.key, id, m.file, text, finish),
+      });
+      this.missed.cards[id] = soon ? { at: before.at, ids: new Set([...before.ids].filter((x) => left.missed.has(x))) } : { at: began, ids: left.missed };
+      this.ends.push(...left.lines);
     });
   }
 
@@ -360,6 +537,7 @@ export default class Inbox extends View {
     if (!it || tooSoon(this.toggledAt, now, 400)) return;
     this.toggledAt = now;
     const was = this.open;
+    this.menu = null; // one menu, or one row opened in place
     this.collapse(null);
     if (was?.key === it.key && was.kind === kind) { cx.notify(); return; }
     this.open = { key: it.key, kind };
@@ -436,8 +614,10 @@ export default class Inbox extends View {
     if (!this.showing || (!this.open && !Object.keys(this.asks).length)) return;
     const now = Date.now();
     let changed = false;
-    const b = this.bell();
-    if (this.open && ![...b.blocked, ...b.allow].some((x) => x.key === this.open.key)) { this.collapse(null); changed = true; }
+    if (this.open) {
+      const { shown } = this.view();
+      if (![...shown.blocked, ...shown.allow].some((x) => x.key === this.open.key)) { this.collapse(null); changed = true; }
+    }
     const answers = shared(ANSWERS_KEY) ?? {};
     for (const [key, p] of Object.entries(this.asks)) {
       const a = answers[p.id];
@@ -539,7 +719,8 @@ export default class Inbox extends View {
     ask("open", { target: b.target });
   }
 
-  // What the screen shows now: the scope's workspaces and the seven sections kept for it.
+  // What the screen shows now: the scope's workspaces, the seven sections without what's hidden, what's under
+  // Hidden (null until it was read) and the lines for Not nows that are used up.
   view() {
     const all = this.everywhere();
     const ids = this.scopeIds();
@@ -552,7 +733,13 @@ export default class Inbox extends View {
     const store = shared(ALWAYS_KEY)?.ws ?? {};
     sections.agents = alwaysSection(Object.values(store).flatMap((w) => (w?.agents ?? []).flatMap((a) => a.items ?? [])),
       { names: Object.fromEntries(defsNow().map((d) => [d.id, d.name])), colorOf: (id) => { const d = defOf(id); return d ? wsColorOf(d, defs) : null; } });
-    return { all, ids, shown: scoped(sections, ids, all) };
+    const kept = scoped(sections, ids, all);
+    const now = Date.now(), done = shared(STORE_KEY)?.dismissed ?? {};
+    for (const [key, at] of this.dismissed) if (done[key] != null || now - at >= DISMISS_WAIT) this.dismissed.delete(key);
+    kept.blocked = kept.blocked.filter((x) => !this.dismissed.has(x.key));
+    if (!this.putRead) return { all, ids, shown: emptySections(), hidden: null, over: [] };
+    const v = putView(kept, this.putState(), { ids, all });
+    return { all, ids, shown: v.shown, hidden: v.hidden, over: v.over };
   }
 
   setScope(scope, cx) {
@@ -560,6 +747,8 @@ export default class Inbox extends View {
     SCOPE = scope;
     this.away = null;
     this.paged = null; this.stepPaged = null; // the other scope's rows start at their first ones
+    this.menu = null;
+    this.hiddenOpen = false;
     this.tick(cx);
     cx.notify();
   }
@@ -647,17 +836,29 @@ export default class Inbox extends View {
     const t = theme();
     // While a row is open in place, Esc closes that row (as in the bell's list), not the screen. Only Esc
     // (overlay.close): Cmd/Ctrl+W (tab.close, pane.close) keeps closing the tab, since this is a screen.
+    // Put away's menu closes before anything else.
     const shell = v_flex().id("inbox").track_focus(this.handle).size_full().min_h(0).bg(t.canvas).text_size(13).text_color(t.foreground)
-      .when(Boolean(this.open), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); this.collapse(cx); }));
+      .when(Boolean(this.open) || Boolean(this.menu), (el) => el.on_action("overlay.close", (_e, cx) => { cx.stop_propagation(); if (this.menu) this.closeMenu(cx); else this.collapse(cx); }));
     if (!featureOn("notifications")) {
       return shell.items_center().justify_center().text_size(12.5).text_color(t.dim).child("Needs you is off with Notifications, in Settings > Features.");
     }
     const now = Date.now();
     const active = shared("workspaces.active") ?? null;
     const def = defOf(active);
-    const { all, ids, shown } = this.view();
+    const { all, ids, shown, hidden, over } = this.view();
+    this.over = over; // written from the timer: a task started while rendering never gets to run
     const total = totalOf(shown);
-    const reading = ids.some((id) => this.readAt.cards[id] == null || this.busy.cards.has(id) && !this.cards[id] || this.busy.specs.has(id) && !this.specs[id]);
+    const reading = !this.putRead || ids.some((id) => this.readAt.cards[id] == null || this.busy.cards.has(id) && !this.cards[id] || this.busy.specs.has(id) && !this.specs[id]);
+    const state = this.putState();
+    const hasHidden = Boolean(hidden && (hidden.things.length || hidden.workspaces.length));
+    if (this.menu && !(shown[this.menu.section] ?? []).some((x) => x.key === this.menu.key)) this.menu = null;
+    if (hidden && !hasHidden) this.hiddenOpen = false; // it's folded again the next time something is in it
+    // Hidden's rows, in their order: archived workspaces, each with its things when opened, then single things.
+    const hiddenRows = !hasHidden || !this.hiddenOpen ? [] : [
+      ...hidden.workspaces.flatMap((w) => [{ key: `hidden-ws:${w.ws}`, w },
+        ...(this.openWs.has(w.ws) ? w.things.map((x) => ({ key: `hidden-in:${x.section}:${x.key}`, x, inner: true })) : [])]),
+      ...hidden.things.map((x) => ({ key: `hidden:${x.section}:${x.key}`, x })),
+    ];
 
     const markOf = (name, color, size = 14) => h_flex().size(size).flex_none().rounded(4).bg(color ? (String(color).startsWith("#") ? color : t[color] ?? t.accent) : t.dim)
       .items_center().justify_center().text_size(Math.round(size * 0.62)).font_bold().text_color("#ffffff").child([...String(name || "?")][0].toUpperCase());
@@ -679,12 +880,21 @@ export default class Inbox extends View {
           def ? { tip: def.name } : { off: true, tip: "Choose a workspace in the switcher first" }))
         .child(chip("inbox-scope-all", all, "Everywhere", (cx) => this.setScope("all", cx))));
 
-    if (!total) {
-      return shell.child(header).child(v_flex().id("inbox-empty").flex_1().min_h(0).items_center().justify_center().gap(6).px(20)
-        .child(h_flex().size(34).rounded(9).bg(t.raised).items_center().justify_center().text_color(t.dim).child(svg("mods/ws-inbox/bell.svg").size(15)))
-        .child(div().pt(4).text_size(13).font_medium().text_color(t.foreground).child(reading ? "Reading…" : EMPTY_WORDS))
-        .child(div().max_w(360).text_size(12).text_color(t.dim).text_center()
-          .child("Agents waiting on you, what your always-on agents found, failed runs, checks to allow, specs waiting for you, cards in Review and pull requests needing attention show here.")));
+    // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
+    const ids2 = [state.broken ? "broken" : "", ...SECTIONS.flatMap((x) => (shown[x.key] ?? []).map((it) => it.key)), hasHidden ? "hidden" : "", ...hiddenRows.map((r) => r.key)].join("\n");
+    if (this.lastIds !== undefined && this.lastIds !== ids2) this.slidAt = now;
+    this.lastIds = ids2;
+    // What's hidden can't be read: everything shows, said on one quiet line at the top.
+    const brokenLine = state.broken ? div().id("inbox-broken").w_full().flex_none().px(16).py(8).border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
+      .child(`Everything shows. ${BROKEN_WHY}`) : null;
+    if (!total && !hasHidden) {
+      return shell.child(header)
+        .when(Boolean(brokenLine), (el) => el.child(brokenLine))
+        .child(v_flex().id("inbox-empty").flex_1().min_h(0).items_center().justify_center().gap(6).px(20)
+          .child(h_flex().size(34).rounded(9).bg(t.raised).items_center().justify_center().text_color(t.dim).child(svg("mods/ws-inbox/bell.svg").size(15)))
+          .child(div().pt(4).text_size(13).font_medium().text_color(t.foreground).child(reading ? "Reading…" : EMPTY_WORDS))
+          .child(div().max_w(360).text_size(12).text_color(t.dim).text_center()
+            .child("Agents waiting on you, what your always-on agents found, failed runs, checks to allow, specs waiting for you, cards in Review and pull requests needing attention show here.")));
     }
 
     const tones = { mac: t.working, blocked: t.blocked, agents: t.blocked, allow: t.blocked, specs: t.working, review: t.done, prs: t.blocked };
@@ -701,10 +911,6 @@ export default class Inbox extends View {
     const detailOf = (it, sec) => (sec === "mac" ? this.notes[it.key]?.text ?? it.reason : sec === "agents" ? [it.reason, it.by ? `From ${it.by}` : "", it.next ? `Next: ${it.next}` : ""].filter(Boolean).join(" · ") : sec === "specs" ? it.text.replace(/^.*? — /, "") + (it.title ? ` · ${it.id}` : "")
       : sec === "review" ? (it.toTryTotal ? `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked${it.toTryFailed ? `, ${it.toTryFailed} didn't work` : ""}` : "No To try steps")
       : sec === "prs" ? it.reason : it.bell?.detail ?? "");
-    // Rows that came, went or moved: a button may have slid under the pointer (no press for 500 ms).
-    const ids2 = SECTIONS.flatMap((x) => (shown[x.key] ?? []).map((it) => it.key)).join("\n");
-    if (this.lastIds !== undefined && this.lastIds !== ids2) this.slidAt = now;
-    this.lastIds = ids2;
     const answers = shared(ANSWERS_KEY) ?? {};
     const stop = (_e, cx) => cx.stop_propagation();
     // A quiet button on a row's place line (the bell's: Show, Reply, Investigate, Open Accounts); "Hide" while it's open.
@@ -714,6 +920,45 @@ export default class Inbox extends View {
       .on_mouse_down("left", stop)
       .on_click((_e, cx) => { cx.stop_propagation(); go(cx); })
       .child(on ? "Hide" : label);
+    // Put away, in the small buttons' look, on the row under the pointer or whose menu is open. A press while the menu
+    // is open closes it (the press beside the menu did already).
+    const awayBtn = (it, sec, id, open) => {
+      const button = h_flex().id(`${id}-away`).h(20).px(8).gap(4).flex_none().rounded(4).items_center().justify_center()
+        .text_size(11.5).border(1).border_color(t.input).bg(open ? t.hover : t.canvas).text_color(open ? t.foreground : t.muted)
+        .cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.awaySkip = this.menuShut?.key === it.key && Date.now() - this.menuShut.at < 100; })
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (this.awaySkip) { this.awaySkip = false; return; }
+          if (this.menu?.key === it.key) this.closeMenu(cx); else this.openMenu(it, sec, shown, cx);
+        })
+        .child("Put away").child(svg("mods/workspace-chrome/chevron-down.svg").size(10));
+      return Popup.new(`${id}-away-popup`, button).anchor("top_right").flex_none().when(open, (el) => el.content(awayMenu()));
+    };
+    // The menu, about its row as it was when it opened. For a row of a workspace that isn't archived, the two for all
+    // of it too.
+    const awayMenu = () => {
+      const m = this.menu, it = m.item, sec = m.section, def = it.workspace ? defOf(it.workspace) : null;
+      // (Near the window's foot the menu opens over its own button: a double-click's second half picks nothing.)
+      const option = (oid, words, sub, go) => v_flex().id(oid).px(9).py(6).flex_none().rounded(6).cursor_pointer().hover((st) => st.bg(t.hover))
+        .on_click((e, cx) => { cx.stop_propagation(); if (!(e?.click_count > 1)) go(cx); })
+        .child(div().text_size(13).child(words)).child(div().text_size(11.5).text_color(t.muted).child(sub));
+      const later = sec !== "blocked" ? "Shows again when something about it changes" : it.kind === "run" ? "Shows again when another run fails" : "Shows again when it asks something new";
+      const box = v_flex().id("inbox-away-menu").w(MENU_W).mt(4).p(5).rounded(9).shadow_md().border_1().border_color(t.input).bg(t.popover).text_color(t.foreground).cursor_default()
+        .on_mouse_down_out((_e, cx) => { this.menuShut = { key: m.key, at: Date.now() }; this.closeMenu(cx); })
+        .on_mouse_down("left", stop).on_mouse_down("right", stop).on_click(stop)
+        .child(option("inbox-away-later", "Not now", later, (cx) => this.putAway("later", cx)))
+        .when(howFor(sec).includes("archive"), (el) => el.child(option("inbox-away-archive", "Archive", "Stays away until you bring it back", (cx) => this.putAway("archive", cx))));
+      if (!def || Object.hasOwn(state.archived, it.workspace)) return box;
+      const n = m.rows.specs.length + m.rows.review.length;
+      return box
+        .child(div().h(1).flex_none().mx(4).my(5).bg(t.border))
+        .child(h_flex().px(9).pt(5).pb(2).flex_none().gap(6).items_center().text_size(11).text_color(t.dim)
+          .child(markOf(def.name, wsColorOf(def, shared("workspaces.defs") ?? []), 12))
+          .child(div().flex_1().min_w(0).truncate().child(`Specs, decisions and cards of ${def.name}`)))
+        .when(n > 0, (el) => el.child(option("inbox-away-ws-later", `Not now, all ${n}`, "What's new there still shows", (cx) => this.putWorkspace("later", cx))))
+        .child(option("inbox-away-ws-archive", `Archive ${def.name}`, "Hides what comes later too", (cx) => this.putWorkspace("archive", cx)));
+    };
     // A panel's buttons, as a dialog's footer draws them: the quiet one, then the main one (solid) at the right.
     const panelBtn = (id, label, main, enabled, go, why = null) => h_flex().id(id).h(26).px(12).flex_none().rounded(6).items_center().justify_center()
       .text_size(12).font_medium().border(1).border_color(main ? t.solid : t.input).bg(main ? t.solid : t.raised).text_color(main ? t.solid_foreground : t.foreground)
@@ -832,7 +1077,10 @@ export default class Inbox extends View {
       const hn = sec === "prs" && (it.bell?.hand || it.bell?.handNote)
         ? handDetail({ note: own && !(own.text === AWAY_WORDS && switcherHere()) ? own : null, st: hpend ? askState(answers[hpend.id], hpend.at, now, HAND_WAIT_MS) : null, handNote: it.bell?.handNote ?? null, now }) : null;
       const handText = hn ? (hn.tone === "blocked" ? hn.text : [it.reason, hn.text].filter(Boolean).join(" · ")) : null;
-      const detail = awayNote ?? ownNote?.text ?? handText ?? (open === "allow" && it.bell?.allow?.part === "check" ? "Waiting for approval" : detailOf(it, sec));
+      const putNote = this.putNotes[it.key] ?? null; // a press that wasn't saved
+      const detail = putNote ?? awayNote ?? ownNote?.text ?? handText ?? (open === "allow" && it.bell?.allow?.part === "check" ? "Waiting for approval" : detailOf(it, sec));
+      const canPut = howFor(sec).length > 0;
+      const menuOpen = this.menu?.key === it.key;
       const place = where(it, sec);
       const at = it.at ?? it.bell?.at ?? null;
       const b = it.bell ?? {};
@@ -844,31 +1092,79 @@ export default class Inbox extends View {
         : b.button ? smallBtn(`${id}-button`, b.button.label, false, (cx) => this.pressButton(it, cx)).when(Boolean(b.button.tip), (el) => el.tooltip(b.button.tip))
         : sec === "prs" && b.hand ? smallBtn(`${id}-hand`, "Hand to agent", false, (cx) => this.pressHand(it, cx)).tooltip(b.hand.tip) : null;
       return h_flex().id(id).flex_none().px(16).pt(9).pb(8).gap(10).items_start().border_b(1).border_color(t.border)
-        .bg(hovered ? t.hover : t.canvas).cursor_pointer()
+        .bg(hovered || menuOpen ? t.hover : t.canvas).cursor_pointer()
         .on_hover((h, cx) => { if (h && this.hover !== it.key) { this.hover = it.key; cx.notify(); } else if (!h && this.hover === it.key) { this.hover = null; cx.notify(); } })
-        .on_click((_e, cx) => this.jump(it, sec, cx))
+        // A click beside an open menu only closes it: it doesn't also go to the row's thing.
+        .on_mouse_down("left", () => { this.rowSkip = Boolean(this.menuShut) && Date.now() - this.menuShut.at < 100; })
+        .when(canPut, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openMenu(it, sec, shown, cx); }))
+        .on_click((_e, cx) => { if (this.rowSkip) { this.rowSkip = false; return; } this.jump(it, sec, cx); })
         .child(h_flex().w(10).pt(5).flex_none().justify_center().child(div().size(7).rounded(4).bg(tones[sec])))
         .child(v_flex().flex_1().min_w(0)
           .child(h_flex().h(18).flex_none().gap(8).items_center()
             .child(div().id(`${id}-title`).flex_1().min_w(0).truncate().tooltip(titleOf(it, sec)).text_size(12.8).font_medium().text_color(t.foreground).child(titleOf(it, sec)))
             .when(Boolean(at), (el) => el.child(div().id(`${id}-time`).flex_none().text_size(11).text_color(t.dim).tooltip(stamp(at, now)).child(ago(at, now)))))
           .when(Boolean(detail), (el) => el.child(div().id(`${id}-detail`).h(17).mt(2).flex_none().min_w(0).truncate().tooltip(detail).text_size(11.8)
-            .text_color(awayNote || ownNote ? t.foreground : hn?.tone === "blocked" && detail === handText ? t.blocked : t.muted).child(sec === "review" && it.toTryFailed ? tryCount(t, `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked`, it.toTryFailed) : detail)))
-          .child(h_flex().h(opener ? 20 : 16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
+            .text_color(putNote ? t.blocked : awayNote || ownNote ? t.foreground : hn?.tone === "blocked" && detail === handText ? t.blocked : t.muted).child(sec === "review" && it.toTryFailed && detail === detailOf(it, sec) ? tryCount(t, `${it.toTryUnchecked} of ${it.toTryTotal} To try unchecked`, it.toTryFailed) : detail)))
+          .child(h_flex().h(opener || canPut ? 20 : 16).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(t.dim)
             .when(all && Boolean(it.wsName), (el) => el.child(markOf(it.wsName, it.wsColor, 12)))
             .child(div().id(`${id}-where`).flex_1().min_w(0).truncate().when(Boolean(place), (el) => el.tooltip(place)).child(place))
+            .when(canPut && (hovered || menuOpen), (el) => el.child(awayBtn(it, sec, id, menuOpen)))
             .when(Boolean(opener), (el) => el.child(opener)))
           .when(sec === "review" && it.toTryItems?.length > 0, (el) => el.child(tryList(it, id)))
           .when(sec === "review" && !it.toTryItems?.length && Boolean(this.tryNotes[it.key]), (el) => el.child(div().id(`${id}-try-note`).mt(4).text_size(11.5).text_color(t.blocked).child(this.tryNotes[it.key].text)))
           .when(open === "allow" && Boolean(b.allow), (el) => el.child(allowPanel(it, id)))
           .when(open === "reply" && Boolean(b.reply), (el) => el.child(replyPanel(it, id))));
     };
+    // Under Hidden: a thing that was put away (or one of an archived workspace's), and an archived workspace's own row.
+    const hiddenThing = (r) => {
+      const { section: sec, item: it, how, at } = r.x, id = `inbox-${r.key}`;
+      const note = this.putNotes[r.key] ?? (this.away === it.key && !switcherHere() ? AWAY_WORDS : null);
+      const ws = it.wsName || (it.workspace ? defOf(it.workspace)?.name ?? it.workspace : "Every workspace");
+      const own = where({ ...it, wsName: "", global: false }, sec);
+      const meta = note ?? [ws, own, ...(r.inner ? [] : [how === "archive" ? "Archived" : "Not now", dayWord(at, now)])].filter(Boolean).join(" · ");
+      return v_flex().id(id).flex_none().pl(r.inner ? 42 : 16).pr(16).pt(9).pb(8).border_b(1).border_color(t.border).cursor_pointer().hover((st) => st.bg(t.hover))
+        .on_click((_e, cx) => this.jump(it, sec, cx))
+        .child(div().id(`${id}-title`).h(18).flex_none().min_w(0).truncate().tooltip(titleOf(it, sec)).text_size(12.8).font_medium().text_color(t.muted).child(titleOf(it, sec)))
+        .child(h_flex().h(r.inner ? 16 : 20).mt(3).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(this.putNotes[r.key] ? t.blocked : note ? t.foreground : t.dim)
+          .when(Boolean(it.wsName), (el) => el.child(markOf(it.wsName, it.wsColor, 12)))
+          .child(div().id(`${id}-where`).flex_1().min_w(0).truncate().tooltip(meta).child(meta))
+          .when(!r.inner, (el) => el.child(smallBtn(`${id}-back`, "Bring back", false, (cx) => this.bringBack(backLines(r.x), r.key, cx)))));
+    };
+    const hiddenWorkspace = (r) => {
+      const { ws, at, count } = r.w, id = `inbox-${r.key}`, def = defOf(ws), name = def?.name ?? ws;
+      const color = def ? wsColorOf(def, shared("workspaces.defs") ?? []) : null;
+      const opened = this.openWs.has(ws) && count > 0;
+      const note = this.putNotes[r.key] ?? null;
+      const meta = note ?? `${count ? `${count} waiting` : "Nothing waiting"} · Archived · ${dayWord(at, now)}`;
+      return v_flex().id(id).flex_none().px(16).pt(9).pb(8).border_b(1).border_color(t.border)
+        .when(count > 0, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)))
+        .on_click((_e, cx) => { if (!count) return; if (this.openWs.has(ws)) this.openWs.delete(ws); else this.openWs.add(ws); cx.notify(); })
+        .child(h_flex().h(18).flex_none().min_w(0).gap(8).items_center()
+          .child(h_flex().size(20).flex_none().items_center().justify_center().text_color(t.dim)
+            .when(count > 0, (el) => el.child(svg(`mods/workspace-chrome/chevron-${opened ? "down" : "right"}.svg`).size(12))))
+          .child(markOf(name, color, 12))
+          .child(div().id(`${id}-title`).flex_1().min_w(0).truncate().tooltip(`All of ${name}`).text_size(12.8).font_medium().text_color(t.muted).child(`All of ${name}`)))
+        .child(h_flex().h(20).mt(3).pl(28).flex_none().min_w(0).gap(5).items_center().text_size(11).text_color(note ? t.blocked : t.dim)
+          .child(div().id(`${id}-where`).flex_1().min_w(0).truncate().tooltip(meta).child(meta))
+          .child(smallBtn(`${id}-back`, "Bring back", false, (cx) => this.bringBack(workspaceBackLines(ws), r.key, cx))));
+    };
+    // The "Hidden" line under the list, folded.
+    const hiddenHead = () => h_flex().id("inbox-hidden").h(38).mt(6).flex_none().px(16).gap(8).items_center().text_size(12.5).text_color(t.muted)
+      .cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { this.hiddenOpen = !this.hiddenOpen; cx.notify(); })
+      .child(svg(`mods/workspace-chrome/chevron-${this.hiddenOpen ? "down" : "right"}.svg`).size(12))
+      .child("Hidden").child(div().text_color(t.dim).child(String(hidden.count)));
     // What's drawn: at most INBOX_CEILING rows across the seven sections (inboxlistfacts.js), the row opened in place always
-    // among them. Each section's count stays the full number.
-    const drawn = inboxDraw(SECTIONS.map((s) => ({ key: s.key, items: shown[s.key] ?? [] })), { paged: this.paged, pin: this.open?.key ?? null,
+    // among them. Each section's count stays the full number. Hidden's rows, when it's open, count too.
+    const drawn = inboxDraw(SECTIONS.map((s) => ({ key: s.key, items: shown[s.key] ?? [] })).concat({ key: "hidden", items: hiddenRows }), { paged: this.paged, pin: this.open?.key ?? null,
       stepsOf: (x) => x?.toTryItems?.length ?? 0, stepPaged: this.stepPaged });
-    const list = [];
-    for (const [n, s] of SECTIONS.entries()) {
+    const list = brokenLine ? [brokenLine] : [];
+    if (!total) {
+      list.push(v_flex().id("inbox-none").flex_none().pt(54).pb(46).px(20).gap(3).items_center()
+        .child(div().text_size(13).font_medium().text_color(t.foreground).child(reading ? "Reading…" : EMPTY_WORDS))
+        .child(div().text_size(13).text_color(t.dim).child("What you put away is under Hidden.")));
+    }
+    for (const [n, s] of total ? SECTIONS.entries() : []) {
       const d = drawn.sections[n];
       if (!headed(s, d.items.length)) continue;
       list.push(label(s, d.items.length));
@@ -876,6 +1172,15 @@ export default class Inbox extends View {
       if (earlier) list.push(earlier);
       d.rows.forEach((it) => list.push(row(it, s.key)));
       const more = this.moreRow(`inbox-more-${s.key}`, d.w, t);
+      if (more) list.push(more);
+    }
+    if (hasHidden) {
+      list.push(hiddenHead());
+      const d = drawn.sections[SECTIONS.length];
+      const earlier = this.earlierRow("inbox-earlier-hidden", d.w, t);
+      if (earlier) list.push(earlier);
+      d.rows.forEach((r) => list.push(r.w ? hiddenWorkspace(r) : hiddenThing(r)));
+      const more = this.moreRow("inbox-more-hidden", d.w, t);
       if (more) list.push(more);
     }
     return shell.child(header)

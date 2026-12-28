@@ -288,6 +288,11 @@ Everywhere** picks the scope.
 
 - **One click goes there**: the agent's terminal, the automation, Specs on the
   spec or decision, the card lit on its board, the pull request's page.
+- **Put away what you don't want to handle**: **Put away** on the row under the
+  pointer (or a right-click) has **Not now**, until something about it changes,
+  and **Archive**, until you bring it back, for that row or its whole
+  workspace. What's put away is under **Hidden** at the end of the list, each
+  with **Bring back**. Your cards, specs and decisions stay as they are.
 - **A phone that was added** (Settings > Phone) stands above the six, under
   This Mac, until you dismiss it. A click opens Settings on it.
 - **Answer in place**, with the bell's own checks: Show & Allow, Reply,
@@ -296,7 +301,8 @@ Everywhere** picks the scope.
   the step in the card's file, never over a change made meanwhile.
 - **From a terminal or an agent**: `herdr-ws-inbox` prints the same sections
   (`--all` for every workspace, `--json` for scripts), so an agent can answer
-  "what is waiting for me?".
+  "what is waiting for me?". What you've put away it leaves out, counts on its
+  last line and lists with `--hidden`; it can't put anything away.
 
 The bell keeps its own two groups and its count as they were.
 
@@ -1239,7 +1245,9 @@ and reads the launcher's note of which conversation that terminal held
 (`~/.herdr/resume/<core>/<terminal>.session`), for History's Resume, and, for an agent
 asked to end with an outcome line, its screen with `hc read` (the line and the one before it
 go into the run's record, for the bell). The bell keeps its log, what you read or dismissed
-and the news only a notification said, in `~/.herdr/notifications.json`. Its Allow reads the
+and the news only a notification said, in `~/.herdr/notifications.json`. What you put away in
+Needs you is kept in `~/.herdr/needs-you.jsonl`, which is only ever added to; a press writes one
+line there (with `sh`), never the card, the spec or the decision. Its Allow reads the
 automation's file again before it allows; its Reply reads the agent's screen with `hc read`
 while it's open and types your answer in with `hc send --force` (after reading the screen
 again: nothing is typed if it changed or shows a menu). Needs you does the same through the
@@ -1247,7 +1255,7 @@ same checks, and while it's shown reads each workspace's `tasks/` folder (one `s
 with their text) every 20 seconds and runs `herdr-ws-spec list` and `spec list` where Specs is on
 every minute; a click on a To try step writes that one line of the card's file, only while the
 file is the text it read. `herdr-ws-inbox` only reads: `hc ls`, `~/.herdr/runner/` (`state.json`,
-`automations.json`, `prs.json`), Herdr's `shared.json`, `~/.herdr/notifications.json`, the
+`automations.json`, `prs.json`), Herdr's `shared.json`, `~/.herdr/notifications.json`, `~/.herdr/needs-you.jsonl`, the
 workspaces' task files, `~/.herdr/phone/phones.json` and `herdr-ws-spec`. Deleting a workspace, a task or an
 automation (after a confirmation) moves it to the Trash, and so does wiping an
 agent from the Agents list's right-click menu: that Claude Code or Pi

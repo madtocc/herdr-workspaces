@@ -53,7 +53,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
-import { agents, terminals, spaces, shared, setShared, props, closeOverlay, theme, checking, window, run, hc, home } from "herdr";
+import { agents, terminals, spaces, shared, setShared, props, closeOverlay, theme, checking, window, run, hc, home, readTextFile } from "herdr";
 import {
   ACT_KEY, STORE_KEY, SIZES, buildItems, hasMultiWs, filterScope, summaryOf, headHeight, rowHeight, ago, stamp, moveSel, pushQueue,
   RESTORES_KEY, AGENTS_ALIVE_KEY, undoState, PRESS_WAIT_MS,
@@ -64,6 +64,8 @@ import {
 } from "./notif.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { bellDraw, childAt, MORE_H } from "./notiflistfacts.js";
+import { LOG_FILE, CHANGED_KEY, BELL_KEY, emptyState, readState, bellShown } from "./putawayfacts.js";
+import { exec } from "./posix.js";
 
 export const OPEN_KEY = "workspaces.notifications.open";
 const settings = () => shared("workspaces.settings") ?? null;
@@ -123,7 +125,13 @@ export default class Notifications extends View {
     this.replyIn = null;  // its box (one at a time; made when a Reply opens, freed when it closes)
     this.peekScroll = ScrollHandle.new(); // the screen's box, kept scrolled to its end
     this.replyFocused = false;
+    // What's put away in Needs you (putawayfacts.js): left out here as in the bell's count. The switcher's
+    // copy of it first, so no such row shows for a moment; then the file, again every second.
+    this.away = shared(BELL_KEY) ?? emptyState();
+    this.awayAt = 0;
+    this.awaySaid = null;
     if (checking()) return;
+    this.readAway(cx);
     setShared(OPEN_KEY, { overlay: props()?.overlay ?? null, at: Date.now() });
     // Answers, rows that went and the open Reply's screen, looked at a few times a second while the list is open.
     cx.timer.every(250, (cx) => this.housekeep(cx));
@@ -145,10 +153,21 @@ export default class Notifications extends View {
       prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store, restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), specs: !settings() || settings().experimental?.specs === true },
       always: shared("workspaces.always") ?? null, now: Date.now(),
     });
-    return items.filter((x) => !this.dismissed.has(x.id)).map((x) => (this.read.has(x.id) && x.group === "updates" ? { ...x, unread: false } : x));
+    return bellShown(items, this.away).filter((x) => !this.dismissed.has(x.id)).map((x) => (this.read.has(x.id) && x.group === "updates" ? { ...x, unread: false } : x));
   }
 
   shut() { closeOverlay(props()?.overlay); }
+
+  readAway(cx) {
+    this.awayAt = Date.now();
+    this.awaySaid = shared(CHANGED_KEY)?.at ?? null;
+    cx.spawn(async (cx) => {
+      const state = await readState({ readTextFile, exec, file: `${home()}/${LOG_FILE}` });
+      if (state === this.away) return;
+      this.away = state;
+      cx.notify();
+    });
+  }
 
   // A failed run's Investigate: the switcher's sidebar copy starts the reviewer preset in the run's workspace,
   // told about the run (shared "workspaces.launch" with the run; it writes the message from its own record),
@@ -294,6 +313,7 @@ export default class Notifications extends View {
   housekeep(cx) {
     const now = Date.now();
     let changed = false;
+    if (now - this.awayAt >= 1000 || (shared(CHANGED_KEY)?.at ?? null) !== this.awaySaid) this.readAway(cx);
     if (this.open && this.rows && !this.all.some((x) => x.id === this.open.id)) { this.collapse(null); changed = true; }
     const answers = shared(ANSWERS_KEY) ?? {};
     for (const [rowId, p] of Object.entries(this.asks)) {

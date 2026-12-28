@@ -179,6 +179,10 @@ windowask.js ws-switcher ws-agents ws-inbox ws-spaces ws-status
 inboxfacts.js ws-switcher ws-inbox ws-board
 trylook.js ws-inbox ws-board
 
+# What's put away in Needs you: the screen, the bell's list and herdr-ws-inbox and the bell's count (the switcher's)
+# leave out the same things.
+putawayfacts.js ws-switcher ws-inbox ws-notifications
+
 # Drag and drop: the tab bar's overlay, a pane's header and the Agents list start and judge drags by the same rules.
 # Its isHolder (a tab whose panes are all ws-empty-space's) follows holderfacts.js's holderTabIds below; keep them alike.
 dragfacts.js ws-tabs ws-pane ws-agents
