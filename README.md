@@ -626,15 +626,19 @@ no agent is needed, and you read the draft before it's saved.
   most two agent runs at once (the rest queue), notification levels (problems
   only, results, everything, silent), quiet hours for the desktop sound, and
   what to do with a missed schedule.
-- **Nine ready-made ones** to start from (issue to pull request, PR review, a
+- **Ten ready-made ones** to start from (issue to pull request, PR review, a
   broken default branch, a morning review, a what's-left list kept in step with
   the board, a draft of the next release kept on it and more): open one, read
-  it, and Create adds it.
+  it, and Create adds it. One merges your ready pull requests, one after the
+  other, each on top of the last; it starts off until you switch it on.
 - **One workspace's own or for every workspace**
   (`~/.herdr/workspaces/<id>/automations/` or `~/.herdr/automations/`). A global
   one runs in each workspace as that workspace's own, a workspace's own of the
   same name replaces it there, and its switch turns it off for one workspace
   alone. `github * issue opened` watches every repo of the workspace it runs in.
+- **Pause them for a while**: Pause in the header stops everything a workspace's
+  automations start by themselves, for an hour, until the morning or until you
+  resume. Each switch stays as it was, and nothing runs late afterwards.
 - **A check first**: a command that runs before the agent, so no agent starts
   when there's nothing to do. It runs only once you've allowed it.
 - **Keep running**, in Settings > Automations: a background process herdr-core
@@ -1177,7 +1181,10 @@ automation's file and the run's log or conversation; to name a Claude run's
 transcript it looks whether `~/.claude/projects/<folder>/<id>.jsonl` is there. Two of the ready-made
 automations (`issue-to-pr`, `main-is-red`) tell their agent to make git worktrees under
 `~/.herdr/worktrees/` and to push branches and open pull requests with your
-`gh` login; two have a check that runs `git log` and `gh` in the workspace's
+`gh` login. A third, `merge-ready-prs`, off until you switch it on, updates and merges your own ready
+pull requests on GitHub with that login, runs the repo's tests for one that has no checks there in a worktree of
+its own under `~/.herdr/worktrees/`, which it removes, and writes a card for each one it leaves; its check
+runs `gh` in each repo. Two others have a check that runs `git log` and `gh` in the workspace's
 folders, and `morning-review`'s also runs `git fetch` in each repo. The Projects
 list reads each project's git refs, runs `git fetch` (no prompts, a minute at most)
 in each repository every 5 minutes while the window is visible and on Refresh, and

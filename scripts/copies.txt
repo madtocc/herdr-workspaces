@@ -16,6 +16,9 @@ knobs.js ws-switcher ws-automations
 check.js ws-switcher ws-automations
 autofacts.js ws-switcher ws-automations
 
+# A workspace's automations paused for a while: the runner, the Automations screen and the sidebar's button read its file the same way.
+pausefacts.js ws-switcher ws-automations ws-chrome
+
 # An account pinned to an automation, a preset or an always-on agent: the runner's look before a run and the screens' Account chips.
 pinfacts.js ws-switcher ws-automations ws-presets ws-always
 

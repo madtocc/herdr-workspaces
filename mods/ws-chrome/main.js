@@ -25,6 +25,8 @@
 // and records it in ~/.herdr/app-icon/state; a change made in Settings sets shared
 // "workspaces.appicon" { sidebar, pick, at }, drawn at once. The state file is read at start and
 // every 10 s (a change whose window closed before it answered); nothing picked: Herdr's own logo.
+// Automations says "paused" (a dot when there are only icons, its end in the tooltip) while the shown workspace's
+// automations are paused: pausefacts.js, from the workspace's def.
 // Settings' blue dot: Herdr's own ready update, as Herdr draws it, or a newer Workspaces release (shared
 // "workspaces.updates" ready, from the switcher's look) while "updates": { "check" } isn't false in
 // ~/.herdr/settings.jsonc (shared "workspaces.settings"): updatefacts.js updateDot(), a copy of the switcher's.
@@ -35,6 +37,7 @@ import { theme, run, props, window, shared, setShared, updates, layout, openOver
 import * as fs from "fs/promises";
 import { ROWS, FOOTER, footerRows, footerPx, footerWant, keepDivider } from "./footer.js";
 import { updateDot } from "./updatefacts.js";
+import { pausedNow, pausedWords } from "./pausefacts.js";
 
 const FADE = 120; // ms, the rows fading out before a fold and in after it
 
@@ -89,6 +92,7 @@ export default class WorkspaceChrome extends View {
     this.readFooter(cx);
     cx.timer.every(2000, (cx) => {
       if ((shared("layout") ?? null) !== this.footerFor || Date.now() - this.footerAt > 30000) this.readFooter(cx);
+      if (this.pauseUntil && Date.now() >= this.pauseUntil) { this.pauseUntil = null; cx.notify(); } // it ends by the clock
     });
   }
 
@@ -182,8 +186,12 @@ export default class WorkspaceChrome extends View {
     if (props()?.footer) {
       const shown = footerRows(featureOn);
       const workspace = () => shared("workspaces.active") ?? null;
+      const now = Date.now(), pause = (shared("workspaces.defs") ?? []).find((d) => d.id === workspace())?.paused ?? null, paused = pausedNow(pause, now);
+      this.pauseUntil = paused ? pause.until : null;
+      const words = paused ? pausedWords(pause, now) : null;
       const items = [
         shown.includes("automations") && { id: "automations", icon: "mods/ws-automations/automations.svg", label: "Automations",
+          ...(paused ? { mark: "paused", tip: `Automations: ${words[0].toLowerCase()}${words.slice(1)}` } : {}),
           action: () => openOverlay({ mod: "ws-automations", kind: "dialog", modal: true, width: 940, height: 680, props: { workspace: workspace() } }) },
         { id: "presets", icon: "presets", label: "Agent presets",
           action: () => openOverlay({ mod: "ws-presets", kind: "dialog", modal: true, width: 900, height: 640, props: { workspace: workspace() } }) },
@@ -197,18 +205,22 @@ export default class WorkspaceChrome extends View {
       this.fitFooter(ROWS.length - shown.length, folded, canFold && !folded);
       const icon = (path) => svg(path.includes("/") ? path : `mods/ws-chrome/${path}.svg`).size(14);
       const ready = div().size(6).rounded_full().bg(t.accent);
+      const held = () => div().size(6).rounded_full().bg(t.working).absolute().top(5).right(6);
       const chevron = (id, path, label) => div().id(id).size(22).flex_none().flex().items_center().justify_center().rounded(6)
         .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
         .on_click((_e, cx) => this.toggleFold(cx)).child(svg(`mods/ws-chrome/${path}.svg`).size(12));
       const row = (it) => h_flex().id(it.id).h(28).px(8).gap(9).items_center().rounded(8)
-        .when(collapsed, el => el.relative().w(32).px(0).justify_center().tooltip(it.label))
+        .when(collapsed, el => el.relative().w(32).px(0).justify_center().tooltip(it.tip ?? it.label))
+        .when(!collapsed && Boolean(it.tip), el => el.tooltip(it.tip))
         .text_color(it.dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
         .on_click(it.action).child(icon(it.icon))
         .when(!collapsed, el => el.child(it.label))
+        .when(Boolean(it.mark), el => collapsed ? el.child(held()) : el.child(div().flex_1()).child(div().flex_none().text_size(11).text_color(t.working).child(it.mark)))
         .when(Boolean(it.dot), el => el.child(collapsed ? ready.absolute().top(5).right(6) : ready));
       const tile = (it) => div().id(it.id).relative().w(30).h(28).flex_none().flex().items_center().justify_center().rounded(7)
         .text_color(it.dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
-        .tooltip(it.label).on_click(it.action).child(icon(it.icon))
+        .tooltip(it.tip ?? it.label).on_click(it.action).child(icon(it.icon))
+        .when(Boolean(it.mark), el => el.child(held()))
         .when(Boolean(it.dot), el => el.child(ready.absolute().top(5).right(6)));
       const body = folded
         ? h_flex().h(28).gap(2).items_center().children(items.map(tile)).child(div().flex_1()).child(chevron("unfold", "chevron-up", "Show names"))

@@ -24,6 +24,7 @@ hc run --bg --keep --name <name> --cwd <folder> herdr-ws-agent --preset <preset>
 - Run `echo $HC_TERMINAL_ID` once (say `t12`) and end every task with your literal address: `When you're done or stuck, run hc send t12 with your result in one line in single quotes, or the path of a file with the details.` Never put `$HC_TERMINAL_ID` in a helper's task.
 - Use `fixer` (Sonnet) or `herdr-ws-agent --model sonnet --preset implementer` for fix rounds and routine follow-up slices.
 - Two helpers never change the same files. For parallel edits in one repo, give each its own worktree (`git -C <repo> worktree add ~/.herdr/worktrees/<repo>/<branch> -b <branch>`) and pass that folder as `--cwd`.
+- Several pull requests of one repo, to merge or to fix, go to one helper, in order (lowest number first unless one builds on another), never to one helper each: every merge changes the main the next one lands on, so they aren't independent. It finishes one (merged, fixed, or left with the reason) before the next, each on top of the main the one before changed. Different repos can have a helper each.
 - Start all independent helpers before waiting.
 
 ## Slices in one repo
