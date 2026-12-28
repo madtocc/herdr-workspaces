@@ -186,10 +186,10 @@ export class Closing {
   }
   // The number of the last one that went in, or is about to.
   last(t) { const s = this.sent.get(keyOf({ session: t.id, made: t.made })); return s ? Math.max(s.last, ...s.open.keys()) : 0; }
-  // Whether a message is on its way into it: it waits, its conversation doesn't have it, or the agent has reported nothing since.
+  // Whether a message is on its way into it: steps of a card wait for it (back.js), it waits, its conversation doesn't have it, or the agent has reported nothing since.
   coming(t) {
     const { engine, chatlive } = this.reads, s = this.sent.get(keyOf({ session: t.id, made: t.made }));
-    if ([...s?.open.values() ?? []].includes("message") || chatlive.unread.coming(t)) return true;
+    if ([...s?.open.values() ?? []].includes("message") || chatlive.unread.coming(t) || this.backs?.waits(t)) return true;
     return Boolean(s?.page) && Math.abs(this.now() - s.page.at) < REPORTS && engine.reports(t.id) === s.page.reports;
   }
 

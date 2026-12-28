@@ -33,7 +33,7 @@ import { agents, terminals, shared, setShared, readTextFile, writeTextFile, hc, 
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
-import { FIELDS, BRANCH_FIELDS, clean, parsePr, repoOfRemote, facts, chip, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent, branchPr, mergedToast } from "./prfacts.js";
+import { FIELDS, BRANCH_FIELDS, clean, parsePr, repoOfRemote, facts, chip, staleOf, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent, branchPr, mergedToast } from "./prfacts.js";
 import { parentMoves } from "./parentfacts.js";
 import { prRef as pullRef } from "./mergefacts.js";
 // The spec a card names (its spec: line): where its file is and its slice ids, read as herdr-ws-spec reads them.
@@ -45,7 +45,6 @@ import { sliceRows, rowsMergedSync, prUnits, withPrCells, terminalFits, prRef } 
 const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
 const RETRY = 120e3;  // … after gh couldn't read it
-const STALE = 600e3;  // a status this old isn't shown: it may no longer be true
 const SOON = 10e3;    // … one Merge… just saw end (soon()), while GitHub still says open
 const SOON_FOR = 60e3; // … for this long, then as any open one
 const RESEND = 15e3;  // a message that didn't go in is tried again after this
@@ -223,7 +222,7 @@ export class PrWatcher {
         if (t.pr && e?.err) out[t.key] = { number: null, url: null, label: "", tone: "dim", tip: e.err, unread: true, ...who, waking: false };
         continue;
       }
-      const stale = e.err && now - (e.at ?? 0) > STALE ? e.err : null;
+      const stale = staleOf(e, now);
       // waking: news is waiting to be sent to the card's agent (deliver()), so the bell holds off.
       out[t.key] = { ...chip(e.f, stale), folder: e.folder ?? null, ...who, waking: Boolean(e.queue?.length) };
     }
@@ -456,8 +455,9 @@ export class PrWatcher {
     catch (x) { r = { code: 1, stdout: "", stderr: /start|not found|ENOENT/i.test(message(x)) ? "gh isn't installed" : message(x) }; }
     if (r.code !== 0) {
       const why = String(r.stderr || r.stdout || "no answer").trim().split("\n")[0];
-      // A branch nobody opened a pull request for yet: not an error, looked at again later.
-      if (!want && /no pull requests found/i.test(why)) { e.err = null; e.at = now; return; }
+      // A branch nobody opened a pull request for yet: not an error, looked at again later. at stays: what's still
+      // known of one (e.f) wasn't read now.
+      if (!want && /no pull requests found/i.test(why)) { e.err = null; return; }
       e.err = `Couldn't read ${repo} with gh: ${clean(why, 160)}`;
       return;
     }
@@ -467,7 +467,7 @@ export class PrWatcher {
     const f = facts(raw);
     // The branch looked up again after a merge: only a newer pull request is news (gh may answer the merged one).
     if (relook) {
-      if (!(Number(f.number) > Number(was.number))) { e.err = null; e.at = now; return; }
+      if (!(Number(f.number) > Number(was.number))) { e.err = null; if (f.url === was.url) e.at = now; return; }
       e.follow = f.url;
     }
     const w = this.work[t.key];

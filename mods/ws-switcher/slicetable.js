@@ -37,26 +37,35 @@ const cellOut = (v) => String(v ?? "").replace(/\r?\n/g, " ").replace(/(?<!\\)\|
 const cellIn = (c) => String(c ?? "").replace(/\\\|/g, "|").replace(/`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
 const isRule = (cells) => cells.length > 0 && cells.every((c) => /^:?-*:?$/.test(c)) && cells.some((c) => c.includes("-"));
 
+// A card's text by lines (each with its \r, when it has one), and where its `## ` headings stand (at: their indexes): below the front matter,
+// and none in a code fence. open: the line that opened a fence nothing closes, or null.
+export function headingsOf(text) {
+  const lines = String(text ?? "").split("\n"), at = [];
+  // The body starts after the front matter, when there is one.
+  let from = 0, open = null;
+  if (/^---[ \t]*\r?$/.test(lines[0] ?? "")) {
+    const close = lines.findIndex((l, i) => i > 0 && /^---[ \t]*\r?$/.test(l));
+    if (close > 0) from = close + 1;
+  }
+  for (let i = from; i < lines.length; i++) {
+    const l = lines[i].replace(/\r$/, "");
+    if (/^\s*(```|~~~)/.test(l)) open = open === null ? l : null;
+    else if (open === null && /^##\s+/.test(l)) at.push(i);
+  }
+  return { lines, at, open };
+}
+
+// The heading of a card's slices, and the one its slices go before when nothing else says where.
+export const isSlices = (line) => /^##\s+slices(\s|$)/i.test(line.trim());
+export const isNotes = (line) => /^##\s+notes\s*#*\s*$/i.test(line.replace(/\r$/, "").trim());
+
 // Where the table is in a card's text: { lines, header (lowercased names), col ({ key: index }), head (the header
 // line's index), rule (the separator's, or -1), rows: [index of each row line], end (the line after the table),
 // section (the heading's index), next (the next heading's index, or the text's end) }, or null with no
 // `## Slices` heading. A heading with no table under it gives head -1.
 function locate(text) {
-  const lines = String(text ?? "").split("\n");
-  // The body starts after the front matter, when there is one.
-  let from = 0;
-  if (/^---[ \t]*\r?$/.test(lines[0] ?? "")) {
-    const close = lines.findIndex((l, i) => i > 0 && /^---[ \t]*\r?$/.test(l));
-    if (close > 0) from = close + 1;
-  }
-  let fence = false, section = -1, next = lines.length;
-  for (let i = from; i < lines.length; i++) {
-    const l = lines[i].replace(/\r$/, "");
-    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
-    if (fence || !/^##\s+/.test(l)) continue;
-    if (section >= 0) { next = i; break; }
-    if (/^##\s+slices(\s|$)/i.test(l.trim())) section = i;
-  }
+  const { lines, at } = headingsOf(text), n = at.findIndex((i) => isSlices(lines[i]));
+  const section = at[n] ?? -1, next = at[n + 1] ?? lines.length;
   if (section < 0) return null;
   // The section's first table, past lines of text and code fences.
   let head = -1, inFence = false;
@@ -141,7 +150,7 @@ export function withSliceRows(text, { set = {}, add = [] } = {}) {
       return { text: lines.join("\n").replace(/\r?\n/g, nl), wrote, added };
     }
     const block = ["## Slices", "", ...table, ""];
-    const notes = lines.findIndex((l) => /^##\s+notes\s*#*\s*$/i.test(l.replace(/\r$/, "").trim()));
+    const notes = lines.findIndex(isNotes);
     if (notes >= 0) {
       lines.splice(notes, 0, ...block);
       return { text: lines.map((l) => l.replace(/\r$/, "")).join(nl), wrote, added };
@@ -273,7 +282,7 @@ export function withSlicesSection(text, section) {
   }
   if (section == null) return s;
   const lines = s.split("\n");
-  const notes = lines.findIndex((l) => /^##\s+notes\s*#*\s*$/i.test(l.replace(/\r$/, "").trim()));
+  const notes = lines.findIndex(isNotes);
   if (notes >= 0) { lines.splice(notes, 0, ...block.map((l) => l + (nl === "\r\n" ? "\r" : ""))); return lines.join("\n"); }
   return `${s.replace(/(\r?\n)*$/, "")}${nl}${nl}${block.join(nl)}`;
 }

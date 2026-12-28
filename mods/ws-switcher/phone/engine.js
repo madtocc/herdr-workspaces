@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import { startOf } from "../phonestartfacts.js";
+import { atShell } from "../handfacts.js";
 
 const ASKS = ["hello", "events.subscribe", "terminal.list", "terminal.read", "doc.get"]; // nothing else is ever sent
 const AGAIN = 2000;      // how often a socket is tried
@@ -41,12 +42,15 @@ export const agentIn = (words) => words.map(plain).find((n) => AGENTS.has(n)) ??
 const coderOf = (f) => agentIn([f?.name, ...(Array.isArray(f?.argv) ? f.argv.slice(0, 2) : [])]);
 // The agent in a terminal by what it reports, else by the program in front; null: a plain terminal.
 export const agentOf = (status, foreground) => (status?.state ? str(status.app) || "agent" : coderOf(foreground));
+// Whether only its own shell is left in a terminal. state: what it reports, if anything. An agent that's a script stands there as a
+// shell too, and no list here has its words; but the engine drops a report within half a second once the shell is back.
+export const onlyShell = ({ pid, front, program }, state) => !state && atShell({ pid, foreground: { pid: front, name: program } });
 const statusOf = (s) => (s && typeof s === "object" ? { state: str(s.state), app: str(s.app), kind: str(s.kind) || null, msg: str(s.msg) } : null);
 // Whether two keys are the same agent: Claude and Antigravity have one for their program and one for their reports.
 const PAIRS = [["claude", "claude-code"], ["agy", "antigravity"]];
 export const sameAgent = (a, b) => a === b || PAIRS.some((p) => p.includes(a) && p.includes(b));
-// The agent that a phone's start runs, from its command, for the moment in which the person's shell is still in front of it.
-function startedOf(argv) {
+// The agent that a start runs, from its command, for the moment in which the person's shell is still in front of it.
+export function startedOf(argv) {
   const words = (Array.isArray(argv) ? argv : []).map(str), at = words.findIndex((w) => plain(w) === "herdr-ws-agent");
   if (at < 0) return agentIn(words);
   let i = at + 1;

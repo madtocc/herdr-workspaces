@@ -371,6 +371,12 @@ export class Holds {
     if (!l.stood) { l.stood = new Map(); for (const x of [...l.tenures.values()].sort((a, b) => a.to - b.to)) if (x.ws) l.stood.set(`${x.terminal}\n${x.made}`, x.ws); }
     return l.stood.get(`${id}\n${made}`) ?? null;
   }
+  // Where the last one with that address was: { ws (null: in none), made }, or null when nothing was written down.
+  lastIn(id) {
+    const l = this.known();
+    if (l && !l.lastIn) { l.lastIn = new Map(); for (const x of l.tenures.values()) if (!(l.lastIn.get(x.terminal)?.to > x.to)) l.lastIn.set(x.terminal, x); }
+    return l?.lastIn.get(id) ?? null;
+  }
 
   // What was owed to the ledger when this program ended last, taken over once. False while that can't be read: nobody knows then.
   load() {

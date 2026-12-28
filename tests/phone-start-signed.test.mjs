@@ -10,9 +10,11 @@ import { fileURLToPath } from "node:url";
 import { ANN, BEN, MAC, PRESET, StandIn, TIMES, home, keys, mac, number, sha, until, wait } from "./phone-start-world.mjs";
 import { SetCalls } from "../mods/ws-switcher/phone/setcalls.js";
 import { signedBy } from "../mods/ws-switcher/phone/startsig.js";
-import { messageOf, partsOf } from "../mods/ws-switcher/startsigned.js";
+import { messageOf, partsOf, cardOf, wayOf } from "../mods/ws-switcher/startsigned.js";
+import { unbase64, verified } from "../mods/ws-switcher/signfacts.js";
 
 const VECTORS = JSON.parse(fs.readFileSync(new URL("./phone-start-vectors.json", import.meta.url), "utf8"));
+const ON_CARD = JSON.parse(fs.readFileSync(new URL("./phone-card-start-vectors.json", import.meta.url), "utf8"));
 const A = keys(), B = keys(), sign = (text, k = A) => crypto.sign("sha256", Buffer.from(text, "base64"), k.privateKey).toString("base64");
 const NEVER = PRESET.replace("--model opus", "--model opus --dangerously-skip-permissions");
 
@@ -51,6 +53,25 @@ test("the phone app's own examples: each good one counts as signed, each bad one
   const { e, m, l } = await world();
   for (const b of VECTORS.bad) assert.ok(["text", "version"].includes((await m.ask(l, "start", { text: b.text, sig: b.text ? sign(b.text) : "" })).why), b.name);
   assert.deepEqual([m.file(), e.runs.length], ["", 0]);
+});
+
+test("a start on a card, or of a spec's slices: the same bytes on both sides, and nothing else is one", () => {
+  for (const g of ON_CARD.good) {
+    const bytes = Buffer.from(g.text, "base64");
+    assert.deepEqual([bytes.toString(), partsOf(bytes), messageOf(g.parts)?.toString("base64")], [g.utf8, g.parts, g.text], g.name);
+    assert.ok(verified(bytes, unbase64(g.sig), ON_CARD.signKey), g.name);
+    if (g.task !== undefined) assert.equal(sha(g.task), g.parts.task, g.name);
+  }
+  for (const b of ON_CARD.bad) assert.equal(partsOf(Buffer.from(b.text, "base64")), null, b.name);
+  assert.deepEqual([ON_CARD.good.length, ON_CARD.bad.length >= 30, new Set(ON_CARD.good.map((g) => g.parts.do)).size], [19, true, 3]);
+  // The lines of a start without a card are those from before: its own examples above run unchanged, and no line may follow.
+  for (const g of VECTORS.good) for (const l of ["card", "way", "script", "slices"]) {
+    const utf8 = Buffer.from(g.text, "base64").toString(), card = ON_CARD.good[1].parts, at = utf8.indexOf("mac ");
+    assert.equal(partsOf(Buffer.from(`${utf8.slice(0, at)}${l} ${card[l]}\n${utf8.slice(at)}`)), null, `${g.name}: ${l}`);
+    assert.equal(messageOf({ ...partsOf(Buffer.from(utf8)), [l]: card[l] }).toString(), utf8, "what isn't of its kind isn't in it");
+  }
+  const S = sha("x");
+  assert.deepEqual([cardOf(`Notes ${S}  ${S}`), cardOf(S), wayOf("own -"), wayOf("new -"), wayOf("folder a/b")], [{ name: `Notes ${S} `, sum: S }, null, { way: "own", branch: null }, null, { way: "folder", branch: "a/b" }]);
 });
 
 test("one that never asks starts with its phone's signature alone, whatever that phone's switch says", async () => {

@@ -33,6 +33,9 @@ skipfacts.js ws-new-menu ws-switcher
 # file the Worktrees tab writes them with.
 treescripts.js ws-worktrees ws-board ws-switcher
 
+# One start at a time on a card: the board, the assistant and the part for phones take its lock by one rule.
+cardhold.js ws-switcher ws-board
+
 # The board's GitHub view and the watcher of taken cards read GitHub by the same rules.
 ghfacts.js ws-switcher ws-board
 
@@ -41,6 +44,15 @@ parentfacts.js ws-switcher ws-board
 
 # A spec card's Slices table: herdr-ws-spec writes it, the PR watch closes its rows, the board draws them.
 slicetable.js ws-switcher ws-board
+
+# The board's search and folds: a phone's board (ws-switcher) keeps the same cards as the board's own.
+slicefacts.js ws-board ws-switcher
+
+# A card's front matter, read and written: every maker of cards, and a card made from a phone, by one rule.
+cardfields.js ws-switcher ws-board ws-notes ws-specs
+
+# A phone's notes (the switcher's part for phones) are read, named and searched by Notes' own rules.
+notesfacts.js ws-notes ws-switcher
 
 # Specs counts Build N slices… by the board's own rule, and its gear's Builds cards together row asks the board's rule for
 # who builds (buildfacts.js buildSourceFrom): its plan and what that imports are byte copies of ws-board's.
@@ -162,8 +174,10 @@ notif.js ws-switcher ws-notifications ws-inbox
 # Workspace windows: the asks any mod makes for another window (the switcher's sidebar copy runs them).
 windowask.js ws-switcher ws-agents ws-inbox ws-spaces ws-status
 
-# Needs you's sections: herdr-ws-inbox (ws-switcher) and the Needs you screen (ws-inbox) read by the same rules.
-inboxfacts.js ws-switcher ws-inbox
+# Needs you's sections: herdr-ws-inbox (ws-switcher) and the Needs you screen (ws-inbox) read by the same rules; the board
+# reads a card's To try steps by them. A step, and what didn't work under it, look the same in Needs you and on the board.
+inboxfacts.js ws-switcher ws-inbox ws-board
+trylook.js ws-inbox ws-board
 
 # Drag and drop: the tab bar's overlay, a pane's header and the Agents list start and judge drags by the same rules.
 # Its isHolder (a tab whose panes are all ws-empty-space's) follows holderfacts.js's holderTabIds below; keep them alike.

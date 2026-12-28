@@ -1,5 +1,6 @@
-// What a person answers on their phone: accept, decline, changes to a spec or decision, or a round's answers. The phone
-// signs it (signfacts.js), and herdr-ws-spec `signed` checks and writes it. This hands it over and says what became of it.
+// What a person answers on their phone: accept, decline, changes to a spec or decision, a round's answers, or what they found
+// when they checked a criterion by hand (hands.js: holds, fails). The phone signs it (signfacts.js), and herdr-ws-spec
+// `signed` checks and writes it. This hands it over and says what became of it.
 //
 //   decide { ws, item, text, sig }   { is, … }: "in", "no" with why, "running", "never", "unsure"
 //   decided { ws, n }                the same, for a phone that lost its line before it heard
@@ -13,6 +14,7 @@ import { spawn } from "node:child_process";
 import * as F from "../specfacts.js";
 import * as S from "../signfacts.js";
 import { no, short } from "./homes.js";
+import { onlyShell } from "./engine.js";
 
 const WAIT = 15000;                       // how long a phone waits for the answer
 const FIND = 10000;                       // and for the lists, where they aren't read yet
@@ -20,7 +22,7 @@ const TEXT = Math.ceil(S.LONGEST / 3) * 4, SIG = 200; // the longest each may be
 const LEFT = 60000;                       // an answer begun longer ago than this, and not ended: its command was killed
 const LONGEST = 90000;                    // a command that runs longer than this hangs: it's ended, and what it left is finished
 const NOT = { is: "no" }, RUNS = { is: "running" };
-const WHY = new Set(["changed", "status", "waiting", "missing", "nobody", "question", "signature", "phone", "mac", "clock", "number", "version", "text", "off", "busy", "trouble"]);
+const WHY = new Set(["changed", "status", "waiting", "missing", "nobody", "question", "signature", "phone", "mac", "clock", "number", "version", "text", "off", "busy", "trouble", "done"]);
 
 export class Decides {
   // reads: reads.js. refuses(phone id): why it may not come in, or null. did({ … }): an answer that counted (did.js).
@@ -133,7 +135,7 @@ export class Decides {
   said(phone, ws, o, x) {
     if (o.is === "in") {
       this.counted(phone, ws, o, x);
-      return { is: "in", at: o.at, do: o.do, ...(o.count ? { count: o.count } : {}), hears: this.hears(o.told, x) };
+      return { is: "in", at: o.at, do: o.do, ...(o.count ? { count: o.count } : {}), hears: this.hears(o.told, x), ...(S.byHand(o.do) ? { card: o.card ? short(o.card, 255) : null, noted: o.noted !== false } : {}) };
     }
     if (o.is !== "no") return { is: ["never", "running", "unsure"].includes(o.is) ? o.is : "unsure" };
     const why = WHY.has(o.why) ? o.why : "trouble", now = this.reads.gate.look();
@@ -146,7 +148,7 @@ export class Decides {
   }
   counted(phone, ws, o, x = null) {
     this.papers.read(ws).catch(() => {}); // so it's out of the list soon, and the phones hear that it changed
-    this.did({ phone, ws, what: o.do, of: o.of, on: o.title ?? x?.r.title ?? o.item, count: o.count, n: o.n, at: o.at });
+    this.did({ phone, ws, what: o.do, of: o.of, on: o.title ?? x?.r.title ?? o.item, count: o.count, criterion: o.criterion, n: o.n, at: o.at });
   }
   // When its agent hears of it: "turn" when its turn ends, "ended" it's gone, "nobody" waits for it, "closed" not before
   // Herdr is open or its background runner runs, "unknown".
@@ -155,8 +157,15 @@ export class Decides {
     const { engine, sessions, needs } = this.reads;
     if (engine.state === "not-running") return "closed";
     if (engine.state !== "running") return "unknown";
-    const a = this.papers.agent({ by: `${told.to} ${told.terminal}`, at: Date.parse(told.at ?? "") || (x?.at ?? null) }, this.reads.gate.look());
-    if (a?.state !== "here") return a?.state === "ended" ? "ended" : "unknown";
+    const at = Date.parse(told.at ?? "") || (x?.at ?? null), now = this.reads.gate.look();
+    if (told.tab) {
+      // A card's agent is known by its terminal and its tab, as whoever tells it goes by (tellfacts.js agentThere): the card may not name it.
+      const { t, stands } = this.papers.stands(told.terminal, at, now);
+      if (stands === "off" || t.labels["herdr.tab"] !== told.tab || onlyShell(t, t.status?.state)) return "ended";
+    } else {
+      const a = this.papers.agent({ by: `${told.to} ${told.terminal}`, at }, now);
+      if (a?.state !== "here") return a?.state === "ended" ? "ended" : "unknown";
+    }
     return sessions.windows().length || needs.alive() ? "turn" : "closed";
   }
 }
