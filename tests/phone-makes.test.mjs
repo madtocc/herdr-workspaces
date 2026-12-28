@@ -194,6 +194,14 @@ test("ended at each step, then the same call again: one card", async () => {
   }));
 });
 
+test("what herdr-ws-spec left beside a card when it was killed goes at the start, once it's old, and nothing else does", async () => {
+  const h = made(), at = (n) => `${tasks(h)}/${n}`, KEPT = ["ACM-9.md", "ACM-9.md.4242x.tmp", "ACM-9.txt.4242.tmp", "ACM-9.md.77.tmp"];
+  fs.mkdirSync(tasks(h));
+  for (const n of [...KEPT, "ACM-9.md.4242.tmp"]) { fs.writeFileSync(at(n), "x"); if (n !== "ACM-9.md.77.tmp") fs.utimesSync(at(n), 1, 1); } // 77 may be at it now
+  mac(h);
+  assert.deepEqual(fs.readdirSync(tasks(h)).sort(), KEPT.sort());
+});
+
 test("ended right after the link, then somebody was at the card: never a second one", async () => {
   const over = (f, text) => { fs.writeFileSync(`${f}.x`, text); fs.renameSync(`${f}.x`, f); };
   const does = {

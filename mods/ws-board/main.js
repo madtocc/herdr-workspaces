@@ -103,7 +103,7 @@ import { programOf, startChoices, firstPick, overOf, columnWidth, WIDE_COLUMN, a
 import { normShape, SHAPE_CHIPS, shapeNote, readSpecShow, readSpecInfos, oneReadAtATime, sliceRow } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
 import {
-  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, putBackWords,
+  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, markGoneBranches, putBackWords,
 } from "./boardplan.js";
 import { parentOf, withFields } from "./cardfields.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
@@ -386,25 +386,6 @@ const whose = (x) => (/s$/i.test(x) ? `${x}'` : `${x}'s`);
 const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 
 // A slice card's spec, read with herdr-ws-spec spec show (shapefacts.js readSpecShow).
-// Start again…'s message names a stalled row's branch for its new builder to carry on on (buildfacts.js
-// stalledWords), unless the branch is gone from the row's repo (deleted since): then the row is marked branchGone and
-// it starts as a slice never started does. Looked at in the repo's folder (by its name among the workspace's
-// folders), locally and on origin; a folder or a git that can't say leaves the branch named.
-async function markGoneBranches(def, plan) {
-  const rows = (plan?.build ?? []).filter((r) => r.stalled && r.branch && r.repo);
-  if (!rows.length) return plan;
-  const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
-  const missing = async (f, ref) => {
-    const r = await exec("git", ["--no-optional-locks", "-C", f, "rev-parse", "--verify", "--quiet", ref], { timeout: 5000 }).catch(() => null);
-    return r?.code === 1;
-  };
-  for (const r of rows) {
-    const f = folders.find((x) => base(String(x)) === r.repo);
-    if (f && await missing(f, `refs/heads/${r.branch}`) && await missing(f, `refs/remotes/origin/${r.branch}`)) r.branchGone = true;
-  }
-  return plan;
-}
-
 async function specInfo(workspace, id) {
   const r = await exec(specBin(), ["spec", "show", id, "--workspace", workspace, "--json"], { timeout: 15000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
   return readSpecShow(r ?? {});
@@ -3203,7 +3184,7 @@ export default class Board extends View {
     const specId = (isSpecCard(parent) ? String(parent.spec ?? "").trim() : mainSpecOf(parent, tasks)) || null;
     const specsOn = (await specsGate(def.id, true).catch(() => ({ on: false }))).on;
     const info = specsOn && specId ? await specInfo(def.id, specId) : null;
-    const plan = await markGoneBranches(def, planOf(def, parent, tasks, info, agents(), terminals(), extra));
+    const plan = await markGoneBranches(def, planOf(def, parent, tasks, info, agents(), terminals(), extra), exec);
     return { plan, specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null, never: cantBuild(info, parent)?.why ?? null };
   }
 

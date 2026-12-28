@@ -15,7 +15,8 @@
 //                                 card and build: of what the agent gets, never -
 //   pics <64 hex>,<64 hex>        the sums of up to four pictures in their order, or -; - for all but start
 //   card ACM-14 <64 hex>          these four for card and build alone: the card's name (its file's, without .md), and the sum
-//                                 of the message as the Mac made it, also when it was changed for this start
+//                                 of what a start goes by, as the phone was told it (cardstarts.js seenOf), also when the
+//                                 message was changed for this start
 //   way new task/acm-14-sign-in   folder <branch>, own <branch> (its worktree), new <branch> (a worktree made for it). - for a
 //                                 branch that isn't known; never with new
 //   script <64 hex>               the sum of the setup script that runs before, or -; - for build

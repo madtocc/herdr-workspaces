@@ -8,7 +8,7 @@
 import { FRESH, clock, dateWords, daysAgo, whenWords } from "./phonefacts.js";
 
 export const DID = "What phones did";
-export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. What was read or written is never in it. A workspace stands there by its name.";
+export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. Of what was read or written, only a card's title or a note's first line is ever in it. A workspace stands there by its name.";
 export const DID_STEP = 20; // lines at first, and with each "Show 20 more"
 export const DID_MOST = 100; // lines at once; after that "Older" puts the next ones in their place, because a render has 50 ms
 export const LOOKED = "What phones looked at";
@@ -69,11 +69,22 @@ const named = (e) => text(e.name) || "A phone";
 export const faceWord = (kind) => (kind === "android" ? "a fingerprint" : "Face ID");
 const faces = (phones) => { const m = new Map((Array.isArray(phones) ? phones : []).map((p) => [p?.id, p?.kind])); return (id) => faceWord(m.get(id)); };
 
+// A line is cut off where the row ends, after some 50 letters. So a card stands right behind the verb, with its number and title cut at 40
+// signs, and what may be missed comes last. `whole`: nothing is cut, for the line on hover.
+const TITLE = 40;
+const quote = (on, whole) => { const all = [...on]; return `“${whole || all.length <= TITLE ? on : `${all.slice(0, TITLE - 1).join("").trimEnd()}…`}”`; };
+// Slices by name, more than four by their number, with the names behind all else: { some, names }. Of a record that lost them, without.
+const MANY = 4;
+const sliceWords = (list) => {
+  const all = (Array.isArray(list) ? list : []).filter((x) => text(x));
+  return all.length > MANY ? { some: `${all.length} slices`, names: all.join(", ") } : { some: all.length ? `slice${all.length === 1 ? "" : "s"} ${all.join(", ")}` : "slices", names: null };
+};
+const criterionWords = (n) => (/^[1-9]\d*$/.test(String(n)) ? `Criterion ${n}` : "A criterion");
 // A note by its first line; one without words has none.
 const noteWords = (on) => (on ? `the note “${on}”` : "a note");
 // What one line of did.json says, or null for a kind this version doesn't know.
-function didWords(e) {
-  const on = String(e.on ?? ""), quoted = `“${on}”`, thing = e.of === "decision" ? "decision" : "spec", n = Number(e.count) || 1;
+function didWords(e, whole = false) {
+  const on = String(e.on ?? ""), quoted = `“${on}”`, card = quote(on, whole), thing = e.of === "decision" ? "decision" : "spec", n = Number(e.count) || 1;
   switch (e.what) {
     case "connected": return "Connected";
     case "opened": return `Opened ${on}`;
@@ -84,22 +95,25 @@ function didWords(e) {
     case "step": {
       const some = n === 1 ? "a step" : `${n} steps`;
       switch (e.how) {
-        case "tick": return `Ticked ${some} of ${quoted}`;
-        case "untick": return `Unticked ${some} of ${quoted}`;
-        case "failed": return `Marked ${some} of ${quoted} as not working`;
-        case "back": return `Took back that ${some} of ${quoted} didn't work`;
+        case "tick": return `Ticked ${some} of ${card}`;
+        case "untick": return `Unticked ${some} of ${card}`;
+        case "failed": return `Marked ${some} of ${card} as not working`;
+        case "back": return `Took back that ${some} of ${card} didn't work`;
         default: return null;
       }
     }
-    case "card_new": return `Added the card ${quoted}`;
-    case "card_set": return `Changed the card ${quoted}`;
-    case "card_move": return `Moved the card ${quoted}`;
-    case "card_drop": return `Deleted the card ${quoted}`;
+    case "card_new": return `Added the card ${card}`;
+    case "card_set": return `Changed the card ${card}`;
+    case "card_move": return `Moved the card ${card}`;
+    case "card_drop": return `Deleted the card ${card}`;
     case "note_new": return `Wrote ${noteWords(on)}`;
     case "note_set": return `Changed ${noteWords(on)}`;
     case "note_drop": return `Deleted ${noteWords(on)}`;
-    case "note_card": return `Made the card ${quoted} of a note`;
-    case "back": return `Sent what didn't work in ${quoted} to its agent`;
+    case "note_card": return `Made the card ${card} of a note`;
+    case "back": return `Sent what didn't work in ${card} to its agent`;
+    case "put-back": { const { some, names } = sliceWords(e.slices); return `Put back ${some} of ${card}${names ? `: ${names}` : ""}`; }
+    case "holds": return `${criterionWords(e.criterion)} holds, in ${card}`;
+    case "fails": return `${criterionWords(e.criterion)} doesn't hold, in ${card}`;
     case "question": return `Answered a question in ${on}${e.by === "alert" ? ", from an alert" : ""}`;
     case "accept": return `Accepted the ${thing} ${quoted}`;
     case "decline": return `Declined the ${thing} ${quoted}`;
@@ -159,16 +173,20 @@ function shareWords({ on, item, of: part, from }) {
 // A start or a continued conversation. on: the agent's or preset's name. how: the folder's name, none for the workspace's own.
 const startWords = (verb, { on, how }) => (text(on) ? `${verb} ${on} in ${text(how) || "the workspace's folder"}` : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
-function cardWords({ on, item, how }) {
-  const card = text(item) ? `the card "${text(item)}"` : "a card";
+const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
+const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };
+const cardWords = ({ on, item, how }, whole) => (text(on) ? `Started on ${cardNamed(item, whole)}: ${on}${of(WHERE, how) ?? ""}` : null);
+// An agent that builds slices of a spec's card. slices: their names.
+function buildWords({ on, item, slices }, whole) {
   if (!text(on)) return null;
-  return how === "own" ? `Carried on ${card} with ${text(on)}` : `Started ${text(on)} on ${card}${how === "new" ? " in a new worktree" : ""}`;
+  const { some, names } = sliceWords(slices);
+  return `Started ${some} of ${cardNamed(item, whole)}: ${on}${names ? `, ${names}` : ""}`;
 }
 // What one thing of looked.json says, or null for a kind this version doesn't know. face: how its phone asks. unsure: nobody
 // can tell any more whether it was written, so it only "may have" been.
-export function thingWords(e, face) {
+export function thingWords(e, face, whole = false) {
   const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e)
-    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e) : null;
+    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : null;
   return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.
@@ -207,7 +225,7 @@ export function pager(v, most) {
 // The first list: did.json's hundred and looked.json's things, newest first. list: did.json's; things: kept()'s; phones:
 // phones.json's, for how each asks. bad: did.json is there and can't be read. half: looked.json can't, so only the hundred are
 // here, and `half` says so above them. The row's words and the page behind it:
-// { line, half?, days: [{ title, rows: [{ id, time, what, without, ws, place, phone }] }], more, newer, empty }. without: said muted
+// { line, half?, days: [{ title, rows: [{ id, time, what, whole, without, ws, place, phone }] }], more, newer, empty }. whole: what, with nothing cut. without: said muted
 // after what, or null. ws: whose mark stands there, or null.
 export function didView(list, { things = [], phones = null, now, most = DID_STEP, from = 0, bad = false, half = false }) {
   if (bad) return unread();
@@ -223,7 +241,7 @@ export function didView(list, { things = [], phones = null, now, most = DID_STEP
   return {
     ...(half ? { half: HALF } : {}),
     line: total ? lastDid(one(0), now) : NOTHING,
-    ...drawn(total, most, from, now, (i) => { const { e, what, thing } = one(i); return { at: e.at, time: clock(e.at), what, ...(thing ? thingRow(e, face) : didRow(e)) }; }),
+    ...drawn(total, most, from, now, (i) => { const { e, what, thing } = one(i); return { at: e.at, time: clock(e.at), what, whole: thing ? thingWords(e, face(e.phone), true) : didWords(e, true), ...(thing ? thingRow(e, face) : didRow(e)) }; }),
     empty: total ? null : DID_NONE,
   };
 }

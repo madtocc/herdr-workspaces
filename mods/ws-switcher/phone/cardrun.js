@@ -1,4 +1,4 @@
-// A phone starts an agent on a card (`do card`): what start.js does besides for that kind. The card's lock before anything is read, its
+// A phone starts an agent on a card (`do card`), or on the slices of a spec's card (`do build`, which has no worktree of its own): what start.js does besides for that kind. The card's lock before anything is read, its
 // worktree and the project's setup script before the agent, and the card's own lines after it (owes.js).
 //
 // Git and the script run in the person's own login shell, so they have the PATH a terminal has, without a terminal. Each is the
@@ -21,6 +21,7 @@ import { spawn } from "node:child_process";
 import { Held } from "../cardhold.js";
 import { markSetUp } from "../treescripts.js";
 import { boardOf } from "../boardplan.js";
+import { terminalFits } from "../slicetable.js";
 import { tildeOf } from "../buildfacts.js";
 import { dayOf } from "./steps.js";
 import { gitPath } from "./git.js";
@@ -71,7 +72,7 @@ export class CardRuns {
   constructor({ reads, start, cards, owes, shell, home, log = () => {}, times = {} }) {
     Object.assign(this, { reads, start, cards, owes, shell, home, log, times: { long: LONG, tick: TICK, slept: SLEPT, renew: RENEW, ends: ENDS, coming: COMING, ...times } });
     this.dir = path.join(start.dir, "cardruns");
-    start.more.set("card", this);
+    start.more.set("card", this).set("build", this);
   }
 
   // --- before anything is read ---
@@ -90,14 +91,17 @@ export class CardRuns {
     }
   }
   find(def, p, phone, how) { return this.cards.find(def, p, phone, how); }
-  // Whether an agent runs on the card, by the engine's own word: { is: "no", … }, or null: nobody. Asked with the card as it is now before it's
+  // Whether an agent runs on the card, or on one of the slices that are to be built, by the engine's own word: { is: "no", … }, or null: nobody. Asked with the card as it is now before it's
   // compared with what was signed: whoever started one meanwhile changed it too, and then it's held. f: as it was compared.
   async holds(run, def, f = null) {
-    const task = f ? f.task : await this.cards.card(def, run.card);
-    if (!task?.terminal) return null;
-    let on;
-    try { on = await this.cards.there(task.terminal, task.tab, run.wire); } catch { return no("engine"); }
-    return on && !on.shell ? no("held", { held: { open: this.cards.open(task.terminal, this.reads.engine.terminals.get(task.terminal)?.made), starting: null } }) : null;
+    const task = f ? f.task : await this.cards.card(def, run.card), rows = run.p.do === "build" ? await this.cards.builders(def, run.card, run.p.slices.split(",")) : [];
+    for (const { terminal, tab, started } of [task ?? {}, ...rows]) {
+      if (!terminal) continue;
+      let on;
+      try { on = await this.cards.there(terminal, tab, run.wire); } catch { return no("engine"); }
+      if (on && !on.shell && terminalFits(started, on.made)) return no("held", { held: { open: this.cards.open(terminal, this.reads.engine.terminals.get(terminal)?.made), starting: null } });
+    }
+    return null;
   }
 
   // --- the worktree and its script ---

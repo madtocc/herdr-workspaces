@@ -59,7 +59,7 @@ async function world({ shape = () => {}, times, engine = true, real = false } = 
   w.ask = (args = {}) => m.ask(w.l, "card_starts", { card: "ACM-14", ...args });
   w.def = () => m.reads.gate.look().on.find((d) => d.id === "acme");
   // The signed text for what a page shows, and what the start finds by it.
-  w.parts = (r, o = {}) => { const way = r.ways.find((x) => x.way === r.way), it = r.who.find((x) => x.who === (r.pick?.who ?? r.who[0].who)); return { do: "card", ws: "acme", who: it.who, sum: it.sum, place: way.place, asks: it.asks, model: it.model ?? "-", effort: it.effort ?? "-", task: r.sum, pics: "-", card: `${r.card} ${r.sum}`, way: `${way.way} ${way.branch ?? "-"}`, script: way.script?.sum ?? "-", slices: "-", mac: MAC, phone: ANN.id, at: Date.now(), n: number(), ...o }; };
+  w.parts = (r, o = {}) => { const way = r.ways.find((x) => x.way === r.way), it = r.who.find((x) => x.who === (r.pick?.who ?? r.who[0].who)); return { do: "card", ws: "acme", who: it.who, sum: it.sum, place: way.place, asks: it.asks, model: it.model ?? "-", effort: it.effort ?? "-", task: r.sum, pics: "-", card: `${r.card} ${r.seen}`, way: `${way.way} ${way.branch ?? "-"}`, script: way.script?.sum ?? "-", slices: "-", mac: MAC, phone: ANN.id, at: Date.now(), n: number(), ...o }; };
   w.find = (r, o, more) => { const p = partsOf(messageOf(w.parts(r, o))); assert.ok(p, "it's a message"); return w.starts.find(w.def(), p, ANN, more); };
   ends.push(async () => { await m.stop(); await w.e?.close(); fs.rmSync(h, { recursive: true, force: true }); });
   if (engine) await until(() => m.reads.engine.state === "running");
@@ -75,7 +75,7 @@ console.log(`HOME: ${os.tmpdir()}/start-*`);
 const N = "number", S = "string", Z = "null", B = "boolean", SN = `${S}|${Z}`;
 const WHO = { who: S, name: S, kind: S, app: SN, text: S, sum: S, asks: S, sign: B, model: SN, effort: SN, models: [S], efforts: [S], task: S, pics: B };
 const HELD = { open: [null, { session: S, made: N, ws: S, name: SN }], starting: [null, { step: S, since: N, by: S }] };
-const PAGE = { state: S, n: N, card: S, kind: S, held: [null, HELD], ways: [{ way: S, place: SN, name: SN, branch: SN, there: B, script: [null, { line: S, sum: S }], no: SN }], way: S, who: [WHO], pick: [null, { who: S, model: SN, effort: SN }], named: SN, text: S, sum: S, slices: Z, build: Z, style: Z, face: B };
+const PAGE = { state: S, n: N, card: S, kind: S, held: [null, HELD], ways: [{ way: S, place: SN, name: SN, branch: SN, there: B, script: [null, { line: S, sum: S }], no: SN }], way: S, who: [WHO], pick: [null, { who: S, model: SN, effort: SN }], named: SN, text: S, sum: S, seen: S, slices: Z, build: Z, style: Z, face: B };
 function fits(v, k, at = "") {
   if (typeof k === "string") return assert.ok(k.split("|").includes(v === null ? "null" : typeof v), `${at}: ${JSON.stringify(v)} isn't ${k}`);
   if (Array.isArray(k) && k[0] === null) return v === null ? undefined : fits(v, k[1], at);
@@ -236,10 +236,10 @@ test("its spec: withdrawn, declined, deleted, gone, not accepted, and one that c
   assert.deepEqual(await is(spec()), ["deleted", "spec"]);
 });
 
-test("cards that aren't started from here: a spec's with its slices, a group's, a long one, one that's gone", async () => {
+test("cards that aren't started from here: a group's, a long one, one that's gone", async () => {
   const table = "x\n\n## Slices\n\n| Slice | Title | Status |\n|---|---|---|\n| S1 | A page | todo |\n";
   const w = await world({ shape: (w) => { w.card({ spec: "acme/passkey" }, table, "ACM-1"); w.card({ kind: "group" }, "x", "group-small"); w.card({}, "a".repeat(61000), "ACM-2"); w.card({}, "a".repeat(60000), "ACM-3"); }, times: { kept: 0 } }), of = async (card) => { const r = await w.ask({ card }); return [r.state, r.why]; };
-  assert.deepEqual([await of("ACM-1"), await of("group-small"), await of("ACM-2"), await of("ACM-3")], [["no", "slices"], ["no", "group"], ["no", "long"], ["ready", undefined]]);
+  assert.deepEqual([await of("ACM-1"), await of("group-small"), await of("ACM-2"), await of("ACM-3")], [["ready", undefined], ["no", "group"], ["no", "long"], ["ready", undefined]]);
   for (const c of ["ACM-99", "../ACM-14", "", null, 7, ".ACM-14"]) assert.deepEqual(await w.ask({ card: c }), { state: "gone" }, String(c));
   w.spec({ show: { ...FOUND, status: "declined", withdrawn_at: "2026-12-20" } });
   assert.deepEqual(await of("ACM-1"), ["no", "spec"], "a withdrawn one says so also with slices");
@@ -293,7 +293,7 @@ test("somebody has it: an agent at work, one on its way, one the card doesn't na
 
 test("the start finds what was shown, or says why not", async () => {
   const w = await world({ shape: (w) => w.script("npm ci") }), r = await w.ask(), why = async (o, page = r) => (await w.find(page, o)).why;
-  assert.deepEqual([await why({ way: "own task/x" }), await why({ way: "new task/other" }), await why({ script: "-" }), await why({ place: "zzzzzzzzzzzz" }), await why({ card: `ACM-14 ${sha("x")}` }), await why({ who: "own nobody" }), await why({ card: `ACM-15 ${r.sum}` })], ["changed", "changed", "changed", "changed", "changed", "who", "gone"]);
+  assert.deepEqual([await why({ way: "own task/x" }), await why({ way: "new task/other" }), await why({ script: "-" }), await why({ place: "zzzzzzzzzzzz" }), await why({ card: `ACM-14 ${sha("x")}` }), await why({ who: "own nobody" }), await why({ card: `ACM-15 ${r.seen}` })], ["changed", "changed", "changed", "changed", "changed", "who", "gone"]);
   assert.equal(await why({ task: sha("Only the page, please.") }), undefined, "the message may be changed for this start");
   // Its terminal, pull request and column change nothing; its words, also a note under them, do.
   w.card({ terminal: "t9", tab: "x", pr: "https://github.com/acme/app/pull/3", status: "review", priority: "high" });

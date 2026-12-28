@@ -6,6 +6,8 @@
 // A folder is a workspace's by the fence (fence.js), before git or anything else looks into it. No path goes to a phone but what the
 // card itself says in its message.
 //
+// Of a spec's card its slices are built: cardbuild.js.
+//
 // herdr-ws-spec runs without `hc` on its PATH, which would start the engine. What it says is kept for a moment for the page, and
 // asked anew for the start. An answer that nobody understands is `unread` and never "no spec": else a withdrawn one could be built.
 
@@ -22,12 +24,14 @@ import { told } from "./goeson.js";
 import { cardStarter } from "../startcard.js";
 import { loadScripts, isSetUp, scriptsFile, allowedFile } from "../treescripts.js";
 import { boardOf } from "../boardplan.js";
+import { slicesSection, withSlicesSection } from "../slicetable.js";
 import { isGroupCard, isSpecCard } from "../slicefacts.js";
 import { readSpecShow, specGate, normShape } from "../shapefacts.js";
 import { cantBuild } from "../nobuildfacts.js";
 import { buildRefusal, okBranchName } from "../specfacts.js";
 import { hold, saysOf, aliveOn, agentGone, wasMade } from "../cardhold.js";
 import { Wire } from "./wire.js";
+import { CardBuilds, buildsSlices, withSpec } from "./cardbuild.js";
 import { TASK_LONGEST, cardOf, wayOf, isBranch } from "../startsigned.js";
 
 const ANSWER = 900;   // ms a page waits; then it's `reading`, and what was asked is there for the next one who asks
@@ -40,6 +44,12 @@ const SHOWN = ["place", "name", "branch", "there"];
 const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const json = (s) => { try { return JSON.parse(s); } catch { return null; } };
 const busy = () => no("busy", "it isn't read yet");
+// What the person had before them, as one sum for each message: that, the card's title and words without the table of its slices, which
+// its agents write into, and the text of the spec that's built.
+const seenOf = (card, spec) => {
+  const words = [withSlicesSection(card.body, null), slicesSection(card.body)?.replace(/(?:^[ \t]*\|.*(?:\n|$))+/m, "") ?? null]; // a note right under the table is in its section
+  return (text) => sha(JSON.stringify([text, card.id, card.title, words, spec]));
+};
 const STEPS = { tree: "tree", setup: "setup" }; // of a lock; to a phone all else is `begins`
 
 export class CardStarts {
@@ -54,6 +64,7 @@ export class CardStarts {
       isThere: async (p) => Boolean(await told(fs.promises.stat(p))), launcher: () => true, knownAgents: async () => [], presetsFor: () => [], specInfo: async () => null,
     });
     Object.assign(this, { starter: starter(false), anew: starter(true) });
+    Object.assign(this, { builds: new CardBuilds(this), longest: TASK_LONGEST, busy, off: () => no("not_there") });
     if (reads.gate.names().includes("starts")) reads.gate.add("card_starts", "one", (phone, a, _line, [ws]) => this.answer(phone, ws, a));
   }
 
@@ -65,12 +76,12 @@ export class CardStarts {
     const made = this.plan(def, card, { way, on, tap }).then((r) => (r.ways ? this.shown(r, phone) : r)).catch((e) => { if (e?.word === "busy") return { state: "reading", n: 0 }; throw e; });
     try { return await Promise.race([made, late]); } finally { clearTimeout(t); }
   }
-  shown({ card, kind, held, ways, way, who, pick, named, text, slices, build, style }, phone) {
+  shown({ card, kind, held, ways, way, who, pick, named, text, seen, slices, build, style }, phone) {
     const state = this.reads.gate.running() ? "ready" : "not-running";
     const a = {
       card, kind, held,
       ways: ways.map((w) => ({ way: w.way, ...Object.fromEntries(SHOWN.map((k) => [k, w[k]])), script: w.script && { line: w.script.line, sum: w.script.sum }, no: w.no })), way: way.way,
-      who: who.map((x) => x.row), pick, named, text, sum: text === null ? null : sha(text), slices, build, style, face: this.reads.settings.face(phone) !== false,
+      who: who.map((x) => x.row), pick, named, text, sum: text === null ? null : sha(text), seen: text === null ? null : seen(text), slices, build, style, face: this.reads.settings.face(phone) !== false,
     };
     return { state, n: parseInt(sha(JSON.stringify([state, a])).slice(0, 12), 16), ...a };
   }
@@ -80,18 +91,19 @@ export class CardStarts {
   // when it isn't what the signed text says. The lock isn't looked at: whoever starts it holds that. made: the worktree that was made for
   // this start, by its real path, once its script is over: then what's compared is who starts there and the card's words.
   async find(def, p, _phone, { made = null } = {}) {
-    const c = cardOf(p.card), w = wayOf(p.way), look = new Look(), r = await this.plan(def, c.name, { way: w.way, fresh: true, made, look });
+    const c = cardOf(p.card), w = wayOf(p.way), look = new Look(), r = await this.plan(def, c.name, { way: w.way, fresh: true, made, look, ...(p.do === "build" && { build: p.slices.split(","), fits: (_text, seen) => seen === c.sum }) });
     if (!r.ways) {
       if (r.state === "gone") return { why: "gone" };
       if (r.why === "spec") return { why: "spec", status: r.status, said: r.said };
       if (r.why === "unread") throw busy();
       return { why: r.why === "long" ? "long" : r.state === "broken" ? "who" : "changed" };
     }
+    if (r.kind !== p.do) return { why: "changed" };
     const { way } = r, it = r.who.find((x) => x.row.who === p.who);
     if (way.way !== w.way) return { why: "changed" };
     if (way.no) return { why: { script: "not-allowed", repo: "changed" }[way.no] ?? "place" };
     if (!it) return { why: "who" };
-    if (c.sum !== sha(r.text)) return { why: "changed" };
+    if (r.text === null || r.seen(r.text) !== c.sum) return { why: "changed" };
     if (!made && (p.place !== way.place || w.branch !== way.branch || p.script !== (way.script?.sum ?? "-"))) return { why: "changed" };
     const { key, at, name, own } = way.at;
     return { ...this.starts.begins(it, { model: p.model, effort: p.effort }, look), place: { key, at, name, ...(own && { own }) }, text: r.text, way: way.way, branch: way.branch, tree: way.tree, script: way.script, name: c.name, task: r.task, held: r.held };
@@ -103,6 +115,13 @@ export class CardStarts {
     const b = await this.reads.board.one(def.id);
     return b.instead ? null : b.s.cards.find((x) => b.s.entry(x).name === name) ?? null;
   }
+  // Where the builders of these slices stood last, as the card's rows say it now, or the slice cards under it: [{ terminal, tab, started }].
+  async builders(def, name, slices) {
+    const card = await this.card(def, name), b = this.reads.board.here(def.id), low = (v) => String(v ?? "").trim().toLowerCase();
+    if (!card || b.instead) return [];
+    const its = card.rows?.length ? card.rows : b.s.cards.filter((c) => c !== card && low(c.parent) === low(card.id));
+    return its.filter((r) => r.terminal && slices.some((s) => low(s) === low(r.slice))).map(({ terminal, tab, started }) => ({ terminal, tab, started }));
+  }
   // Whether that line is still its repo's setup script and allowed on the Mac: what's said if not, or null.
   async barred(ws, repo, line) {
     const s = await loadScripts(this.io, ws).catch(() => null);
@@ -111,9 +130,9 @@ export class CardStarts {
 
   // --- what Start would do ---
 
-  // { card, kind, held, ways, way: the one it's about, who: of starts.all(), pick, named, text, … }, or what's said instead: { state, … },
-  // { off }. on, tap: for the slices of a spec's card (`build`).
-  async plan(def, name, { way: want, on, tap, fresh = false, made = null, look = new Look() }) {
+  // { card, kind, held, ways, way: the one it's about, who: of starts.all(), pick, named, text, seen(text), … }, or what's said instead: { state, … },
+  // { off }. on, tap, build, fits: for the slices of a spec's card (cardbuild.js).
+  async plan(def, name, { way: want, on, tap, build = null, fits, fresh = false, made = null, look = new Look() }) {
     const { board, cards } = this.reads;
     if (fresh) cards.touch(def.id);
     let b = await board.one(def.id);
@@ -124,8 +143,10 @@ export class CardStarts {
     if (!card) return { state: "gone" };
     const not = (why, more) => ({ state: "no", why, ...more });
     if (isGroupCard(card)) return not("group");
-    const spec = await this.specOf(ws, card, fresh, look);
+    const slices = buildsSlices(card, b.s.cards), its = slices ? withSpec(card, b.s.cards) : card, spec = await this.specOf(ws, its, fresh, look);
     if (spec.why) return not(spec.why, spec.more);
+    const seen = seenOf(card, slices ? await this.specText(spec) : null);
+    if (slices) return this.builds.plan(b, name, its, spec.info, { on, tap, build, fits, seen, fresh, look });
     if (isSpecCard(card)) return not("slices");
     const [text, ways, held] = await Promise.all([this.words(ws, card, spec, fresh), made ? [await this.madeWay(ws, made)] : this.ways(ws, card, look), this.held(ws, name, card, b.ctx.who)]);
     if (Buffer.byteLength(text) > TASK_LONGEST) return not("long");
@@ -133,7 +154,7 @@ export class CardStarts {
     const who = way.at ? (await this.starts.all(ws, way.at.at, look)).filter((x) => x.row.task !== "after") : [];
     // It may have been switched off while all that was read.
     if (!this.reads.gate.look().on.some((d) => d.id === ws.id)) throw no("not_there");
-    return { card: name, kind: "card", held, ways, way, who, ...this.picks(who, card.agent || boardOf(ws).agent), text, task: card, slices: null, build: null, style: null };
+    return { card: name, kind: "card", held, ways, way, who, ...this.picks(who, card.agent || boardOf(ws).agent), text, seen, task: card, slices: null, build: null, style: null };
   }
   // Who it begins with, as the board looks a name up: a preset first, the workspace's own before those of all, then an agent.
   picks(who, name) {
@@ -153,15 +174,26 @@ export class CardStarts {
     if (info.state === "unknown") return { why: "unread" };
     const never = cantBuild(info, card);
     if (never) return is(info.state === "gone" ? (info.deleted_at ? "deleted" : "gone") : info.withdrawn_at ? "withdrawn" : "declined", never.why);
-    return info.state === "found" && buildRefusal(x) ? is("waits", "Its spec waits for your Accept in Specs.") : { info };
+    return info.state === "found" && buildRefusal(x) ? is("waits", "Its spec waits for your Accept in Specs.") : { info, look: said.look };
+  }
+  // The whole text of a spec that's found, as it was when herdr-ws-spec read it, or null.
+  async specText({ info, look }) {
+    if (info?.state !== "found" || !info.file) return null;
+    const text = await told(fs.promises.readFile(info.file, "utf8"));
+    if (typeof text !== "string" || !look.same()) throw busy();
+    return text;
+  }
+  // Whether Specs is on here, and what's set for its builds.
+  async status(ws, fresh) {
+    const { out } = await this.says(ws, ["status", "--json"], fresh), st = out.code === 0 ? json(out.stdout) : null;
+    if (typeof st?.on !== "boolean") throw busy();
+    return st;
   }
   // The first message, as startCard() makes it.
   async words(ws, card, { info }, fresh) {
     let on = false;
     if (info || normShape(card.shape)) { // else nothing in it goes by that
-      const { out } = await this.says(ws.id, ["status", "--json"], fresh), st = out.code === 0 ? json(out.stdout) : null;
-      if (typeof st?.on !== "boolean") throw busy();
-      ({ on } = specGate(st));
+      ({ on } = specGate(await this.status(ws.id, fresh)));
     }
     const adrTitles = await (fresh ? this.anew : this.starter).adrTitles(ws.id, card.adrs);
     return this.starter.brief({ ...card, specsOn: on, adrTitles, ...(on && info && { specInfo: info }) }, boardOf(ws));

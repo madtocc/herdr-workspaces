@@ -34,6 +34,16 @@ test("at rest it goes in at once, whole, once, and the card says when", async ()
   assert.equal(fs.statSync(w.file).mode & 0o777, 0o600);
 });
 
+test("an agent that's a script stands there as a shell by its name: it gets it all the same, at rest and after its turn", async () => {
+  for (const state of ["idle", "working"]) {
+    const w = await make(), t = await w.agent({ state, script: true }), act = number();
+    const r = await w.send({ act });
+    assert.deepEqual([r.is, r.agent?.session ?? r.session], [state === "idle" ? "in" : "waits", t.address], JSON.stringify(r));
+    if (state === "working") { w.e.says(t, "idle"); await until(async () => (await w.did1(act)).is === "in", 9000); }
+    assert.equal(w.e.got.length, 1);
+  }
+});
+
 test("the answers for which nothing is sent and nothing is kept", async () => {
   const w = await make(), t = await w.agent();
   const none = async (o) => { const r = await w.send(o); assert.deepEqual([got(w), w.kept()], [[], []]); return r; };

@@ -18,7 +18,7 @@ export const card = ({ name = CARD, terminal = "t1", tab = "tb1", steps = "- [ ]
 
 // `ps` as the engine has it: these terminals have no processes of their own. Their numbers are of programs that live.
 const fronts = new Map();
-Front.prototype.look = async function () { const t = fronts.get(this.pid); return t ? { group: t.foreground.pid, agent: t.foreground.name === "zsh" ? null : t.foreground.name, shell: t.foreground.name === "zsh", name: t.foreground.name } : null; };
+Front.prototype.look = async function () { const t = fronts.get(this.pid); return t ? { group: t.foreground.pid, agent: t.foreground.name === "zsh" ? null : t.inside ?? t.foreground.name, shell: t.foreground.name === "zsh", name: t.foreground.name } : null; };
 let pids = 900000;
 
 const COLS = 100, RULE = "─".repeat(COLS);
@@ -94,9 +94,11 @@ export async function world({ part: whole = true } = {}) {
     sum: (name = CARD) => trySum(triesOf(name, fs.readFileSync(cardFile.replace(CARD, name), "utf8"))),
     off: (...ids) => fs.writeFileSync(`${h}/off.json`, JSON.stringify(ids)),
     kept: () => { try { return JSON.parse(fs.readFileSync(file, "utf8")).list; } catch { return []; } },
-    async agent({ state = "idle", app = "claude", draft = "" } = {}) {
+    async agent({ state = "idle", app = "claude", draft = "", script = false } = {}) {
       const t = e.add({ cwd: `${h}/work/acme`, argv: ["x"], labels: { "ws.drawer": "acme", "herdr.tab": "tb1" } });
       Object.assign(t, { line: draft, app: app === "claude" ? "claude-code" : app, pid: ++pids, cols: COLS, rows: 40, paste_gap_ms: 60, foreground: { pid: process.pid, name: app, cwd: t.cwd } });
+      // A script that doesn't exec: the terminal's own process is in front, by the shell's name, with the agent behind it.
+      if (script) Object.assign(t, { pid: process.pid, inside: app, foreground: { pid: process.pid, name: "bash", argv: ["bash", `/opt/bin/${app}`], cwd: t.cwd } });
       fronts.set(t.pid, t);
       fs.writeFileSync(`${h}/fronts.json`, JSON.stringify([...fronts])); // for the program that's killed
       e.says(t, state, state === "blocked" ? "May I?" : "", state === "blocked" ? "permission" : null);

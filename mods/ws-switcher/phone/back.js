@@ -30,8 +30,7 @@ import { Queues, plain } from "./acts.js";
 import { message } from "./tell.js";
 import { knows } from "./asks.js";
 import { agentFor, trySum, tryOf } from "./boardrows.js";
-import { sameAgent } from "./engine.js";
-import { atShell } from "../handfacts.js";
+import { onlyShell, sameAgent } from "./engine.js";
 import { dayOf } from "./steps.js";
 import { folderPath, field, split } from "../boardplan.js";
 import { tildeOf } from "../buildfacts.js";
@@ -310,7 +309,7 @@ export class Backs {
           if (!wire || wire.over) { wire = null; wire = await new Wire(this.socket() ?? "").connect(); wire.onEnd(() => w.stir()); await wire.events((type) => { if (!SAYS.has(type)) w.stir(); }, r.session); }
           const is = await wire.get(r.session);
           if (!waits()) return;
-          if (!is.live || is.made !== r.made || atShell({ pid: is.pid, foreground: { pid: is.front, name: is.program } })) { await this.nobody(r); if (r.state !== "waits") return; await later(); continue; }
+          if (!is.live || is.made !== r.made || onlyShell(is, is.report?.state)) { await this.nobody(r); if (r.state !== "waits") return; await later(); continue; }
           if (["working", "blocked"].includes(is.report?.state)) { at = -Infinity; text = null; first = w.tries = false; await nap(this.times.turn); continue; }
           // It rests: for a while already when it did so as it was sent, else since just now.
           if (at === -Infinity) { at = first ? 0 : Date.now(); first = false; }

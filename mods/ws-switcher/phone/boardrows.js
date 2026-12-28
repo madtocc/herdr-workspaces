@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import { boardOf, sortCards, agentOf, rowAgentOf, folderPath } from "../boardplan.js";
 import { sliceView, slicesFor, sliceRows, boardCards, searchCards, columnOf, columnLabel, isGroupCard, isSpecCard } from "../slicefacts.js";
 import { prUnits, prRef, samePr, slicesSection } from "../slicetable.js";
-import { atShell } from "../handfacts.js";
+import { onlyShell } from "./engine.js";
 import { chip, clean, staleOf } from "../prfacts.js";
 import { short } from "./homes.js";
 
@@ -25,7 +25,7 @@ export const numberOf = (v) => parseInt(hash(v, (k, x) => (k === "prs" && Array.
 // at like an agent's, so it counts only in its card's own tab. tabs: a tab's name by its id.
 export function terminalsFor(terminals, tabs) {
   return [...terminals].map((t) => {
-    const live = t.live && !atShell({ pid: t.pid, foreground: { pid: t.front, name: t.program } }), tab = t.labels["herdr.tab"] ?? null;
+    const live = t.live && !onlyShell(t, t.status?.state), tab = t.labels["herdr.tab"] ?? null;
     return { address: t.id, tab, tab_name: tabs.get(tab) ?? null, status: t.status?.state ?? null, program: { name: t.program }, state: live ? "live" : "finished", created_ms: t.made };
   });
 }
@@ -39,9 +39,10 @@ function isAway(terminal, who, rule) {
   const t = who.away?.(String(terminal).trim());
   return Boolean(t) && rule(t.tab === undefined ? [] : [t], [t])?.live === true;
 }
+export const awayOn = (r, who) => Boolean(String(r.terminal ?? "").trim()) && isAway(r.terminal, who, (ag, tm) => rowAgentOf(r.terminal, ag, tm, r.started)); // of a slice's row
 function rowAgent(r, who) {
   if (!String(r.terminal ?? "").trim()) return null;
-  if (!who.known || isAway(r.terminal, who, (ag, tm) => rowAgentOf(r.terminal, ag, tm, r.started))) return UNKNOWN;
+  if (!who.known || awayOn(r, who)) return UNKNOWN;
   const a = rowAgentOf(r.terminal, live(who), who.terminals, r.started);
   return a?.live ? shown(who, a.terminal) : GONE;
 }

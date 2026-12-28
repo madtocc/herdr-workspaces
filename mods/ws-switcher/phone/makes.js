@@ -29,6 +29,7 @@ const DAYS = 400, TRIES = 20, TITLE = 300;
 const OLD = 60000; // a hidden file nobody knows of is somebody's at work until it's that old
 const MAKES = { card_new: "tasks", note_card: "tasks", note_new: "notes" }; // each kind, and the folder it goes into
 const HIDDEN = /^\.(.+\.md)\.phone-([0-9a-f]{8})\.tmp$/;
+const LEFT = /^.+\.md\.\d+\.tmp$/; // herdr-ws-spec's, which a phone's answers and put-backs run: one that was killed left it, and nothing else sweeps the cards
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const no = (why) => ({ is: "no", why });
 const stat = (f) => { try { return fs.lstatSync(f, { bigint: true }); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
@@ -177,7 +178,7 @@ export class Makes {
     for (const { id } of this.reads.gate.look().on) for (const what of ["card_new", "note_new"]) {
       let names = [];
       try { names = fs.readdirSync(this.dir(id, what)); } catch {}
-      for (const n of names) if (HIDDEN.test(n)) this.sweep(`${this.dir(id, what)}/${n}`, over.has(HIDDEN.exec(n)[2]) ? 0 : OLD);
+      for (const n of names) if (HIDDEN.test(n)) this.sweep(`${this.dir(id, what)}/${n}`, over.has(HIDDEN.exec(n)[2]) ? 0 : OLD); else if (what === "card_new" && LEFT.test(n)) this.sweep(`${this.dir(id, what)}/${n}`, OLD);
     }
   }
   sweep(file, age = 0) { try { if (Date.now() - fs.lstatSync(file).mtimeMs >= age) fs.unlinkSync(file); } catch {} }

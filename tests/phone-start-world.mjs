@@ -108,7 +108,7 @@ export class StandIn extends EventEmitter {
   // What an agent does.
   says(t, state, msg = "", kind = null) { t.status = { state, app: "claude-code", msg, kind }; t.status_ms = Date.now(); this.tell("status", t.address, { status: t.status, status_ms: t.status_ms }); }
   shows(t, screen) { t.screen = screen; }
-  ends(t, code, said = "") { t.screen = `${said}\n\n[herdr-exit:${code}]\nann@mac acme %`; t.foreground = { pid: t.pid, name: "zsh", cwd: t.cwd }; this.tell("foreground", t.address, t.foreground); }
+  ends(t, code, said = "") { t.screen = `${said}\n\n[herdr-exit:${code}]\nann@mac acme %`; t.foreground = { pid: t.pid, name: "zsh", cwd: t.cwd }; this.tell("foreground", t.address, t.foreground); t.status = null; this.tell("status", t.address, { status: null, status_ms: Date.now() }); }
 }
 
 // --- the home ---

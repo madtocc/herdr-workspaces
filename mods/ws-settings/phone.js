@@ -512,7 +512,7 @@ function listPage(t, view, v, l) {
   const marks = new Map(); // a hundred lines and a few workspaces: each one's mark is made once
   const markOf = (ws) => { if (!marks.has(ws)) marks.set(ws, defs.some((d) => d?.id === ws) ? workspaceMark(ws, defs) : null); return marks.get(ws); };
   const what = (r) => {
-    const words = div().min_w(0).when(!narrow, (el) => el.truncate().tooltip(r.what)).text_color(t.foreground).child(r.what);
+    const whole = r.whole ?? r.what, words = div().min_w(0).when(!narrow, (el) => el.truncate().tooltip(whole)).text_color(t.foreground).child(narrow ? whole : r.what);
     if (!r.without) return words.flex_grow(1).flex_basis(260);
     return h_flex().flex_grow(1).flex_basis(260).min_w(0).gap_x(5).when(narrow, (el) => el.flex_wrap()).child(words).child(div().flex_none().text_color(t.muted).child(r.without));
   };

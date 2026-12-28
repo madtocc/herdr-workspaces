@@ -858,6 +858,8 @@ ours at the end, after Privacy:
   follows it while its agent works, answers that agent or writes to it from the chat,
   opens a session live, types into it, starts an agent or a preset, and accepts, declines
   or asks for changes to a spec or decision, also with Herdr's window closed.
+  It shows a workspace's board and notes, where you tick what you tried, send back what
+  doesn't work, write cards and notes, and put an agent on a card.
   It also shows a workspace's settings, and changes its name, color, group, place in the
   list, whether it's hidden and which projects show in the sidebar. With Face ID it also
   changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
@@ -901,16 +903,23 @@ ours at the end, after Privacy:
   - **Closing and renaming a session**: Close says first what ends with it, and closes only
     what it showed. A name you give there stands on its tab or pane here too, and the last
     name given counts.
+  - **The board**: add, change, move and delete cards, write notes and make a card of one. New
+    ones written while the Mac can't be reached wait on the phone. Tick a card's To try steps,
+    or mark one as not working, and send those to the card's agent.
+  - **Starting on a card**: in a new worktree, carrying on in the card's own or in its folder, and
+    for a spec's card the slices you pick. One agent for each card, whoever presses first.
+    A criterion of a spec that waits for you to try it you answer with Face ID, as in Specs.
   - **Pictures from the phone**: up to four with a message or a new agent's task, for Claude
     Code, Codex, Antigravity and Pi. They go in with the text or not at all, and the chat
     shows them under what you wrote. This Mac keeps them for 30 days after they were last
     sent, never in a project.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
-    What phones did lists the last 100 things and, for 30 days, every setting a phone
-    changed, every file with a lock it opened and everything it shared; What phones looked
-    at says from when to when it looked at files, changes or conversations. Never what was
-    read or written; a workspace stands there by its name.
+    What phones did lists the last 100 things and, for 30 days, every agent a phone started,
+    every setting it changed, every file with a lock it opened and everything it shared; What
+    phones looked at says from when to when it looked at files, changes or conversations. Of
+    what was read or written only a card's title or a note's first line is in it; a workspace
+    stands there by its name.
   - **Changing what agents are told takes Face ID**, and counts only while the text the
     phone showed still stands there. What stood there before is kept for 30 days, so the
     phone can put it back. Each phone has a switch to stop asking for Face ID, in the

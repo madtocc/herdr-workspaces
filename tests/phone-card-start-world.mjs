@@ -32,7 +32,7 @@ export function part(h, { now, times, runs = {}, shell = "/bin/zsh" } = {}) {
   return Object.assign(m, { goesOn, cards, owes, cardRuns, looked, async ends() { clearInterval(timer); owes.stop(); await m.stop(); } });
 }
 // The signed text for what a page shows.
-export const partsFor = (r, o = {}) => { const way = r.ways.find((x) => x.way === r.way), it = r.who.find((x) => x.who === (r.pick?.who ?? r.who[0].who)); return { do: "card", ws: "acme", who: it.who, sum: it.sum, place: way.place, asks: it.asks, model: it.model ?? "-", effort: it.effort ?? "-", task: r.sum, pics: "-", card: `${r.card} ${r.sum}`, way: `${way.way} ${way.branch ?? "-"}`, script: way.script?.sum ?? "-", slices: "-", mac: MAC, phone: ANN.id, at: Date.now(), n: number(), ...o }; };
+export const partsFor = (r, o = {}) => { const way = r.ways.find((x) => x.way === r.way), it = r.who.find((x) => x.who === (r.pick?.who ?? r.who[0].who)); return { do: "card", ws: "acme", who: it.who, sum: it.sum, place: way.place, asks: it.asks, model: it.model ?? "-", effort: it.effort ?? "-", task: r.sum, pics: "-", card: `${r.card} ${r.seen}`, way: `${way.way} ${way.branch ?? "-"}`, script: way.script?.sum ?? "-", slices: "-", mac: MAC, phone: ANN.id, at: Date.now(), n: number(), ...o }; };
 export const textOf = (p) => messageOf(p).toString("base64");
 
 export async function world({ engine = true, ...o } = {}) {

@@ -122,9 +122,9 @@ export class Start {
     if (p.pics !== "-" && pics.length !== p.pics.split(",").length) return "pictures";
     if (task !== null && typeof task !== "string") return "text";
     if (p.task === "-") return task?.trim() ? "text" : null;
-    // The Mac's own message isn't sent: the text has its sum twice. That of slices never is.
+    // The Mac's own message isn't sent: it's compared once it's made. That of slices never is.
     if (p.do === "build" && task !== null) return "text";
-    if (this.more.get(p.do)?.lock && task === null) return p.task === cardOf(p.card).sum ? null : "text";
+    if (this.more.get(p.do)?.lock && task === null) return null;
     if (!task?.isWellFormed() || !task.trim() || task.includes("\0")) return "text";
     if (Buffer.byteLength(task) > TASK_LONGEST) return "long";
     return crypto.createHash("sha256").update(task).digest("hex") === p.task ? null : "text";
@@ -184,6 +184,7 @@ export class Start {
       if (row.sign && !run.signed) return no("signature");
       if (!(await this.stands(f.place.at))) return no("place");
       if (own) {
+        if (!run.task && crypto.createHash("sha256").update(f.text).digest("hex") !== p.task) return no("text");
         run.task ||= f.text;
         const has = await kind.holds(run, def, f);
         if (has) return has;
@@ -272,7 +273,7 @@ export class Start {
   step(run, f, name) {
     const { x, p } = run, own = Boolean(run.kind.lock);
     if (x.state === "begun") this.presses.step(x, name);
-    else this.presses.begin(x, { was: null, to: null, by: { text: run.text, ...(run.sig !== null && { sig: run.sig }), ...(own && { token: run.token, card: run.card }) }, look: { what: p.do, on: f.row.name, how: own ? f.way : f.place.own ? null : f.place.name, ...(own && { item: [f.task.id, f.task.title].filter(Boolean).join(" ") }) }, ...(own && { step: name }) });
+    else this.presses.begin(x, { was: null, to: null, by: { text: run.text, ...(run.sig !== null && { sig: run.sig }), ...(own && { token: run.token, card: run.card }) }, look: { what: p.do, on: f.row.name, how: own ? f.way : f.place.own ? null : f.place.name, ...(own && { item: [f.task.id, f.task.title].filter(Boolean).join(" "), ...(p.do === "build" && { slices: p.slices.split(",") }) }) }, ...(own && { step: name }) });
     if (own) this.tell(run, { is: "running", step: stepOf(name), since: this.now() });
   }
   heldBy(e) { return this.more.get("card").cards.saidOf(e); }

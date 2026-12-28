@@ -17,10 +17,13 @@ const child = (w, point, text) => new Promise((done) => { const c = spawn(proces
 
 describe("a card started from a phone", { concurrency: 4 }, () => {
 test("a worktree, its script, the agent and the card: each once, in that order", async () => {
-  const w = await world({}, (w) => w.script(`echo "$HERDR_BRANCH $PWD" >> "$HOME/script.log"; sleep 2.4`)), a = await w.asks();
+  const w = await world({}, (w) => w.script(`echo "$HERDR_BRANCH $PWD" >> "$HOME/script.log"; until [ -e "$HOME/go-on" ]; do sleep 0.05; done`)), a = await w.asks();
   w.e.on("run", () => { w.atRun = { ran: w.ran().length, owed: w.owed().length, file: w.text(), step: w.m.file().trim().split("\n").at(-1), lock: fs.readFileSync(`${w.h}/.herdr/starting/acme/ACM-14`, "utf8").split("\n") }; });
-  const r = await w.send(a), end = await w.end(a.n);
-  assert.deepEqual([r.is, r.step, typeof r.since], ["running", "setup", "number"]);
+  // The script goes on once the test lets it, so no answer hangs on how fast this Mac is.
+  const r = await w.send(a), at = await until(async () => { const x = await w.did(a.n); return x.step === "setup" && x; }, 15000);
+  assert.deepEqual([r.is, ["tree", "setup"].includes(r.step), typeof r.since, at.is, w.e.runs.length], ["running", true, "number", "running", 0]);
+  put(`${w.h}/go-on`, "");
+  const end = await w.end(a.n);
   assert.deepEqual([end.is, end.card, w.e.runs.length], ["in", "in", 1]);
   assert.deepEqual(w.ran(), [`task/acm-14-sign-in ${w.tree}`]);
   assert.equal(w.e.runs[0].cwd, w.tree);
@@ -29,7 +32,7 @@ test("a worktree, its script, the agent and the card: each once, in that order",
   assert.deepEqual(["status", "terminal", "tab", "worktree", "branch"].map(w.field), ["doing", end.session, w.e.runs[0].labels["herdr.tab"], w.tree.replace(w.h, "~"), "task/acm-14-sign-in"]);
   await until(() => w.who() === null && !w.owed().length);
   await until(() => w.m.events(w.l).at(-1)?.is === "in");
-  assert.deepEqual(w.m.events(w.l).map((e) => e.step ?? e.is).filter((x, i, l) => x !== l[i - 1]), ["begins", "in"]);
+  assert.deepEqual(w.m.events(w.l).map((e) => e.step ?? e.is).filter((x, i, l) => x !== l[i - 1]), [...(r.step === "tree" ? ["setup"] : []), "begins", "in"]);
   await until(() => !w.m.looked[0].unsure);
   assert.deepEqual(w.m.looked.map(({ what, how, item, unsure }) => [what, how, item, unsure]), [["card", "new", "ACM-14 Sign in", undefined]]);
   assert.ok(w.m.reads.sessions.by.get("acme").some((s) => s.id === end.session), "the session of a worktree made a moment ago is in its workspace");
@@ -50,7 +53,9 @@ test("in its folder, and carried on in its worktree; no lock and no line is left
 
 test("a changed message is what the agent gets, and a wrong one is none", async () => {
   const w = await world(), page = await w.page({ way: "folder" }), task = "Do it my way.\nAll of it.", text = textOf(partsFor(page, { task: sha(task) }));
-  assert.deepEqual([(await w.send({ text })).why, (await w.send({ text, task: "other" })).why], ["text", "text"]);
+  assert.equal((await w.send({ text, task: "other" })).why, "text");
+  const without = await w.send({ text: textOf(partsFor(page, { task: sha(task) })) }); // it says it was changed, and what it was changed to isn't there
+  assert.deepEqual([without.why, w.e.runs.length], ["text", 0]);
   let got = null;
   w.e.on("run", () => { for (const f of w.m.tasks()) if (!f.endsWith(".preset")) got = fs.readFileSync(`${w.m.dir}/tasks/${f}`, "utf8"); });
   assert.equal((await w.send({ text, task })).is, "in");
@@ -226,7 +231,7 @@ test("a window that starts the same card within the same 100 ms: one agent, 40 t
 });
 
 test("what Settings says of it", () => {
-  assert.equal(thingWordsOf({ what: "card", on: "implementer", item: "ACM-14 Sign in", how: "new" }), 'Started implementer on the card "ACM-14 Sign in" in a new worktree');
-  assert.equal(thingWordsOf({ what: "card", on: "implementer", item: "ACM-14 Sign in", how: "own" }), 'Carried on the card "ACM-14 Sign in" with implementer');
-  assert.equal(thingWordsOf({ what: "card", on: "implementer", item: "ACM-14 Sign in", how: "folder", unsure: true }), 'May have started implementer on the card "ACM-14 Sign in"');
+  assert.equal(thingWordsOf({ what: "card", on: "implementer", item: "ACM-14 Sign in", how: "new" }), "Started on “ACM-14 Sign in”: implementer, in a new worktree");
+  assert.equal(thingWordsOf({ what: "card", on: "implementer", item: "ACM-14 Sign in", how: "own" }), "Started on “ACM-14 Sign in”: implementer, to carry on in its worktree");
+  assert.equal(thingWordsOf({ what: "card", on: "implementer", item: "ACM-14 Sign in", how: "folder", unsure: true }), "May have started on “ACM-14 Sign in”: implementer");
 });
