@@ -249,7 +249,7 @@ test("the window, the assistant and another window at once, on 12 cards: one age
     assert.equal((await exec(`${MODS}/ws-switcher/bin/herdr-ws-once`, ["card", "who", "acme", `ACM-${i}`])).code, 1, "given back");
   }));
   assert.equal(heard.filter((x) => x === "started").length, 12);
-  assert.deepEqual(heard.filter((x) => !/^(started|It's being started (in Herdr's window|from the assistant)\.|Its agent runs already, started .*\.|An agent works on it already: Go to on the card shows it\.)$/.test(x)), []);
+  assert.deepEqual(heard.filter((x) => !/^(started|It's being started (in Herdr's window|from the assistant)\.|Its agent runs already(?: in t\d+-1)?, started .*\.|An agent works on it already: Go to on the card shows it\.)$/.test(x)), []);
 });
 
 // --- the assistant ---

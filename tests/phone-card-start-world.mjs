@@ -15,8 +15,10 @@ export const put = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false", ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
 export const TOLD = { runs: { tick: 60, slept: 3000, renew: 60000, ends: 400, coming: 500 }, owes: 200 };
 
+// The person's shell: zsh, as on a Mac, where there is one.
+const SHELL = ["/bin/zsh", "/bin/bash"].find((f) => fs.existsSync(f));
 // The Mac's part on a home that's there.
-export function part(h, { now, times, runs = {}, shell = "/bin/zsh" } = {}) {
+export function part(h, { now, times, runs = {}, shell = SHELL } = {}) {
   const m = mac(h, { ...(now && { now }), ...(times && { times: { answer: 2000, early: 300, looks: 1500, each: 50, ...times } }) }), log = (...a) => m.logs.push(a.join(" "));
   m.reads.papers.bin = `${h}/spec.js`;
   const goesOn = new GoesOn({ reads: m.reads, starts: m.starts, start: m.start, home: h }), cards = new CardStarts({ reads: m.reads, starts: m.starts, goesOn, home: h, appHome: `${h}/.config/herdr-app`, log, times: { answer: 20000 } });

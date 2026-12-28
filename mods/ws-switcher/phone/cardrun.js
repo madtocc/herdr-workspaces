@@ -174,8 +174,12 @@ export class CardRuns {
     this.gone(dir);
     return { code: late || !(good || over.code !== 0) ? null : over.code, late, text };
   }
-  // Again when it isn't empty after all: a tail may put its file there in between.
-  gone(at) { try { fs.rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 }); } catch (e) { this.log("what a card's start left:", e?.code ?? e?.name); } }
+  // Again when it isn't empty after all: a tail may put its file there in between, and not every Node looks into the folder anew by itself.
+  gone(at) {
+    for (let more = 5; ; more--) {
+      try { return fs.rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 }); } catch (e) { if (!more) return this.log("what a card's start left:", e?.code ?? e?.name); }
+    }
+  }
 
   // --- what outlives this program ---
 
