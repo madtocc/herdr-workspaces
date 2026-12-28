@@ -636,6 +636,9 @@ no agent is needed, and you read the draft before it's saved.
   one runs in each workspace as that workspace's own, a workspace's own of the
   same name replaces it there, and its switch turns it off for one workspace
   alone. `github * issue opened` watches every repo of the workspace it runs in.
+- **Pause them for a while**: Pause in the header stops everything a workspace's
+  automations start by themselves, for an hour, until the morning or until you
+  resume. Each switch stays as it was, and nothing runs late afterwards.
 - **A check first**: a command that runs before the agent, so no agent starts
   when there's nothing to do. It runs only once you've allowed it.
 - **Keep running**, in Settings > Automations: a background process herdr-core

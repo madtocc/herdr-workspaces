@@ -109,6 +109,11 @@
   <rect x="150" y="44" width="980" height="52" rx="0" fill="#222328"/><rect x="150" y="96" width="980" height="1" rx="0" fill="#303237"/>
   <g transform="translate(170 62) scale(0.6667)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12z"/></g>
   <text x="196" y="76" fill="#e8e9eb" font-size="15" font-weight="600">Automations</text><text x="295" y="76" fill="#7d8089" font-size="13">for Acme</text>
+  <!-- Pause: everything this workspace's automations start by themselves, for a while -->
+  <rect x="988.5" y="56.5" width="94" height="27" rx="7" fill="none" stroke="#2f3137"/>
+  <g transform="translate(999 63.5) scale(0.5417)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></g>
+  <text x="1018" y="74.5" fill="#e8e9eb" font-size="12.5">Pause</text>
+  <g transform="translate(1060 64) scale(0.5)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>
   <!-- Close: the Files dialog's × (26px icon button), where the header said "Esc" -->
   <g transform="translate(1096 63) scale(0.5833)" fill="none" stroke="#a5a8ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g>
   <rect x="150" y="97" width="268" height="659" rx="0" fill="#17181b"/><rect x="418" y="97" width="1" height="659" rx="0" fill="#303237"/>

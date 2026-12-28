@@ -36,6 +36,9 @@
 // the file is written); one that came another way shows Allow this check (or script). A toast
 // about one automation opens the screen on it (props.pick, from the switcher); opened with no
 // props (a toast about several, a key), it goes to an automation that's waiting to be allowed.
+// Pause, in the header, holds everything this workspace's automations would start by themselves: for an hour,
+// until the morning or until Resume, which takes its place with the pause's end. It writes the workspace's pause
+// file (pausefacts.js) and no automation's, so each switch stays as it is; Run now still starts one.
 // A shell run's Log opens History on it (through the bell's "open" ask, which the switcher drains).
 //
 // Account (Details, an agent run whose agent is Claude, Codex or Antigravity with more than one account in
@@ -61,6 +64,7 @@ import * as fs from "fs/promises";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { autosDraw, autoKey } from "./autolistfacts.js";
 import { modelsDraw } from "./modellistfacts.js";
+import { PAUSE_FILE, readPause, pauseText, pausedNow, inPause, pauseTo, resumeNow, lookFrom, pauseChoices, endTime, pausedWords } from "./pausefacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 const trashName = () => (window()?.platform === "windows" ? "Recycle Bin" : "Trash");
 
@@ -320,6 +324,11 @@ export default class Automations extends View {
         cx.notify();
       });
     }
+    this.pauseOpen = false;   // Pause's menu is open
+    this.pausing = false;     // the pause is being written
+    this.pauseFailed = null;  // why it couldn't be, until the next press on it
+    // A pause ends by the clock: the header and the rows are drawn again when it does.
+    if (!checking()) cx.timer.every(5000, (cx) => { if (this.drewPaused !== undefined && this.drewPaused !== pausedNow(this.pause(), Date.now())) cx.notify(); });
     this.sel = null;  // { scope: "workspace" | "global", name, isNew }
     this.snap = null; // what was loaded: { text, file, name, description, when, agent, model, effort, folder, check, card, enabled, off, offHere, body }
     // enabled: as its file says. offHere (a global one): off in this workspace, by its file's `off:` line.
@@ -423,6 +432,59 @@ export default class Automations extends View {
 
   def() { return defOf(this.workspace) ?? nowhere(); }
   none() { return !defOf(this.workspace); }
+  // This workspace's pause (pausefacts.js), the one going on or the last one.
+  pause() { return defOf(this.workspace)?.paused ?? null; }
+
+  // Paused until `until` (null: until Resume), or resumed (undefined). The file as it is now is what's changed; the
+  // def follows at once here, and from the file everywhere else.
+  setPause(until, cx) {
+    const def = this.def();
+    this.pauseOpen = false;
+    if (def.none || this.pausing) { cx.notify(); return; }
+    this.calm();
+    this.pausing = true; this.pauseFailed = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const file = `${def.dir}/${PAUSE_FILE}`, old = await readTextFile(file), now = Date.now(), was = readPause(old);
+        const next = until === undefined ? resumeNow(was, now) : pauseTo(was, until, now);
+        if (next && next !== was) await writeTextFile(file, pauseText(next), old);
+        setShared("workspaces.defs", (shared("workspaces.defs") ?? []).map((d) => (d.id === def.id ? { ...d, paused: next } : d)));
+      } catch (e) { this.pauseFailed = `Couldn't ${until === undefined ? "resume" : "pause"}: ${message(e)}`; }
+      this.pausing = false;
+      cx.notify();
+    });
+  }
+  // The header's right end: Pause with its menu, or the pause's end and Resume. Nothing with no workspace shown, or
+  // with no automation to pause.
+  pauseBar(t, def, any) {
+    if (def.none) return null;
+    const now = Date.now(), p = this.pause(), paused = pausedNow(p, now);
+    if (!paused && !any && !this.pauseFailed) return null;
+    const button = (id, press) => h_flex().id(id).h(28).px(11).gap(6).flex_none().items_center().rounded(7).border_1().border_color(t.input).text_size(12.5)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).when(this.pausing, (el) => el.opacity(0.5))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => press(cx));
+    const icon = (color) => svg("mods/ws-agents/pause.svg").size(13).flex_none().text_color(color);
+    const failed = this.pauseFailed && div().id("a-pause-failed").min_w(0).truncate().text_size(12).text_color(t.blocked).tooltip(this.pauseFailed).child(this.pauseFailed);
+    if (paused) return h_flex().min_w(0).gap(8).items_center()
+      .when(Boolean(failed), (el) => el.child(failed))
+      .child(h_flex().id("a-paused").flex_none().gap(7).items_center().text_size(12.5).text_color(t.working)
+        .tooltip(`Nothing here starts by itself${p.until === null ? "" : ` until ${endTime(p.until, now)}`}. Run now still works, and each switch stays as it is.`)
+        .child(icon(t.working)).child(pausedWords(p, now)))
+      .child(button("a-resume", (cx) => this.setPause(undefined, cx)).tooltip("They carry on from now. What came due meanwhile doesn't run late").child("Resume"));
+    const menu = v_flex().id("a-pause-menu").w(262).mt(4).p(5).rounded(9).shadow_md().border_1().border_color(t.input).bg(t.popover).text_color(t.foreground).text_size(13)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .children(pauseChoices(now).map((c) => h_flex().id(`a-pause-${c.id}`).h(32).px(9).gap(10).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.setPause(c.until, cx))
+        .child(div().flex_1().child(c.label))
+        .when(c.until !== null, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(endTime(c.until, now))))));
+    return h_flex().min_w(0).gap(8).items_center()
+      .when(Boolean(failed), (el) => el.child(failed))
+      .child(Popup.new("a-pause-popup", button("a-pause", (cx) => { this.pauseOpen = !this.pauseOpen; this.pauseFailed = null; cx.notify(); })
+        .when(!this.pauseOpen, (el) => el.tooltip("Pause everything that starts by itself here"))
+        .child(icon(t.muted)).child("Pause").child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted)))
+        .anchor("top_right").when(this.pauseOpen, (el) => el.content(menu)));
+  }
   // A new one shows only the Describe box until it's drafted or you choose to fill it in.
   blank() { return Boolean(this.sel?.isNew && !this.drafted && !this.manual); }
   askState() { return this.blank() ? this.askIn : this.changeIn; }
@@ -497,6 +559,7 @@ export default class Automations extends View {
       cx.notify();
       return;
     }
+    if (this.pauseOpen) { this.pauseOpen = false; cx.notify(); return; }
     // Stop asking about a run that has ended by itself: its pair isn't drawn, so there's no question left.
     if (this.stopping && !this.stopAsks()) this.stopping = null;
     // Delete, Stop or Overwrite asking: Esc, or Cmd/Ctrl+W, takes the question back and the dialog stays.
@@ -1409,13 +1472,17 @@ export default class Automations extends View {
   render() {
     const t = theme();
     const def = this.def();
+    const bar = this.pauseBar(t, def, this.list().length > 0);
+    const p = this.pause(), paused = !def.none && pausedNow(p, Date.now());
+    this.drewPaused = paused;
     const shell = v_flex().id("automations").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_size(13).text_color(t.foreground)
       // A press anywhere takes the closing question back (the ×, Go to and Log keep theirs, so a second click goes),
       // and Delete's and Stop's (their pairs keep theirs). Not while deleting.
       .on_mouse_down("left", (_e, cx) => {
         const armed = !this.busy && (this.confirming || this.stopping || this.overwriting || this.dropAsk);
-        if (!this.leaveAsk && !armed) return;
+        if (!this.leaveAsk && !armed && !this.pauseOpen) return;
         this.leaveAsk = null;
+        this.pauseOpen = false;
         if (armed) { this.confirming = false; this.stopping = null; this.overwriting = false; this.dropAsk = null; }
         cx.notify();
       })
@@ -1440,6 +1507,7 @@ export default class Automations extends View {
         .child(div().text_size(15).font_semibold().child("Automations"))
         .child(div().text_size(12.5).text_color(t.dim).child(def.none ? "for every workspace" : `for ${def.name}`))
         .child(div().flex_1())
+        .when(Boolean(bar), (el) => el.child(bar))
         // Close, the Files dialog's icon button: Esc's guarded close (unsaved edits ask first).
         .child(div().id("a-close").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
           .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -1463,11 +1531,11 @@ export default class Automations extends View {
         : `Off in ${def.name}. Click to turn it on here`)
       .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(a, cx); })
       .child(h_flex().w(26).h(15).p(2).rounded_full().items_center()
-        .bg(a.enabled ? t.accent : t.input).when(a.enabled, (el) => el.justify_end())
+        .bg(a.enabled ? t.accent : t.input).when(a.enabled, (el) => el.justify_end()).when(paused && a.enabled, (el) => el.opacity(0.5))
         .child(div().size(11).rounded_full().bg(t.background)));
     const item = (a) => {
       const on = this.same(a);
-      const dot = a.error || (a.allowed === false && a.enabled) ? t.blocked : a.enabled ? t.done : t.dim;
+      const dot = a.error || (a.allowed === false && a.enabled) ? t.blocked : a.enabled && !paused ? t.done : t.dim;
       // A script: a terminal icon in the dot's place, the same colours.
       const mark = a.run === "shell" ? svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(dot) : div().size(7).flex_none().rounded_full().bg(dot);
       // Its newest run, while that's working, waiting on you, running or queued. (A replaced one doesn't run here.)
@@ -1498,7 +1566,7 @@ export default class Automations extends View {
             .tooltip(a.error ? `Won't run: ${a.error}` : a.summary)
             .child(a.error ? "Won't run: open it to see why" : a.summary)))
         .child(div().flex_none().text_size(11).text_color(busy === "working" || busy === "running" ? t.working : busy === "queued" ? t.dim : busy || look || a.allowed === false ? t.blocked : t.dim)
-          .child(busy ?? (a.allowed === false ? "allow?" : !a.enabled ? "off" : look ?? (a.next ? shortTime(a.next) : ""))))
+          .child(busy ?? (a.allowed === false ? "allow?" : !a.enabled ? "off" : look ?? (a.next && !(paused && inPause(p, a.next)) ? shortTime(a.next) : ""))))
         .child(toggle(a));
     };
     // The ready-made ones nobody has made yet, here or for every workspace.
@@ -1578,7 +1646,10 @@ export default class Automations extends View {
     const dirty = this.dirty();
     const w = parseWhen(this.whenIn.value());
     const kind = w.kind === "error" ? null : kindOf(w);
-    const next = w.kind === "every" ? (saved && !dirty ? saved.next : null) : nextAt(w, Date.now());
+    // While paused, the first time after the pause (none while it has no end).
+    const held = this.pause(), from = lookFrom(held, Date.now());
+    const later = from === null ? null : w.kind === "every" ? (saved && !dirty ? saved.next : null) : nextAt(w, from);
+    const next = later && pausedNow(held, Date.now()) && inPause(held, later) ? null : later;
     const drafting = this.drafting === sel;
     const blank = this.blank();
     const ask = this.askState();
