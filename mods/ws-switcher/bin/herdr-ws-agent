@@ -59,6 +59,10 @@
 # inline --settings; with a --settings file, or settings that already name
 # additionalDirectories, they stay --add-dir.
 #
+# It also asks in a folder it's started in for the first time. In an hc helper's terminal
+# nobody would see that, so there it's answered beforehand, for the folders of the
+# workspaces and nothing else (claudetrust.js, beside this script's folder).
+#
 # The instructions are the workspace's AGENTS.md (or its "instructions" file)
 # without HTML comments; an empty one adds nothing. Inside a workspace a last
 # line says how to leave work for later (herdr-ws-run --add), when that's on PATH.
@@ -1574,4 +1578,10 @@ hooked=
 [ -n "$hooks$agynote" ] && hooked=hooked
 findagent "$agent" || exit 127
 noteparent "$agent" "${last%.md}" "$hooked"
+# Claude asks whether to trust a folder it doesn't know yet, and a helper would stand there with nobody looking. In a
+# workspace's own folders that's answered beforehand (claudetrust.js), and nowhere else; whatever's odd, Claude asks.
+trusts=$(dirname "$self")/../claudetrust.js
+if [ "$name" = claude ] && [ -z "$oneshot" ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -n "${HC_TERMINAL_SOCKET:-}" ] && [ -r "$index" ] && [ -r "$trusts" ] && command -v hc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+  hc get "$HC_TERMINAL_ID" --json </dev/null 2>/dev/null | node "$trusts" "$index" "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" "$cwd" "$@" >/dev/null 2>&1 || :
+fi
 exec "$agent" "$@"
