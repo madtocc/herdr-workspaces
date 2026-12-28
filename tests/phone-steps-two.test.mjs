@@ -100,14 +100,15 @@ async function tests() {
   test("the card goes away, or becomes a link out of the workspace, right after: nothing of what's there now is told", async (t) => {
     const real = fs.renameSync, out = `${h}/elsewhere.md`;
     fs.writeFileSync(out, TEXT.replace("Step 0", "Secret"));
-    for (const then of [() => fs.rmSync(file), () => { fs.rmSync(file); fs.symlinkSync(out, file); }]) {
+    for (const [then, said] of [[() => fs.rmSync(file), { is: "gone" }], [() => { fs.rmSync(file); fs.symlinkSync(out, file); }, { error: "not_there" }]]) {
       fs.rmSync(file, { force: true });
       fs.writeFileSync(file, TEXT);
       let done = false;
       t.mock.method(fs, "renameSync", (a, b) => { real(a, b); if (!done) { done = true; setTimeout(then, 5); } });
       let r;
       try { r = await step({ n: 3 }); } finally { t.mock.restoreAll(); }
-      assert.deepEqual(r, { is: "gone" });
+      assert.deepEqual([r, did.length], [said, 1]);
+      did = [];
     }
     fs.rmSync(file, { force: true });
   });

@@ -23,6 +23,7 @@ import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
 import { Cards } from "./cards.js";
 import { Board } from "./board.js";
+import { NoteRead } from "./noteread.js";
 import { Files } from "./files.js";
 import { Changes } from "./changes.js";
 import { Strays } from "./strays.js";
@@ -60,6 +61,7 @@ export class Reads {
     this.histread = new HistRead({ home, node, ties: this.ties, on: () => this.history.on(), followed: () => this.history.followed(), onChange: () => this.history.look(), onDoubt: (codex) => { this.holds.again(codex); setImmediate(() => this.moved()); }, log, ...reading });
     this.history = new History({ gate: this.gate, homes: this.homes, ties: this.ties, sessions: this.sessions, reading: this.histread, features: () => this.features(), ready: () => this.ready(), mistake: (def) => this.settings.mistake(def), log });
     this.board = new Board({ reads: this, home });
+    this.notes = new NoteRead({ reads: this, watched: () => Boolean(this.watcher) });
     this.names = new Names({ sessions: this.sessions, papers: this.papers });
     this.chats = new Chats({ gate: this.gate, homes: this.homes, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, history: this.history, ready: () => this.ready(), home, node, log, reading: chats });
     this.chatlive = this.chats.lives = new ChatLives({ gate: this.gate, ties: this.ties, holds: this.holds, sessions: this.sessions, engine: this.engine, chats: this.chats, home, log });
@@ -71,7 +73,7 @@ export class Reads {
     this.gate.settle = () => this.ready();
     this.gate.running = () => this.engine.state === "running";
     this.gate.paper = (id) => this.papers.elsewhere(id);
-    this.gate.onOff((on) => { this.cards.only(on); this.papers.look(); this.moved(); if (!this.on) this.awake.compare(); });
+    this.gate.onOff((on) => { this.cards.only(on); this.notes.only(on); this.papers.look(); this.moved(); if (!this.on) this.awake.compare(); });
     this.files = new Files({ home, appHome, homes: this.homes, gate: this.gate, engine: this.engine, sessions: this.sessions, papers: this.papers, chats: this.chats, mistake: (def) => this.settings.mistake(def), log });
     this.changes = new Changes({ home, gate: this.gate, files: this.files, log });
     this.files.bytes.from("chat", (args, on, phone) => this.chats.picture(args, on, phone));
@@ -152,6 +154,7 @@ export class Reads {
     this.needs.forget();
     this.cards.forget();
     this.board.forget();
+    this.notes.forget();
     this.histread.stop();
     this.history.forget();
     this.chats.stop();
@@ -191,6 +194,7 @@ export class Reads {
     this.cards.touch(ws);
     if (!this.on) return void this.needs.cards.delete(ws); // kept open for alerts: what else they need awake.touch() knows
     this.settings.file(f);
+    if (/^[^/]+\/notes(\/[^/]*\.md)?$/.test(f)) this.notes.changed(ws);
     clearTimeout(this.touched.get(ws));
     this.touched.set(ws, setTimeout(() => {
       this.touched.delete(ws);
@@ -251,6 +255,7 @@ export class Reads {
       this.was[what] = text;
     }
     this.board.look();
+    this.notes.look();
     if (!this.homes.looking) this.homes.look();
     this.papers.look();
     this.settings.look();

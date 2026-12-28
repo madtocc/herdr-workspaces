@@ -11,13 +11,14 @@
 // the same press again from another one with its number. The number is part of each, so the same word looks different in
 // every press. by: what else finding or finishing it takes, keys and ids only. look: what the page Phone may say of it
 // ({ on, how, … }), never a text; the name of a project or a group in it (item) isn't written down here. void: it never came or was stopped before it wrote, and can't count any more. same: it was
-// so already. One that was begun and has no second line is judged by the files, by whoever knows its kind. Lines go after 30 days.
+// so already. One that was begun and has no second line is judged by the files, by whoever knows its kind. Lines go after 30 days,
+// or as many as whoever makes such a list says (makes.js).
 
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { read, write } from "./book.js";
 
-const DAYS = 30 * 24 * 3600000;
+const DAY = 24 * 3600000;
 const ACT = /^[0-9a-f]{16}$/;
 // What the page Phone hears of already when it's begun: whether it runs shows only seconds later.
 const RUNS = ["start", "continue"];
@@ -31,7 +32,7 @@ const keyOf = ({ phone, act }) => `${phone} ${act}`;
 
 export class Presses {
   // phones(): the list. gate.looked: what phones did, for the page Phone. ready(x): until the files can be asked for the value of one.
-  constructor({ file, gate, phones = () => [], now = Date.now, log = () => {}, ready = async () => {} }) { Object.assign(this, { file, gate, phones, now, log, ready, acts: null, judges: new Map() }); }
+  constructor({ file, gate, phones = () => [], now = Date.now, log = () => {}, ready = async () => {}, days = 30 }) { Object.assign(this, { file, gate, phones, now, log, ready, days, acts: null, judges: new Map() }); }
 
   // fn(entry), at once: how the files say that one of this kind ended: { is: "in" | "never" | "unsure", now, later }, now: the
   // value as it stands, later: it's asked again, so there's nothing to note yet. The entry has only fingerprints: is(entry, "to", value) says whether that was it.
@@ -46,7 +47,7 @@ export class Presses {
     try { this.sift(acts); } catch (e) { this.log("the old presses:", e?.code ?? e?.name); }
     return (this.acts = acts);
   }
-  // Those over 30 days old go, also while the program runs on. What stays is written as the file has it: what's known here
+  // Those that are too old go, also while the program runs on. What stays is written as the file has it: what's known here
   // says more than may stand there (a project's name).
   tidy() {
     const acts = this.known();
@@ -54,7 +55,7 @@ export class Presses {
     this.sift(this.lines());
     for (const [k, x] of acts) if (!x.going && this.old(x)) acts.delete(k);
   }
-  old(x) { return this.now() - x.at > DAYS; }
+  old(x) { return this.now() - x.at > this.days * DAY; }
   lines() {
     const acts = new Map();
     for (const l of (read(this.file)?.toString("utf8") ?? "").split("\n")) {

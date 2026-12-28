@@ -1,7 +1,7 @@
 // boardplan.js: how the board reads its cards and plans a build, as rules `node` can test, so the board
 // (ws-board) and Specs (ws-specs) count "Build N slices…" by one rule. ws-specs holds a byte copy, with
 // copies of the files this imports (buildfacts.js, parentfacts.js, idfacts.js); the sync script checks them.
-// It imports only those and slicetable.js (a spec card's Slices table); `home` is passed in where a path needs it.
+// It imports only those, slicetable.js (a spec card's Slices table) and cardfields.js (front matter); `home` is passed in where a path needs it.
 //
 // - cardFromText(): a card file as the board reads it (front matter `key: value` lines and a body).
 // - boardOf(): a workspace's columns, prefix, agent and start and finish columns.
@@ -12,6 +12,7 @@
 
 import { buildPlan, buildKindOf, repoOfPlace, colLabel, andList } from "./buildfacts.js";
 import { sliceRows, terminalFits } from "./slicetable.js";
+import { split, unquote, field } from "./cardfields.js";
 
 export const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 
@@ -30,26 +31,9 @@ export function boardOf(def) {
   };
 }
 
-// --- task files: front matter (simple `key: value` lines) and a markdown body ---
+// --- task files: front matter (cardfields.js) and a markdown body ---
 
-export function split(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/.exec(text);
-  if (!m) return { head: [], body: text };
-  return { head: m[1] ? m[1].split(/\r?\n/) : [], body: text.slice(m[0].length) };
-}
-
-export function unquote(raw) {
-  const v = raw.trim();
-  if (v.startsWith('"')) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
-  if (v.startsWith("'")) return v.slice(1, v.endsWith("'") ? -1 : undefined).replace(/''/g, "'");
-  const hash = v.search(/\s#/);
-  return (hash >= 0 ? v.slice(0, hash) : v).trim();
-}
-
-export function field(head, key) {
-  const line = head.find((l) => l.startsWith(`${key}:`));
-  return line === undefined ? null : unquote(line.slice(key.length + 1));
-}
+export { split, unquote, field };
 
 // A card's decisions: `adrs: [api/ADR-0005, acme/ADR-0001]` (or one id, or ids apart by commas).
 export function adrsOf(head) {

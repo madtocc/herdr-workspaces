@@ -69,6 +69,8 @@ const named = (e) => text(e.name) || "A phone";
 export const faceWord = (kind) => (kind === "android" ? "a fingerprint" : "Face ID");
 const faces = (phones) => { const m = new Map((Array.isArray(phones) ? phones : []).map((p) => [p?.id, p?.kind])); return (id) => faceWord(m.get(id)); };
 
+// A note by its first line; one without words has none.
+const noteWords = (on) => (on ? `the note “${on}”` : "a note");
 // What one line of did.json says, or null for a kind this version doesn't know.
 function didWords(e) {
   const on = String(e.on ?? ""), quoted = `“${on}”`, thing = e.of === "decision" ? "decision" : "spec", n = Number(e.count) || 1;
@@ -89,6 +91,14 @@ function didWords(e) {
         default: return null;
       }
     }
+    case "card_new": return `Added the card ${quoted}`;
+    case "card_set": return `Changed the card ${quoted}`;
+    case "card_move": return `Moved the card ${quoted}`;
+    case "card_drop": return `Deleted the card ${quoted}`;
+    case "note_new": return `Wrote ${noteWords(on)}`;
+    case "note_set": return `Changed ${noteWords(on)}`;
+    case "note_drop": return `Deleted ${noteWords(on)}`;
+    case "note_card": return `Made the card ${quoted} of a note`;
     case "back": return `Sent what didn't work in ${quoted} to its agent`;
     case "question": return `Answered a question in ${on}${e.by === "alert" ? ", from an alert" : ""}`;
     case "accept": return `Accepted the ${thing} ${quoted}`;

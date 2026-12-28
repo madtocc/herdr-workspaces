@@ -117,3 +117,52 @@ test("the dialog: steps changed here and on the phone, so it stays open with wha
   assert.ok(screen.control("task-save"));
   assert.match(screen.control("bodyInput").words, /Open the sign-in page/);
 });
+
+test("the rest of the text changed in the file and here: refused; the same on both sides, or only here, isn't", () => {
+  const body = "Buy milk.\n\n## To try\n\n- [ ] Look\n\n## Slices\n\n| Slice | Status |\n|---|---|\n| S1 | todo |\n\n## Notes\n\n- one", phone = body.replace("Buy milk.", "Buy milk.\n\nThree lines from the phone.");
+  assert.deepEqual(save(body, body.replace("milk", "milk and eggs"), phone), { error: "text" });
+  assert.deepEqual(save("Buy milk.", "Buy eggs.", "Buy bread."), { error: "text" });
+  assert.deepEqual(save(body, phone, phone), { body: phone });
+  assert.deepEqual(save(body, phone, body), { body: phone });
+  // Line ends and empty lines don't count.
+  assert.deepEqual(written(body, body.replace("milk", "eggs"), `${body.replace("milk.\n", "milk.\n\n")}\n`.replace(/\n/g, "\r\n")), { body: body.replace("milk", "eggs") });
+  // Only a step or a row edited here: the file's text stays, with them in it.
+  assert.deepEqual(written(body, body.replace("- [ ] Look", "- [ ] Look twice"), phone), { body: phone.replace("- [ ] Look", "- [ ] Look twice") });
+  assert.deepEqual(written(body, body.replace("S1 | todo", "S1 | done"), phone), { body: phone.replace("S1 | todo", "S1 | done") });
+  assert.deepEqual(written(body, body.replace("- [ ] Look", "- [ ] Look twice").replace("S1 | todo", "S1 | done"), phone), { body: phone.replace("- [ ] Look", "- [ ] Look twice").replace("S1 | todo", "S1 | done") });
+  assert.deepEqual(save(body, body.replace("- [ ] Look", "- [ ] Look twice"), phone.replace("[ ] Look", "[x] Look")), { error: "totry" });
+});
+
+test("text changed here and in the file in two places that don't touch: both are kept", () => {
+  const body = `Buy milk.\n\nThen bread.\n\n${STEPS}\n\n## Notes\n\n- one`, mine = body.replace("milk", "eggs");
+  // An agent logs under ## Notes, ticks a step and is done with its slice meanwhile.
+  assert.deepEqual(save(body, mine, `${body}\n- two`), { body: `${mine}\n- two` });
+  assert.deepEqual(save(body, mine, `${body.replace("[ ] Open", "[x] Open")}\n- two\n`), { body: `${mine.replace("[ ] Open", "[x] Open")}\n- two` });
+  assert.deepEqual(save(body, `${body}\n- mine`, body.replace("milk", "eggs")), { body: `${mine}\n- mine` });
+  assert.deepEqual(save(body, body.replace("- one", "- one and more"), `New first line.\n\n${body}`), { body: `New first line.\n\n${body.replace("- one", "- one and more")}` });
+  // They touch: the same line, the next one, only an empty line between, both at the end.
+  assert.deepEqual(save(body, mine, body.replace("milk", "bread")), { error: "text" });
+  assert.deepEqual(save(body, mine, body.replace("Then bread", "Then rolls")), { error: "text" });
+  assert.deepEqual(save(body, `${body}\n- mine`, `${body}\n- two`), { error: "text" });
+  // Nothing of either side goes missing, whatever is changed: a line made anew, taken out, or put in.
+  let n = 0, kept = 0;
+  const next = (max) => (n = (n * 1103515245 + 12345) % 2147483648) % max;
+  const turn = (lines, who) => { const at = next(lines.length), way = next(3), out = [...lines]; out.splice(at, way === 0 ? 0 : 1, ...(way === 2 ? [] : [`${who} ${n}`])); return { out, gone: way === 0 ? null : lines[at] }; };
+  for (let i = 0; i < 20000; i++) {
+    const lines = Array.from({ length: 3 + next(8) }, (_, k) => (next(4) ? `line ${k}` : "")), a = turn(lines, "mine"), b = turn(lines, "theirs"), r = save(lines.join("\n").trim(), a.out.join("\n").trim(), b.out.join("\n").trim());
+    if (r.error) continue;
+    const has = r.body.split("\n");
+    for (const l of [...a.out, ...b.out].filter((l) => /^(mine|theirs)/.test(l))) assert.ok(has.includes(l), JSON.stringify([lines, a.out, b.out, r]));
+    for (const l of lines.filter((l) => l.trim() && l !== a.gone && l !== b.gone)) assert.equal(has.filter((x) => x === l).length, 1, JSON.stringify([lines, a.out, b.out, r]));
+    if (a.gone?.trim() && b.gone?.trim() && a.gone !== b.gone) for (const g of [a.gone, b.gone]) assert.ok(!has.includes(g), JSON.stringify([lines, a.out, b.out, r]));
+    kept++;
+  }
+  assert.ok(kept > 3000, String(kept));
+});
+
+test("the dialog: its text changed here and in the file, so it stays open with what was typed", async () => {
+  const theirs = CARD.replace("Sign-in page.", "Sign-in page, from the phone."), screen = await saved(CARD, theirs, word(CARD));
+  assert.equal(screen.file(FILE), file(theirs));
+  assert.match(screen.text, /Couldn't save: ACM-12's text changed while it was open: reopen it/);
+  assert.match(screen.control("bodyInput").words, /The sign-in page/);
+});

@@ -135,7 +135,7 @@ import {
 import { OFF_NOTE, everyNext } from "./featuregate.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
-import { withFields } from "./cardfields.js";
+import { split, field, parentOf, withFields } from "./cardfields.js";
 import { cantBuild } from "./nobuildfacts.js";
 import { outcomeOf } from "./notif.js";
 import { parseSecretEnv, parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
@@ -258,7 +258,7 @@ export async function exists(path) {
 
 // --- copies of ws-board's (mods can't import across folders): keep them in step ---
 
-export { withFields };
+export { split, field, withFields };
 
 const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 // Today's date where you are (toISOString would give UTC's).
@@ -282,30 +282,6 @@ export function boardOf(def) {
     start: pick(b.start ?? "doing", columns[Math.min(2, columns.length - 1)]),
     finish: pick(b.finish ?? "review", columns[columns.length - 1]),
   };
-}
-
-export function split(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/.exec(text);
-  if (!m) return { head: [], body: text };
-  return { head: m[1] ? m[1].split(/\r?\n/) : [], body: text.slice(m[0].length) };
-}
-
-function unquote(raw) {
-  const v = raw.trim();
-  if (v.startsWith('"')) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
-  if (v.startsWith("'")) return v.slice(1, v.endsWith("'") ? -1 : undefined).replace(/''/g, "'");
-  const hash = v.search(/\s#/);
-  return (hash >= 0 ? v.slice(0, hash) : v).trim();
-}
-
-export function field(head, key) {
-  const line = head.find((l) => l.startsWith(`${key}:`));
-  return line === undefined ? null : unquote(line.slice(key.length + 1));
-}
-
-// A card file's parent: as the board reads it, or null.
-function parentOf(text) {
-  return typeof text === "string" ? field(split(text).head, "parent") || null : null;
 }
 
 // The next free card ID, the board's rule (idfacts.js): one more than the highest PREFIX-n in the folder,

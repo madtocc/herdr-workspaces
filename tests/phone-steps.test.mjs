@@ -169,3 +169,18 @@ test("Settings, Phone: several ticks on one card within five minutes are one row
   assert.deepEqual(words(), ["Sent what didn't work in “ACM-12 Bills” to its agent", "Sent what didn't work in “ACM-12 Bills” to its agent", "Took back that a step of “ACM-12 Bills” didn't work", "Marked a step of “ACM-12 Bills” as not working", "Unticked a step of “ACM-12 Bills”", "Ticked a step of “ACM-13”", "Ticked a step of “ACM-12 Bills”", "Ticked a step of “ACM-12 Bills”", "Ticked 3 steps of “ACM-12 Bills”"]);
   list.stop();
 });
+
+test("switched off, or the phone removed, right after the write: the row for Settings is there, and it isn't said to be in", async (t) => {
+  const real = fs.renameSync;
+  for (const [late, on] of [[0, () => { gone = "removed"; }], [10, () => { gone = "removed"; }], [0, () => fs.writeFileSync(`${h}/off.json`, '["acme"]')]]) {
+    put(TEXT);
+    did = [];
+    t.mock.method(fs, "renameSync", (a, b) => { real(a, b); if (b.endsWith("/ACM-12.md")) { if (late) setTimeout(on, late); else on(); } });
+    const r = await step({ n: 1, do: "failed", pics: [PIC] });
+    t.mock.restoreAll();
+    gone = null;
+    fs.writeFileSync(`${h}/off.json`, "[]");
+    assert.deepEqual([r.error, did.map((x) => [x.what, x.how, x.card]), sent.length > 0], ["not_there", [["step", "failed", "ACM-12"]], true]);
+    assert.match(text(), /didn't work/i);
+  }
+});

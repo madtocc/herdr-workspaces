@@ -186,26 +186,52 @@ export function closedRows(text, fields, columns) {
 }
 
 // The body the task dialog saves when its notes were edited. The dialog holds the body as it was when it opened; an
-// agent's spec start or spec done may have written the card's Slices table since, and a phone (or an agent) its
-// ## To try steps. opened: the body the dialog opened with; edited: the dialog's body now; current: the card's body
-// read at the save. For each of the two, on its own:
-// - The file's wins when the person left it as it opened: the file's section goes into the body.
-// - The person's when the file's didn't change.
-// - Both changed: { error: "slices" } or { error: "totry" } (nothing is saved; the dialog says to reopen it).
+// agent's spec start or spec done may have written the card's Slices table since, a phone (or an agent) its
+// ## To try steps, and either of them the rest of its text. opened: the body the dialog opened with; edited: the
+// dialog's body now; current: the card's body read at the save. For each of the three, on its own:
+// - The file's wins when the person left it as it opened.
+// - The person's when the file's didn't change, or says the same by now.
+// - Both changed: { error: "slices" }, { error: "totry" } or { error: "text" } (nothing is saved; the dialog says to reopen
+//   it). But text changed in two places that don't touch is no clash: both changes are kept.
 // { body } or { error }.
 export function bodyToSave({ opened = "", edited = "", current = "" } = {}) {
-  let body = edited;
-  const o = slicesSection(opened), e = slicesSection(edited), c = slicesSection(current);
-  if (o !== c && e !== c) {
-    if (e !== o) return { error: "slices" };
-    body = withSlicesSection(body, c);
+  const both = (of) => { const [o, e, c] = [opened, edited, current].map(of); return o !== c && e !== c && e !== o; };
+  if (both(slicesSection)) return { error: "slices" };
+  if (both(tryText)) return { error: "totry" };
+  if (both(restText)) {
+    const body = apart(opened, edited, current);
+    return body === null ? { error: "text" } : { body };
   }
-  const was = tryText(opened), here = tryText(edited), now = tryText(current);
-  if (was !== now && here !== now) {
-    if (here !== was) return { error: "totry" };
-    body = withTrySections(body, current);
-  }
+  // Into one of the two whole texts go the sections of the other one, where they're the ones that count.
+  const theirs = restText(opened) !== restText(current) && restText(edited) !== restText(current);
+  let body = theirs ? current : edited;
+  const counts = (of) => (of(edited) === of(opened) ? current : edited);
+  const slices = slicesSection(counts(slicesSection)), steps = counts(tryText);
+  if (slicesSection(body) !== slices) body = withSlicesSection(body, slices);
+  if (tryText(body) !== tryText(steps)) body = withTrySections(body, steps);
   return { body };
+}
+// The file's text with the person's change put in, or null when the two changes touch: at least one line with something
+// on it, the same in all three, has to stand between them.
+function apart(opened, edited, current) {
+  const [o, e, c] = [opened, edited, current].map((t) => t.trim().split("\n")), same = (x, y) => x.trimEnd() === y.trimEnd();
+  // What changed from o to another one: o's lines from .. to, and how many came in their place.
+  const change = (n) => {
+    let from = 0, end = 0;
+    while (from < o.length && from < n.length && same(o[from], n[from])) from++;
+    while (end < o.length - from && end < n.length - from && same(o[o.length - 1 - end], n[n.length - 1 - end])) end++;
+    return { from, to: o.length - end, count: n.length - end - from };
+  };
+  const mine = change(e), theirs = change(c), between = (a, b) => a.to < b.from && o.slice(a.to, b.from).some((l) => l.trim());
+  const at = between(mine, theirs) ? mine.from : between(theirs, mine) ? mine.from + theirs.count - (theirs.to - theirs.from) : null;
+  if (at === null) return null;
+  return [...c.slice(0, at), ...e.slice(mine.from, mine.from + mine.count), ...c.slice(at + mine.to - mine.from)].join("\n");
+}
+// The text without those two sections, to compare: line ends and empty lines don't count.
+function restText(text) {
+  const lines = bare(withSlicesSection(text, null));
+  for (const { from, to } of trySections(lines).reverse()) lines.splice(from, to - from);
+  return lines.map((l) => l.trimEnd()).filter(Boolean).join("\n");
 }
 
 // The ## To try sections of a text: [{ from, to }], the heading's line and the line behind the last one with something

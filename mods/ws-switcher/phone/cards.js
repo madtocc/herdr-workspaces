@@ -14,15 +14,16 @@ const AGAIN = 60000;             // a folder is listed again this often, whateve
 const LONGEST = 8 * 1024 * 1024; // a longer file is no card
 export const TEXT = 128 * 1024;  // of a card's text a phone gets at most this many bytes
 
+const AROUND = 2;                // a card's text has a line break before and after it (cardfields.js withFields): they don't count, so what a phone could save it can change
 // A card's file as it's kept: { name (without .md), dot (its name begins with one: no card of the board), card (cardFromText), waits
 // (its status as Needs you reads it), tries (wholeTryOf), text (below the front matter, LF), size (that text's bytes), whole, sum
 // (of the file), utf8 }.
 export function entryOf(name, file, bytes) {
-  const raw = bytes.toString("utf8"), all = split(raw).body.replace(/\r\n/g, "\n"), size = Buffer.byteLength(all);
-  const text = size > TEXT ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.from(all).subarray(0, TEXT), { stream: true }) : all; // no half a sign at the end
+  const raw = bytes.toString("utf8"), all = split(raw).body.replace(/\r\n/g, "\n"), size = Buffer.byteLength(all), whole = size <= TEXT + AROUND;
+  const text = !whole ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.from(all).subarray(0, TEXT), { stream: true }) : all; // no half a sign at the end
   return {
     name: name.slice(0, -3), dot: name.startsWith("."), card: cardFromText(raw, name, file), waits: String(headField(cardHead(raw).head, "status") ?? "").toLowerCase(),
-    tries: size > TEXT ? cutTry(wholeTryOf(all)) : wholeTryOf(all), text, size, whole: size <= TEXT, sum: crypto.createHash("sha256").update(bytes).digest("hex"), utf8: Buffer.from(raw).equals(bytes),
+    tries: whole ? wholeTryOf(all) : cutTry(wholeTryOf(all)), text, size, whole, sum: crypto.createHash("sha256").update(bytes).digest("hex"), utf8: Buffer.from(raw).equals(bytes),
   };
 }
 
@@ -34,8 +35,9 @@ function cutTry(t) {
 }
 
 export class Cards {
-  // may(at, ws, now): needs.js's. watched(): whether it's heard when a folder changes.
-  constructor({ may, watched = () => false }) { Object.assign(this, { may, watched, by: new Map() }); }
+  // may(at, ws, now): needs.js's. watched(): whether it's heard when a folder changes. folder and entry(name, file, bytes, stat):
+  // the notes are kept the same way (noteread.js).
+  constructor({ may, watched = () => false, folder = "tasks", entry = entryOf }) { Object.assign(this, { may, watched, folder, entry, by: new Map() }); }
   forget() { this.by.clear(); }
   only(ids) { for (const id of this.by.keys()) if (!ids.includes(id)) this.by.delete(id); }
   // Something in that workspace's folder changed: it's listed again. What was read of a file stays while that one is the same.
@@ -45,15 +47,20 @@ export class Cards {
   read(ws, now) {
     let k = this.by.get(ws.id);
     if (!k) this.by.set(ws.id, k = { at: null, names: [], files: new Map() });
-    const dir = `${ws.dir}/tasks`;
+    const dir = `${ws.dir}/${this.folder}`;
     if (k.at === null || !this.watched() || Math.abs(Date.now() - k.at) >= AGAIN) {
-      try { k.names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")); } catch { k.names = []; }
+      let names = [];
+      try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")); } catch {}
+      this.listed(k, names, (n) => this.one(ws, now, k, n, `${dir}/${n}`));
+      k.names = names;
       k.at = Date.now();
       const there = new Set(k.names);
       for (const n of k.files.keys()) if (!there.has(n)) k.files.delete(n);
     }
     return k.names.map((n) => this.one(ws, now, k, n, `${dir}/${n}`)).filter(Boolean);
   }
+  // Before a new list takes the last one's place, with the files as they were read under that one. read(name): one as it is now.
+  listed(_k, _names, _read) {}
   // Those of the board.
   of(ws, now) { return this.read(ws, now).filter((e) => !e.dot); }
   // One by its name, out of the folder's own list. A name is never made into a path.
@@ -68,7 +75,7 @@ export class Cards {
       if (had?.stamp === stamp(s)) return had.entry;
       // Not through a link that's put there now, and a pipe doesn't make this wait.
       fd = fs.openSync(at, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-      const is = fs.fstatSync(fd, { bigint: true }), entry = is.isFile() && is.size <= LONGEST ? entryOf(name, file, fs.readFileSync(fd)) : null;
+      const is = fs.fstatSync(fd, { bigint: true }), entry = is.isFile() && is.size <= LONGEST ? this.entry(name, file, fs.readFileSync(fd), is) : null;
       k.files.set(name, { stamp: stamp(is), entry });
       return entry;
     } catch { k.files.delete(name); return null; } finally { if (fd !== null) fs.closeSync(fd); }

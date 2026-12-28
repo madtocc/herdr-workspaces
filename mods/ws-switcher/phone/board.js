@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { no, short, under } from "./homes.js";
+import { entryOf } from "./cards.js";
 import { shelfOf, terminalsFor, boardAnswer, boardsAnswer, cardAnswer, wordOf, treeOf } from "./boardrows.js";
 
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
@@ -39,7 +40,11 @@ export class Board {
     const tabs = new Map((engine.spaces ?? []).flatMap((s) => s.tabs).map((t) => [t.id, t.name]));
     return { home: this.home, now: Date.now(), items: obj(needs.file(`${this.home}/.herdr/runner/prs.json`, JSON.parse)?.items), who: { known: gate.running(), terminals: terminalsFor(engine.terminals.values(), tabs), session, away } };
   }
-  shelf(ws, now) { return shelfOf(ws, this.reads.cards.of(ws, now)); }
+  // read: { name, text } of a card that's shown as this text has it, whatever its file says by now.
+  shelf(ws, now, read = null) {
+    const list = this.reads.cards.of(ws, now);
+    return shelfOf(ws, read === null ? list : list.map((e) => (e.name === read.name ? entryOf(`${e.name}.md`, e.card.file, Buffer.from(read.text)) : e)));
+  }
   // Until the sessions are known, and of every card that's a link whether it may be read.
   async ready(ids) {
     const { reads } = this, all = () => { const now = reads.gate.look(); for (const w of now.on) if (!w.error && (!ids || ids.includes(w.id))) reads.cards.read(w, now); return now.on.map((w) => w.id); };
@@ -47,17 +52,17 @@ export class Board {
     await reads.needs.told(all());
   }
   // One workspace as it is now, or what's said instead of its board.
-  async one(id) {
+  async one(id, read = null) {
     if (!this.on()) return { instead: { off: "board" } };
     await this.ready([id]);
-    return this.here(id);
+    return this.here(id, read);
   }
-  here(id) {
+  here(id, read = null) {
     const now = this.reads.gate.look(), ws = now.on.find((d) => d.id === id);
     if (!ws) throw no("not_there");
     if (!this.on()) return { instead: { off: "board" } };
     if (ws.error) return { instead: { state: "broken", line: this.reads.settings.mistake(ws).line } };
-    return { ws, now, s: this.shelf(ws, now), ctx: this.context() };
+    return { ws, now, s: this.shelf(ws, now, read), ctx: this.context() };
   }
 
   // --- the calls ---
@@ -73,11 +78,13 @@ export class Board {
     if (!this.said.has("")) this.said.set("", said.n ?? "off");
     return said.off ? said : this.stamped(said);
   }
-  async card(id, { card: name }) {
-    let r = await this.one(id), there = new Map();
+  // text: the card's whole file as the answer has it, for whoever just read or wrote it (cardset.js), else its file as it is now.
+  async card(id, { card: name }, text = null) {
+    const read = text === null ? null : { name, text };
+    let r = await this.one(id, read), there = new Map();
     const find = () => (r.instead ? null : r.s.cards.find((c) => r.s.entry(c).name === name) ?? null), tree = () => { const c = find(); return c ? treeOf(c, r.ws, this.home) : null; };
     // Its worktree may lie anywhere, so that's looked at without holding up the others, and the rest is read once more after.
-    for (let i = 0, t; i < 2 && (t = tree()) && !there.has(t); i++) { there.set(t, await this.isThere(t)); r = this.here(id); }
+    for (let i = 0, t; i < 2 && (t = tree()) && !there.has(t); i++) { there.set(t, await this.isThere(t)); r = this.here(id, read); }
     this.heard(id);
     if (r.instead) return r.instead;
     const c = find();

@@ -55,15 +55,15 @@ export class Steps {
       return below(text, (t) => withFailed(t, n, { day: dayOf(this.now()), said, pics: kept ?? files.map((f) => (f.startsWith(`${home}/`) ? `~${f.slice(home.length)}` : f)) }));
     }, phone);
     if (r.instead) return r.instead;
-    if (r.is === "gone") return { is: "gone" };
+    if (r.is === "gone" && r.put === undefined) return { is: "gone" };
     const list = (tries) => tryOf(tries, { there: (p) => board.picture(p), sent: board.backOf(ws, card)?.sent });
     if (r.why === "changed") return { is: "changed", try: list(other) };
     if (r.why === "none") throw no("failed", "no such step");
     if (r.is === "no") return { is: "no", why: r.why, ...(r.why === "pictures" && { pics: lacks }) };
-    const now = triesOf(card, r.text);
-    if (r.text !== r.put && !stands(now, triesOf(card, r.put), n)) return { is: "changed", try: list(now) };
+    const now = triesOf(card, r.text ?? r.put);
+    if (r.is === "in" && r.text !== r.put && !stands(now, triesOf(card, r.put), n)) return { is: "changed", try: list(now) };
     if (bad && pics.length) this.pictures.sent(phone.id, ws, pics); // their 30 days begin
     this.did({ phone: phone.id, name: phone.name, what: "step", how: what, ws, card });
-    return { is: "in", try: list(now) };
+    return r.is === "in" ? { is: "in", try: list(now) } : this.put.told(r);
   }
 }

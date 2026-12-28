@@ -466,7 +466,7 @@ export class Backs {
     Object.assign(began, { busy: true, at: this.now() });
     try {
       const said = await this.put.edit(r.ws, r.card, (text) => (r.began === began && ours(text) ? withFields(text, { terminal: session, tab: began.tab }) : text), { id: r.phone });
-      began.done = said.is === "gone" || (said.is === "in" && !ours(said.text)); // what stands there now, not what was written
+      began.done = said.is === "gone" || said.is === "not_there" || (said.is === "in" && !ours(said.text)); // what stands there now, not what was written
     } catch (e) { began.done = e?.word === "not_there"; } finally { began.busy = false; }
     try { this.keep(); } catch {}
   }

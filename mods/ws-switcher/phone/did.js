@@ -3,15 +3,17 @@
 //   { v: 1, list: [{ at, until, last, what, phone, name, ws, place, on, of, count, n, s, by }] }
 //
 // what: connected, opened, typed, message, interrupted, closed, question, accept, decline, changes, answers, step (how: tick, untick,
-// failed, back; count: how many, on one card), back (a card's steps that didn't work, sent to its agent). name, place (the
+// failed, back; count: how many, on one card), back (a card's steps that didn't work, sent to its agent), and what it wrote on a
+// board and in the notes: card_new, card_set, card_move, card_drop, note_new, note_set, note_drop, note_card. name, place (the
 // workspace's name) and on (the session's name, the title, or the card's number and title) are as they were then. n: a signed answer's number. s: which
-// session, and last: when it was last open or typed in there, for telling whether the same goes on. by: "alert", for a question
+// session or card, or a fingerprint of a note's name, and last: when it was last open or typed in there, for telling whether the same goes on. by: "alert", for a question
 // answered from an alert and not in the app. Never in it: what was typed, written, picked or read, or a press that was
 // refused. No call hands it to a phone.
 //
 // Within 5 minutes the same goes on: typing in the same session, and a phone that dropped its line and came back.
 
 import fs from "node:fs";
+import crypto from "node:crypto";
 import * as F from "../specfacts.js";
 import { read, write } from "./book.js";
 import { short } from "./homes.js";
@@ -22,6 +24,8 @@ const LATER = 5000;      // ms until something other than an answer is written d
 const DAY = 24 * 3600000;
 const MINUTE = 60000;
 const KINDS = { open: "opened", typed: "typed", paste: "typed", message: "message", interrupt: "interrupted", close: "closed", answer: "question" };
+const BOARD = ["card_new", "card_set", "card_move", "card_drop", "note_new", "note_set", "note_drop", "note_card"];
+const JOINS = { card_set: ["card_set"], card_move: ["card_move"], note_set: ["note_set", "note_new"] }; // which lines go on; each of the others is a thing of its own
 const ANSWERS = ["accept", "decline", "changes", "answers"];
 
 export class Did {
@@ -96,6 +100,20 @@ export class Did {
     const same = what === "step" && this.list.find((e) => e.what === what && e.how === how && e.phone === phone && e.s === s);
     if (same && near(now, same.until ?? same.at)) Object.assign(same, { until: now, count: (same.count ?? 1) + 1 });
     else this.put({ at: now, what, phone, name, ws, place: this.place(ws), on: short([c?.id ?? card, c?.title].filter(Boolean).join(" "), 200), s, ...(how && { how }) });
+    this.soon();
+  }
+  // Something written on a board or in the notes (writing.js). what: one of BOARD's. card, note: which one, by the name it goes by
+  // here. on: the card's number and title, or the note's first line, and nothing else of what was written. phone: its record.
+  // What's typed into a note goes with its making: that began with its first letters. names: those the note had before. What was made,
+  // deleted or made a card is a line each time, and nothing goes on across it: a number or a name may be used anew.
+  board({ phone, ws, what, card = null, note = null, names = [], on }) {
+    if (!BOARD.includes(what)) throw new Error(`${what}: no such line`);
+    const of = (n) => `note ${crypto.createHash("sha256").update(`${ws}/${n}`).digest("hex").slice(0, 16)}`; // its name has its first line in it, as it was
+    const now = this.now(), s = card === null ? of(note) : `card ${ws}/${card}`, all = [s, ...names.map(of)], said = card === null ? short(on, 60) : short(on, 200);
+    const its = this.list.filter((e) => all.includes(e.s) && BOARD.includes(e.what)), end = its.findIndex((e) => !JOINS[e.what]), last = end < 0 ? its : its.slice(0, end + 1);
+    const same = last.find((e) => JOINS[what]?.includes(e.what) && e.phone === phone.id);
+    if (same && near(now, same.until ?? same.at)) Object.assign(same, { until: now, on: said, s });
+    else this.put({ at: now, what, phone: phone.id, name: phone.name, ws, place: this.place(ws), on: said, s });
     this.soon();
   }
   // A signed answer that counted: once, however often the phone asks what became of it. On the disk at once.

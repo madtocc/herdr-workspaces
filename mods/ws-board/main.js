@@ -103,6 +103,7 @@ import { normShape, SHAPE_CHIPS, shapeNote, readSpecShow, readSpecInfos, oneRead
 import {
   boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, putBackWords,
 } from "./boardplan.js";
+import { parentOf, withFields } from "./cardfields.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
 import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards, searchCards } from "./slicefacts.js";
 // A card's To try steps, and what didn't work under one: Needs you's rule and look (ws-switcher's and ws-inbox's copies).
@@ -237,34 +238,7 @@ const openLink = (url) => {
   if (opensLink(url)) exec("sh", ["-c", 'command -v open >/dev/null 2>&1 && exec open "$1"; command -v explorer.exe >/dev/null 2>&1 && exec explorer.exe "$1"; exec xdg-open "$1"', "sh", url]).catch(() => {});
 };
 
-// --- task files: front matter (boardplan.js split, field), written here ---
-
-// Plain where YAML reads it back as the same text, else a double-quoted string.
-function quote(v) {
-  const s = String(v);
-  return /^[A-Za-z0-9_./~@(][^:#"'{}\[\]\n]*$/.test(s) && !/\s$/.test(s) && !/^(true|false|null|yes|no|on|off|-?[0-9.]+)$/i.test(s)
-    ? s : JSON.stringify(s);
-}
-
-// A card file's parent: as the board reads it (a comment after it cut), or null. ws-notes and the automations
-// read it the same way; the tests run each of them on the same texts.
-function parentOf(text) {
-  return typeof text === "string" ? field(split(text).head, "parent") || null : null;
-}
-
-// The text with these front matter fields set (null or "" removes one), the rest kept.
-function withFields(text, fields, body) {
-  const parts = split(text);
-  const lines = [...parts.head];
-  for (const [k, v] of Object.entries(fields)) {
-    const i = lines.findIndex((l) => l.startsWith(`${k}:`));
-    if (v === null || v === undefined || v === "") { if (i >= 0) lines.splice(i, 1); continue; }
-    if (i >= 0) lines[i] = `${k}: ${quote(v)}`;
-    else lines.push(`${k}: ${quote(v)}`);
-  }
-  const rest = body === undefined ? parts.body : `\n${body.trim()}\n`;
-  return `---\n${lines.join("\n")}\n---\n${rest}`;
-}
+// --- task files: their front matter is read and written by cardfields.js ---
 
 // A card's To try while a step of it didn't work: { unchecked, failed, steps } (steps: those), else null.
 async function failedSteps(text) {
@@ -2773,10 +2747,10 @@ export default class Board extends View {
           for (let i = 0; ; i++) {
             const text = await readTextFile(old.file);
             if (text === null) throw new Error("its file is gone");
-            // Notes edited: the card's Slices table and To try steps as the file has them now, unless the person changed
-            // them here too (slicefacts.js bodyToSave): an agent's spec start or done, or a phone's tick, isn't written over.
+            // Notes edited: the card's Slices table, To try steps and the rest of its text as the file has them now, unless
+            // the person changed them here too (slicefacts.js bodyToSave): what an agent or a phone wrote isn't written over.
             const kept = bodyChanged ? bodyToSave({ opened: old.body, edited: body, current: split(text).body }) : null;
-            if (kept?.error) throw new Error(`${old.id}'s ${kept.error === "totry" ? "To try steps" : "slices"} changed while it was open: reopen it`);
+            if (kept?.error) throw new Error(`${old.id}'s ${{ totry: "To try steps", slices: "slices", text: "text" }[kept.error]} changed while it was open: reopen it`);
             try { await writeTextFile(old.file, closedRows(withFields(text, fields, bodyChanged ? kept.body : undefined), fields, b.columns), text); break; }
             catch (e) { if (i >= 2) throw e; }
           }

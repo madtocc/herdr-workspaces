@@ -40,6 +40,7 @@ import { GoesOn } from "./goeson.js";
 import { PicPut } from "./picput.js";
 import { CardPut } from "./cardput.js";
 import { Steps } from "./steps.js";
+import { Writing } from "./writing.js";
 import { Backs } from "./back.js";
 import { signedBy } from "./startsig.js";
 import { Outages, EVERY } from "./around.js";
@@ -122,6 +123,7 @@ export class Worker {
     this.lives.pictures = this.starting.pictures = this.reads.chats.pictures = this.pictures; // who hands them to an agent, and who shows them again
     const cardPut = new CardPut({ reads: this.reads, refuses: (id) => this.refuse(id) }), did = (x) => this.did.card(x);
     new Steps({ reads: this.reads, put: cardPut, pictures: this.pictures, did, now: this.d.now });
+    this.writing = new Writing({ reads: this.reads, put: cardPut, starts: this.starts, did: this.did, refuses: (id) => this.refuse(id), phones: () => this.book.phones(), file: this.book.file("makes.jsonl"), now: this.d.now, log: this.d.log });
     this.backs = new Backs({ reads: this.reads, lives: this.lives, pictures: this.pictures, put: cardPut, folders: (def) => this.starts.folders(def), socket, refuses: (id) => this.refuse(id), file: this.book.file("backs.json"), did, now: this.d.now, log: this.d.log, ...d.backs });
     this.closing.backs = this.backs;
     this.starting.adds = (ws, sum) => this.backs.adds(ws, sum);
@@ -143,6 +145,7 @@ export class Worker {
     // A phone that was being added when the last worker ended never came in with its own key: it isn't one.
     try { if (this.book.phones().some((p) => !p.confirmed && !p.removed)) this.book.change((l) => l.filter((p) => p.confirmed || p.removed)); } catch {}
     this.did.start();
+    this.writing.start();
     this.looked.start();
     this.alerts.start();
     this.decides.look();

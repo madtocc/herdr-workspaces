@@ -89,11 +89,13 @@ function folderOf(folder, home) {
   const f = String(folder ?? "").trim();
   return text(f === home ? "~" : f.startsWith(`${home}/`) ? `~${f.slice(home.length)}` : f);
 }
+// What a phone may change on a card (cardset.js), as `card` says it. text: null when it's too long to be sent whole. e: cards.js entryOf().
+export const sixOf = (e, columns, home) => ({ title: short(e.card.title, LINE), col: columnOf(e.card, columns), priority: text(e.card.priority, PRIORITY), folder: folderOf(e.card.folder, home), runs: text(e.card.agent, 80), text: e.whole ? e.text : null });
 // ctx: { who, items, home, now }
 export function rowOf(s, card, { who, items, home, now }) {
-  const e = s.entry(card), fold = slicesFor(s.view, card), group = isGroupCard(card), t = e.tries;
+  const e = s.entry(card), fold = slicesFor(s.view, card), group = isGroupCard(card), t = e.tries, { title, col, priority, folder } = sixOf(e, s.columns, home);
   return {
-    card: e.name, id: group ? null : short(card.id, 80), title: short(card.title, LINE), col: columnOf(card, s.columns), priority: text(card.priority, PRIORITY), folder: folderOf(card.folder, home),
+    card: e.name, id: group ? null : short(card.id, 80), title, col, priority, folder,
     kind: group || fold?.group ? "group" : fold ? "spec" : "card", line: fold?.line ?? null, agent: agentFor(card, who), prs: prsOf(card, s.ws, items, now),
     try: t.total ? { all: t.total, open: t.unchecked, failed: t.failed } : null,
   };
@@ -181,7 +183,7 @@ export function cardAnswer(s, card, ctx, { spec, there, picture, back }) {
   const e = s.entry(card), slices = slicesOf(s, card, ctx.who), tree = treeOf(card, s.ws, ctx.home);
   const said = {
     ...rowOf(s, card, ctx), try: tryOf(e.tries, { there: picture, ...(back?.sent && { sent: back.sent }) }), columns: columnsOf(s), start: s.start, finish: s.finish,
-    text: e.text, cuts: cutsOf(e.text, e.tries, slices), size: e.size, whole: e.whole, sum: e.sum, runs: text(card.agent, 80), slices, cards: heldBy(s, card, ctx), spec,
+    text: e.text, cuts: cutsOf(e.text, e.tries, slices), size: e.size, whole: e.whole, sum: e.sum, runs: sixOf(e, s.columns, ctx.home).runs, slices, cards: heldBy(s, card, ctx), spec,
     tree: tree ? { name: short(tree.split("/").at(-1), 120), branch: text(card.branch, 200), there: there(tree) } : null, back: back?.back ?? null,
   };
   return { state: "here", n: numberOf(said), ...said };

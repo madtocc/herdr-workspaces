@@ -42,6 +42,12 @@ slicetable.js ws-switcher ws-board
 # The board's search and folds: a phone's board (ws-switcher) keeps the same cards as the board's own.
 slicefacts.js ws-board ws-switcher
 
+# A card's front matter, read and written: every maker of cards, and a card made from a phone, by one rule.
+cardfields.js ws-switcher ws-board ws-notes ws-specs
+
+# A phone's notes (the switcher's part for phones) are read, named and searched by Notes' own rules.
+notesfacts.js ws-notes ws-switcher
+
 # Specs counts Build N slices… by the board's own rule, and its gear's Builds cards together row asks the board's rule for
 # who builds (buildfacts.js buildSourceFrom): its plan and what that imports are byte copies of ws-board's.
 boardplan.js ws-board ws-specs

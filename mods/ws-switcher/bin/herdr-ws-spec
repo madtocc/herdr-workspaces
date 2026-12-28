@@ -4121,7 +4121,7 @@ function specCardsRun(w, all, s, { plan = false, given = null, me = false, held 
     }
     // The card there: its rows added and spec: written, over the text just read (read again when it changed).
     let r = null;
-    for (let i = 0; i < 5 && !r; i++) {
+    for (let i = 0; i < 5 && !r; i++) r = withCard(file, () => {
       const old = read(file);
       if (old == null) fail(`${card.id}'s file is gone; nothing was written.`, 2, { ok: false, error: "gone" });
       const k = cardFrom(old, file);
@@ -4134,11 +4134,11 @@ function specCardsRun(w, all, s, { plan = false, given = null, me = false, held 
       if (specLine) next = F.withCardFields(next, { spec: s.sp.id });
       if (next == null) fail(`${card.id}'s front matter can't be read; nothing was written.`, 2, { ok: false, error: "front", card: card.id });
       if (next !== old) {
-        if (read(file) !== old) continue;
+        if (read(file) !== old) return null;
         try { writeFile(file, next); } catch (e) { fail(`${card.id} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).`, 3, { ok: false, error: "write", card: card.id }); }
       }
-      r = { k: cardFrom(next, file), add, tableMade: !Array.isArray(k.rows) && add.length > 0, specLine };
-    }
+      return { k: cardFrom(next, file), add, tableMade: !Array.isArray(k.rows) && add.length > 0, specLine };
+    });
     if (!r) fail(`${card.id} kept changing while it was written; nothing was written to it. Try again.`, 1, { ok: false, error: "changing", card: card.id });
     const status = again.board.columns.includes(String(r.k.status ?? "").toLowerCase()) ? String(r.k.status).toLowerCase() : first;
     const json = { ok: true, card: r.k.id, file, cardMade: false, tableMade: r.tableMade, status, slices: ids(r.k.rows ?? []), added: ids(r.add), spec: s.sp.id, specLine: r.specLine,
@@ -4464,25 +4464,30 @@ function sendBack(w, sp, n, said, card, sliceId = null) {
   const note = `- ${date}: AC${n} of ${sp.id} doesn't hold; you checked it by hand: "${said.replace(/\s+/g, " ").trim()}"`;
   // One card: the note (when given) and the move back, written over what was read, tried again when
   // it changed meanwhile. { written, moved }.
+  // (Under the card's lock: withCard.)
   const edit = (file, line, from, row = null) => {
     for (let i = 0; i < 3; i++) {
-      const old = read(file);
-      if (old == null) return { written: false, moved: null };
-      let next = line ? withNote(old, line) : old;
-      // The slice's row back to the start column when it is in the finish column or after it (slicetable.js rowBack).
-      if (row) next = rowBack(next, row, F.boardColumns(w.cfg, w.id)).text;
-      const to = from(F.cardField(old, "status"));
-      let moved = null;
-      if (to) {
-        const t = F.withCardStatus(next, to);
-        if (t != null && String(F.cardField(t, "status") ?? "").toLowerCase() === to) { next = t; moved = columnWord(to); }
-      }
-      if (next === old) return { written: true, moved: null };
-      if (read(file) !== old) continue; // changed under us: read again
-      try { writeFile(file, next); } catch (e) { return { written: false, moved: null, error: "the card's file couldn't be written", detail: String(e?.message ?? e) }; }
-      return { written: true, moved };
+      const r = withCard(file, () => once(file, line, from, row));
+      if (r) return r;
     }
     return { written: false, moved: null, error: "the card kept changing" };
+  };
+  const once = (file, line, from, row) => {
+    const old = read(file);
+    if (old == null) return { written: false, moved: null };
+    let next = line ? withNote(old, line) : old;
+    // The slice's row back to the start column when it is in the finish column or after it (slicetable.js rowBack).
+    if (row) next = rowBack(next, row, F.boardColumns(w.cfg, w.id)).text;
+    const to = from(F.cardField(old, "status"));
+    let moved = null;
+    if (to) {
+      const t = F.withCardStatus(next, to);
+      if (t != null && String(F.cardField(t, "status") ?? "").toLowerCase() === to) { next = t; moved = columnWord(to); }
+    }
+    if (next === old) return { written: true, moved: null };
+    if (read(file) !== old) return null; // changed under us: read again
+    try { writeFile(file, next); } catch (e) { return { written: false, moved: null, error: "the card's file couldn't be written", detail: String(e?.message ?? e) }; }
+    return { written: true, moved };
   };
   const r = edit(card.file, note, (st) => backColumn(w, st), sliceId);
   if (!r.written) return { card: card.id, moved: null, told: false, error: r.error ?? "the card couldn't be written", ...(r.detail ? { detail: r.detail } : {}) };
@@ -4566,25 +4571,44 @@ function sliceCtx(w, all, file) {
   return { fresh, s, base };
 }
 
-// The card's row cells and lines written over the text just read; when the file changed in between, it is read and
-// decided again (decide(card read now) gives specfacts.js' answer, with set: the rows' cells, fields: the card's
+// A card's own lock, `.<card>.md.lock` beside its real file, as a phone's change takes it (phone/cardput.js), so neither puts
+// its text over what the other wrote a moment before. It is held for one look, one compare and one write, never while
+// anything else is waited for: a command that has the tasks/ lock may take it, and whoever has it takes no other. After
+// a second with somebody else at it (or where no lock can be made) the write goes on without: the text is compared right
+// before in any case.
+function withCard(file, fn) {
+  let at = null;
+  try { at = fs.realpathSync.native(file); } catch {}
+  const no = {}, until = Date.now() + 1000;
+  let free = null;
+  while (at && !(free = lockAt(`${path.dirname(at)}/.${path.basename(at)}.lock`, null, null, null, no)) && !no.code && Date.now() < until) sleep(3);
+  try { return fn(); } finally { free?.(); }
+}
+
+// The card's row cells and lines written over the text just read, under its lock; when the file changed in between, it is
+// read and decided again (decide(card read now) gives specfacts.js' answer, with set: the rows' cells, fields: the card's
 // lines, and line: one under its Notes; a refusal is returned as it is). Up to five looks.
 function writeCard(file, decide) {
   const name = path.basename(file).replace(/\.md$/, "");
   for (let i = 0; i < 5; i++) {
-    const text = read(file);
-    if (text == null) return { ok: false, error: "gone", message: `${name}'s file is gone; nothing was written to it.` };
-    const r = decide(cardFrom(text, file));
-    if (!r.ok || (!r.line && !Object.keys(r.fields ?? {}).length && !Object.keys(r.set ?? {}).length)) return r;
-    let next = withSliceRows(text, { set: r.set ?? {} }).text;
-    if (Object.keys(r.fields ?? {}).length) next = F.withCardFields(next, r.fields);
-    if (next != null && r.line) next = withNote(next, r.line);
-    if (next == null) return { ok: false, error: "front", card: r.card, message: `${r.card}'s front matter can't be read; nothing was written to it.` };
-    if (read(file) !== text) continue;
-    try { writeFile(file, next); } catch (e) { return { ok: false, error: "write", card: r.card, message: `${r.card} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).` }; }
-    return r;
+    const r = withCard(file, () => writeOnce(file, name, decide));
+    if (r) return r;
   }
   return { ok: false, error: "changing", message: `${name} kept changing while it was written; nothing was written to it. Try again.` };
+}
+// One look of writeCard's: its answer, or null when the file changed in between.
+function writeOnce(file, name, decide) {
+  const text = read(file);
+  if (text == null) return { ok: false, error: "gone", message: `${name}'s file is gone; nothing was written to it.` };
+  const r = decide(cardFrom(text, file));
+  if (!r.ok || (!r.line && !Object.keys(r.fields ?? {}).length && !Object.keys(r.set ?? {}).length)) return r;
+  let next = withSliceRows(text, { set: r.set ?? {} }).text;
+  if (Object.keys(r.fields ?? {}).length) next = F.withCardFields(next, r.fields);
+  if (next != null && r.line) next = withNote(next, r.line);
+  if (next == null) return { ok: false, error: "front", card: r.card, message: `${r.card}'s front matter can't be read; nothing was written to it.` };
+  if (read(file) !== text) return null;
+  try { writeFile(file, next); } catch (e) { return { ok: false, error: "write", card: r.card, message: `${r.card} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).` }; }
+  return r;
 }
 
 // The slices a spec start or spec done names, as typed after its id (upper case, each once, in order), or every slice
