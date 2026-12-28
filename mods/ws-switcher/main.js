@@ -351,7 +351,7 @@ import { startOf } from "./phonestartfacts.js";
 import { asked, phoneNamed, renames } from "./phone/namefacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
-import { LOG_FILE, readState, write, forgetLines, hasWorkspace } from "./putawayfacts.js";
+import { LOG_FILE, LIST_AT, readState, write, forgetLines, hasWorkspace } from "./putawayfacts.js";
 import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWindow } from "./windows.js";
 import { mayClaim, goWorkspace } from "./windowfacts.js";
 import { OPEN_KEY as SPECS_OPEN_KEY } from "./tellfacts.js";
@@ -1522,7 +1522,7 @@ export default class Workspaces extends View {
           try { state = JSON.parse((await readTextFile(`${at}/state.json`)) ?? "null"); } catch {}
           if (state) {
             b.rev = alive.rev;
-            for (const [key, value] of [["workspaces.automations", state.automations ?? {}], ["workspaces.automations.global", state.global ?? []], ["workspaces.automation.runs", state.runs ?? []], ["workspaces.prs", state.prs ?? {}], ["workspaces.github", state.github ?? {}]]) {
+            for (const [key, value] of [["workspaces.automations", state.automations ?? {}], ["workspaces.automations.global", state.global ?? []], ["workspaces.automation.runs", state.runs ?? []], ["workspaces.prs", state.prs ?? {}], ["workspaces.github", state.github ?? {}], [LIST_AT.allow, state.automationsAt ?? null], [LIST_AT.prs, state.prsAt ?? null]]) {
               if (JSON.stringify(value) !== JSON.stringify(shared(key) ?? null)) setShared(key, value);
             }
           }

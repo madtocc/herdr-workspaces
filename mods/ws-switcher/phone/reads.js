@@ -96,7 +96,7 @@ export class Reads {
       .add("names", "all", async (_p, a) => { await this.sessionsNow(); return this.names.answer(this.gate.look(), a.since); })
       .add("settings", "one", (p, a, _l, [w]) => this.settings.answer(w, a.since, p))
       .add("board", "one", (_p, a, _l, [w]) => this.board.board(w.id, a), null, false, { what: "board", key: (_a, [w]) => w.id })
-      .add("boards", "all", () => this.board.boards(), null, false, { what: "boards" })
+      .add("boards", "all", (_p, a) => this.board.boards(a), null, false, { what: "boards" })
       .add("card", "one", (_p, a, _l, [w]) => this.board.card(w.id, a), null, false, { what: "board", key: (_a, [w]) => w.id })
       .add("watch", "none", (_p, a, line) => { this.gate.watch(line, a.also); return true; });
   }

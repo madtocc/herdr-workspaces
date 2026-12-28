@@ -56,6 +56,9 @@ const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 // events: [...] } ---
 
 export const emptyStore = () => ({ read: {}, dismissed: {}, events: [] });
+// The closes a phone made that were taken into this log ({ key: when }, takeCloses), so one that's forgotten
+// since isn't taken again. Kept only once there is one, as `usage`.
+const withHeard = (store, heard) => (heard && Object.keys(heard).length ? { ...store, heard } : store);
 // `restored` only once there is a mark in it, as `usage`.
 const withRestored = (store, restored) => (restored && Object.keys(restored).length ? { ...store, restored } : store);
 
@@ -82,7 +85,7 @@ export function parseStore(text) {
   const s = obj(raw);
   const times = (m) => Object.fromEntries(Object.entries(obj(m)).filter(([, v]) => typeof v === "number" && isFinite(v)));
   const events = (Array.isArray(s.events) ? s.events : []).filter((e) => e && typeof e === "object" && typeof e.id === "string" && typeof e.at === "number");
-  return withQuotes(withUsage(withRestored({ read: times(s.read), dismissed: times(s.dismissed), events }, times(s.restored)), usageCursor(s.usage)), quoteMarks(s.quotes));
+  return withHeard(withQuotes(withUsage(withRestored({ read: times(s.read), dismissed: times(s.dismissed), events }, times(s.restored)), usageCursor(s.usage)), quoteMarks(s.quotes)), times(s.heard));
 }
 
 // Older than 7 days goes (marks and events); at most MAX_EVENTS events, the newest.
@@ -90,7 +93,7 @@ export function pruneStore(store, now) {
   const s = store ?? emptyStore();
   const keep = (m) => Object.fromEntries(Object.entries(obj(m)).filter(([, at]) => now - at < EXPIRE_MS));
   const events = (s.events ?? []).filter((e) => now - e.at < EXPIRE_MS).sort((a, b) => b.at - a.at).slice(0, MAX_EVENTS);
-  return withQuotes(withUsage(withRestored({ read: keep(s.read), dismissed: keep(s.dismissed), events }, keep(s.restored)), usageCursor(s.usage)), quoteMarks(s.quotes));
+  return withHeard(withQuotes(withUsage(withRestored({ read: keep(s.read), dismissed: keep(s.dismissed), events }, keep(s.restored)), usageCursor(s.usage)), quoteMarks(s.quotes)), keep(s.heard));
 }
 
 export const markRead = (store, id, now) => ({ ...store, read: { ...store.read, [id]: now } });
@@ -104,6 +107,45 @@ export function dismissItem(store, id, now) {
   const ev = (store.events ?? []).find((e) => e.id === id);
   const dismissed = { ...store.dismissed, [id]: now, ...(ev?.dedupeKey ? { [ev.dedupeKey]: now } : {}) };
   return { ...store, dismissed, events: (store.events ?? []).filter((e) => e.id !== id) };
+}
+// The terminal whose question a key is closed for: an agent's or a helper's, or the one of a run that needs
+// you. undefined: a key with no question to move past (a failed run is a row of its own); null: its run is gone.
+function askerOf(key, runs) {
+  const agent = /^(?:agent|sub):([^:]+):/.exec(key);
+  if (agent) return agent[1];
+  const run = /^run:([^:]+):needs$/.exec(key);
+  if (!run) return undefined;
+  const terminal = (runs ?? []).find((r) => r?.id === run[1])?.terminal;
+  return terminal ? String(terminal) : null;
+}
+// Whether what c closed is still what's asked. now: the terminal as the core says it: since, when its status
+// last changed (null when it isn't said), and turn, its finished turns. By the time where it's known: the very
+// one the close was pressed on. Else by the turns. When neither can tell, the question shows.
+export function stillAsked(c, now) {
+  if (typeof now.since === "number") return typeof c.since === "number" ? now.since === c.since : now.since <= c.at;
+  return typeof c.turn === "number" && now.turn === c.turn;
+}
+// What a phone closed (putawayfacts.js closes()), in this log: each close that still stands as if it was pressed
+// in the bell at that time, so the same rows are gone and forgetEpisodes forgets them by the same rules (not by
+// the tab's last change: another agent in it changes that too). One
+// that's asked anew since isn't taken, and the mark of one that was taken goes. terminal(address): { since,
+// turn }, or null when it isn't listed; runs: the automations' runs. The same store when nothing's different.
+export function takeCloses(store, closes, { terminal, runs = [] }) {
+  let s = store;
+  for (const [key, c] of Object.entries(obj(closes))) {
+    const taken = obj(s.heard)[key] >= c.at;
+    // Forgotten since, or pressed in the bell since: the log's own affair.
+    if (taken && obj(s.dismissed)[key] !== c.at) continue;
+    const id = askerOf(key, runs), now = id ? terminal(id) : null;
+    if (id !== undefined && !now) continue;
+    const stands = id === undefined || stillAsked(c, now);
+    if (!taken && stands) s = { ...dismissItem(s, key, Math.max(c.at, s.dismissed?.[key] ?? 0)), heard: { ...s.heard, [key]: c.at } };
+    else if (taken && !stands) {
+      const { [key]: _closed, ...dismissed } = s.dismissed, { [key]: _read, ...read } = obj(s.read);
+      s = { ...s, dismissed, read };
+    }
+  }
+  return s;
 }
 // Clear read: each of these (the read updates shown) dismissed.
 export function clearRead(store, ids, now) {
@@ -142,7 +184,7 @@ export function mergeStore(a, b) {
   const usage = !ux ? uy : !uy ? ux : uy.at > ux.at ? uy : ux;
   // The gone quotes as this copy knows them (it read the specs last); the other's when this one has none.
   const quotes = own(x, "quotes") ? quoteMarks(x.quotes) : quoteMarks(y.quotes);
-  return withQuotes(withUsage(withRestored({ read: marks(x.read, y.read), dismissed, events: events.filter((e) => !own(dismissed, e.id)).sort((p, q) => q.at - p.at) }, marks(x.restored, y.restored)), usage), quotes);
+  return withHeard(withQuotes(withUsage(withRestored({ read: marks(x.read, y.read), dismissed, events: events.filter((e) => !own(dismissed, e.id)).sort((p, q) => q.at - p.at) }, marks(x.restored, y.restored)), usage), quotes), marks(x.heard, y.heard));
 }
 
 // --- Vault's usage notes: a secret used, as usage.jsonl says (CONTRACT: the CLI and the broker append) ---
@@ -218,7 +260,8 @@ export function appendUsage(store, ev, now) {
 //   agent:<address>:<tab>:blocked    the agent seen working, idle or done (it stopped needing you), or
 //                                    its tab changed after the mark (it may have worked and stopped
 //                                    again between two looks; after a restart Herdr doesn't know when
-//                                    a tab changed, and the mark stays)
+//                                    a tab changed, and the mark stays). Not a phone's close, which says
+//                                    which question it was (takeCloses)
 //   sub:<address>:blocked|error      the helper seen in another state
 //   run:<id>:needs                   the run closed, or its agent seen working, idle or done (not stuck)
 //   run:<id>:asked                   the run closed, or its agent seen working (it was answered)
@@ -242,7 +285,12 @@ export function forgetEpisodes(store, agents, { terminals = [], runs = [], prs =
     else if (changed.has(a.tab)) stale.push([`agent:${a.address}:${a.tab}:blocked`, changed.get(a.tab)]);
   }
   const s0 = store ?? emptyStore();
-  for (const [k, at] of stale) for (const m of [s0.read, s0.dismissed]) if (own(obj(m), k) && m[k] < at) again.add(k);
+  for (const [k, at] of stale) {
+    // A phone's close that was taken (heard) says which question it was: takeCloses ends it when that one is
+    // gone, and whatever else happens in its tab (another agent there) is nothing to it.
+    if (own(obj(s0.heard), k) && s0.dismissed?.[k] === s0.heard[k]) continue;
+    for (const m of [s0.read, s0.dismissed]) if (own(obj(m), k) && m[k] < at) again.add(k);
+  }
   for (const k of terminals ?? []) {
     if (!k || k.state !== "live" || !k.parent || !(OVER.has(k.status) || k.status === "blocked" || k.status === "error")) continue;
     if (k.status !== "blocked") again.add(`sub:${k.address}:blocked`);

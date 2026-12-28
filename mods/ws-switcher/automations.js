@@ -126,6 +126,7 @@
 
 import { spaces, agents, terminals, focused, run, shared, setShared, home, appHome, readTextFile, writeTextFile, watchFolder, notify, knownAgents, window, hc } from "herdr";
 import { exec } from "./posix.js";
+import { LIST_AT, nextListTime } from "./putawayfacts.js";
 import * as fs from "fs/promises";
 import { parseWhen, describe, due, nextAt, shortTime } from "./when.js";
 import { withKnobs, programOf } from "./knobs.js";
@@ -1267,6 +1268,10 @@ export class Runner {
     const globals = this.globals.map((a) => ({ ...a, allowed: this.allowed("*", a), checkAllowed: this.checkAllowed("*", a), scriptAllowed: this.allowedScript("*", a) }));
     if (JSON.stringify(globals) !== JSON.stringify(shared("workspaces.automations.global") ?? null)) setShared("workspaces.automations.global", globals);
     if (JSON.stringify(this.state.runs) !== JSON.stringify(shared("workspaces.automation.runs") ?? null)) setShared("workspaces.automation.runs", this.state.runs);
+    // When this one wrote them (putawayfacts.js listTimes): after its load, and whenever what it has is another. Not
+    // by what shared holds, which a window keeps from when Herdr was last open.
+    const wrote = JSON.stringify([out, globals, this.state.runs]);
+    if (this.loaded && wrote !== this.wrote) { this.wrote = wrote; setShared(LIST_AT.allow, nextListTime(shared(LIST_AT.allow))); }
   }
 
   // A check nobody has allowed is asked about once, a few seconds after it's first

@@ -430,3 +430,46 @@ test("a card whose file got another name, still in Review, stays put away", asyn
   assert.deepEqual(overs(s), []);
   assert.ok(!ids(s).includes(CARD_ROW) && s.has("Hidden 1"), s.text);
 });
+
+// The lists with the checks and pull requests are as old as whoever runs the automations says (a window starts with the ones
+// it kept): one written before a Not now, or that doesn't say, can't say the thing changed since.
+test("a check and a pull request put away stay hidden by a list written before, until one written since says they changed", async () => {
+  const lines = [putLine("acme", "allow:weekly-report:check", "allow", { sign: { t: P.hashOf("test -f now") } }), putLine("acme", `pr:${CARD}#12`, "prs", { file: CARD, sign: { l: "Changes requested" } })];
+  for (const wrote of [NOW - 3600e3, null]) {
+    const s = await inbox({ files: { [LOG]: logged(...lines) }, more: wrote ? { "workspaces.automations.at": wrote, "workspaces.prs.at": wrote } : {} });
+    await s.wait(3000);
+    assert.deepEqual([ids(s).includes(ALLOW_ROW), ids(s).includes(PR_ROW), overs(s)], [false, false, []], `written ${wrote}`);
+    // Written since, and saying what did change.
+    s.host.sharedKeys.set("workspaces.automations.at", s.host.now);
+    s.host.sharedKeys.set("workspaces.prs.at", s.host.now);
+    await s.wait(3000);
+    assert.deepEqual([ids(s).includes(ALLOW_ROW), ids(s).includes(PR_ROW), overs(s).length], [true, true, 2], `written ${wrote}`);
+  }
+});
+
+// What counts isn't when Not now was pressed, but which list the row was drawn from: one written after that one says the
+// thing changed, also written before the press, whether this window has it by then or gets it afterwards.
+const NEW_PR_ROW = `inbox-prs-prn:${CARD}:Conflicts:12`;
+for (const [what, row, after, key, value] of [
+  ["a check", ALLOW_ROW, ALLOW_ROW, "workspaces.automations", { ...shared()["workspaces.automations"], acme: [{ name: "weekly-report", check: "test -f z", allowed: false }] }],
+  ["a pull request", PR_ROW, NEW_PR_ROW, "workspaces.prs", { [CARD]: { ...shared()["workspaces.prs"][CARD], label: "Conflicts" } }],
+]) {
+  for (const late of [false, true]) {
+    test(`${what} that changed while its menu was open shows again with its change${late ? ", also when the window gets the change only after the press" : ""}`, async () => {
+      const s = await inbox({ more: { "workspaces.automations.at": NOW - 3600e3, "workspaces.prs.at": NOW - 3600e3 } });
+      await s.right(row);
+      const wrote = s.host.now; // by the runner, before the press
+      const comesIn = () => { s.host.sharedKeys.set(key, value); s.host.sharedKeys.set(`${key === "workspaces.prs" ? key : "workspaces.automations"}.at`, wrote); };
+      if (!late) comesIn();
+      s.host.now += 100;
+      await s.press("inbox-away-later");
+      if (late) {
+        assert.ok(!ids(s).includes(row), "put away");
+        comesIn();
+      }
+      await s.wait(3000);
+      assert.ok(ids(s).includes(after), s.text);
+      assert.match(overs(s).join(), /"why":"changed"/);
+    });
+  }
+}

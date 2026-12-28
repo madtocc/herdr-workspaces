@@ -5,9 +5,10 @@
 //   plan()  what one phone is sent now: a ring, a state (silent), or nothing.
 //   sent()  only once Google took it. A plan that wasn't sent changes nothing, so the next one rings for the same.
 //
-// An item is { key, kind, what, is, ws, place, name, since, to, turn, sign, count?, ask?, qs? }. Its `k` says whose alert it is,
+// An item is { key, kind, what, is, ws, place, name, since, to, turn, sign, count?, ask?, qs?, anew? }. Its `k` says whose alert it is,
 // its `v` which question, round or failure. A phone rings once for each pair. qs: a spec's questions, each as a hash: it's new
-// when one is among them that wasn't there before, never for one that was answered. null: they can't be read.
+// when one is among them that wasn't there before, never for one that was answered. null: they can't be read. anew: when a Not now
+// on it ended because it changed: it's new if it was marked before that.
 //
 //   Mark   { v, is, sign, turn, since, seen, gone, kind?, w?, n?, qs?, answered?, unseen? }: seen: when this v began. gone: when it was
 //          first missed, or null. w: whose it is, as a hash. n: its count. qs: the questions it had. unseen: it was missed at the first look
@@ -46,6 +47,7 @@ function isNew(m, item, turn, now, blind) {
   if (!m || m.is !== item.is) return true;
   if (m.gone !== null && now - m.gone > backFor(item.kind)) return true;
   if (item.qs && m.qs && item.qs.some((q) => !m.qs.includes(q))) return true;
+  if (item.anew != null && item.anew > m.seen) return true;
   if (item.sign != null && m.sign !== null && String(item.sign) !== m.sign) return true;
   if (m.answered && (m.gone !== null || m.since !== (item.since ?? null))) return true;
   return !sameTurn(m, item.sign, turn, now, blind || m.unseen === true);

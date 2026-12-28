@@ -417,7 +417,7 @@ describe("the calls, on a made-up home", () => {
     const before = (ws) => dir(ws.id).filter((n) => reviewItem(ws.id, n, "", fs.readFileSync(`${w.tasks(ws.id)}/${n}`, "utf8"), finishOf(ws.board))).length;
     await w.ask("needs");
     const now = gate.look();
-    for (const ws of now.on) { needs.cards.clear(); assert.equal(needs.toTry(ws, now), before(ws), ws.id); }
+    for (const ws of now.on) { needs.cards.clear(); assert.equal(needs.cardRows(ws, now).length, before(ws), ws.id); }
     assert.deepEqual((await w.ask("needs")).rest.try, { n: 7, ws: { acme: 6, shop: 1 } });
     w.put("ACM-2", card({ status: "review" }));
     await until(async () => (await w.ask("needs")).rest.try.ws.acme === 7);

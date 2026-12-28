@@ -7,16 +7,21 @@
 // appended to:
 //   { act: "put", ws, key, how: "later"|"archive", at, section, title, sign, file? }   Not now, Archive
 //   { act: "back", ws, key, at }                                                     Bring back
-//     (file: a card's, a spec's or a decision's, to tell that it's gone, or a pull request's card)
+//     (file: a card's, a spec's or a decision's, to tell that it's gone, or a pull request's card.
+//     list: when the list a check's, a script's or a pull request's row was drawn from was written, on a Not now)
 //   { act: "over", ws, key, of, at, why: "changed"|"left" }   a Not now (the put made at `of`) is used up:
 //         the thing shows again for good (it changed), or it stopped waiting, so its next time shows
 //   { act: "archive-ws", ws, at } / { act: "back-ws", ws, at }   a whole workspace archived, and back
 //   { act: "forget", ws, at }   the workspace was deleted or made anew: nothing of it is hidden
+//   { act: "dismiss", ws, key, at, since?, turn? }   a phone closed an agent's question or a run, as a press
+//         in the bell does (key: the bell's own key; since, turn: the agent's status time and finished turns
+//         then, which say which question it was). Everybody who reads the bell's log counts it while that
+//         question stands (notif.js takeCloses), and the window takes it into the log
 // A line that doesn't parse is skipped. A file that can't be read, or has no line that parses, is
 // `broken`: nothing is hidden, and nothing more is written into it.
 //
-// Only specs and decisions, cards in Review, checks and scripts to allow and pull requests are ever in it.
-// An agent's question and a run have the bell's own dismiss instead.
+// Only specs and decisions, cards in Review, checks and scripts to allow and pull requests are ever hidden
+// in it. An agent's question and a run have the bell's own dismiss instead.
 
 export const LOG_FILE = ".herdr/needs-you.jsonl";
 export const CHANGED_KEY = "workspaces.needsyou.changed"; // { at }: something was appended just now
@@ -29,14 +34,35 @@ const ARGS_MOST = 20000;           // characters of lines per command (Windows t
 // The sections whose rows are kept in the log, and those an archived workspace hides.
 const KEPT = ["specs", "review", "allow", "prs"];
 const OF_WORKSPACE = ["specs", "review"];
+// How old the list of checks and scripts is, and that of pull requests, is known by when whoever runs the automations
+// (the background runner, else a window) wrote them, never by the file they're in: a window saves the lists it kept along
+// with all else. Shared keys, copied with the lists (the runner's state.json: automationsAt, prsAt). One rule for the
+// phone's part, the watcher (putawaywatch.js) and Needs you's screen.
+export const LIST_AT = { allow: "workspaces.automations.at", prs: "workspaces.prs.at" };
+export const listTimes = (read) => ({ allow: read(LIST_AT.allow) ?? null, prs: read(LIST_AT.prs) ?? null });
+// The time a writer says next: never one that isn't later than its last, or a newer list would look older once the
+// clock was set back.
+export const nextListTime = (last, now = Date.now()) => (Number.isFinite(last) ? Math.max(now, last + 1) : now);
+// Whether a list can say anything about a Not now (its put line: at, list): one written after the list its row was drawn
+// from, so what changed before the press counts too. A line that doesn't say which that was goes by the press: one
+// written since. Never one whose age isn't known.
+export const writtenSince = (times, section, { at, list }) => {
+  const t = times?.[section];
+  return typeof t === "number" && (typeof list === "number" ? t > list : t >= at);
+};
 // A pull request's labels (prfacts.js) with which it needs nothing from you: it stopped waiting.
 const NEEDS_NOTHING = ["Ready to merge", "Merged", "Closed", "Needs a review"];
+// A close in the bell lasts this long (notif.js EXPIRE_MS), so a phone's does too.
+const CLOSE_MS = 7 * 86400000;
 
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const arr = (v) => (Array.isArray(v) ? v : []);
 const markKey = (ws, key) => `${ws}\n${key}`;
+// Which question a close was pressed on, as far as its line says.
+const saidOf = ({ since, turn }) => ({ ...(typeof since === "number" && { since }), ...(typeof turn === "number" && { turn }) });
 
-export const emptyState = () => ({ broken: false, marks: {}, archived: {} });
+// anew: the things whose Not now ended because they changed, and when (a phone rings for them again).
+export const emptyState = () => ({ broken: false, marks: {}, archived: {}, closed: {}, anew: {} });
 export const brokenState = () => ({ ...emptyState(), broken: true });
 
 // --- reading ---
@@ -45,9 +71,10 @@ export const brokenState = () => ({ ...emptyState(), broken: true });
 function fold(state, l) {
   if (typeof l.ws !== "string" || typeof l.at !== "number") return;
   const k = typeof l.key === "string" ? markKey(l.ws, l.key) : null;
-  if (l.act === "put" && k && (l.how === "later" || l.how === "archive") && KEPT.includes(l.section)) state.marks[k] = l;
-  else if (l.act === "back" && k) delete state.marks[k];
-  else if (l.act === "over" && k) { const m = state.marks[k]; if (m && m.how === "later" && m.at === l.of) delete state.marks[k]; }
+  if (l.act === "put" && k && (l.how === "later" || l.how === "archive") && KEPT.includes(l.section)) { state.marks[k] = l; delete state.anew[k]; }
+  else if (l.act === "back" && k) { delete state.marks[k]; delete state.anew[k]; }
+  else if (l.act === "over" && k) { const m = state.marks[k]; if (m && m.how === "later" && m.at === l.of) { delete state.marks[k]; if (l.why === "changed") state.anew[k] = l.at; } }
+  else if (l.act === "dismiss" && typeof l.key === "string") state.closed[l.key] = { at: l.at, ...saidOf(l) };
   else if (l.act === "archive-ws") state.archived[l.ws] = l.at;
   else if (l.act === "back-ws" || l.act === "forget") {
     delete state.archived[l.ws];
@@ -80,7 +107,7 @@ function parseText(text) {
 
 // The state with lines just written folded in, for a screen that shows a press at once.
 export function withLines(state, lines) {
-  const out = { broken: Boolean(state?.broken), marks: { ...obj(state?.marks) }, archived: { ...obj(state?.archived) } };
+  const out = { broken: Boolean(state?.broken), marks: { ...obj(state?.marks) }, archived: { ...obj(state?.archived) }, closed: { ...obj(state?.closed) }, anew: { ...obj(state?.anew) } };
   for (const raw of arr(lines)) { const l = parsed(raw); if (l) fold(out, l); }
   return out;
 }
@@ -235,7 +262,10 @@ const usedUp = (mark, why, now) => JSON.stringify({ act: "over", ws: mark.ws, ke
 //             workspaces: [{ ws, at, count, things: [{ section, ws, key, title, item }] }],
 //             count: every hidden thing that still waits }
 //   over    lines to write(): what was Not now and has changed, so that it stays shown
-export function view(sections, state, { ids = [], all = true, now = Date.now() } = {}) {
+// listAt: listTimes(), for rows of checks and pull requests made of the published lists. A list no newer than what a
+// Not now was pressed on (writtenSince) can't say that anything has changed, so what's put away stays hidden by it.
+// null: nothing to judge by.
+export function view(sections, state, { ids = [], all = true, now = Date.now(), listAt = null } = {}) {
   const st = state ?? emptyState();
   const shown = {}, things = [], over = [];
   const workspaces = Object.entries(obj(st.archived)).filter(([ws]) => all || arr(ids).includes(ws))
@@ -253,7 +283,8 @@ export function view(sections, state, { ids = [], all = true, now = Date.now() }
       }
       const m = obj(st.marks)[markKey(t.ws, t.key)];
       if (!m) return true;
-      if (m.how === "later" && changed(section, m.sign, signOf(section, item))) { over.push(usedUp(m, "changed", now)); return true; }
+      const old = listAt !== null && (section === "allow" || section === "prs") && !writtenSince(listAt, section, m);
+      if (m.how === "later" && !old && changed(section, m.sign, signOf(section, item))) { over.push(usedUp(m, "changed", now)); return true; }
       things.push({ ...entry, how: m.how, at: m.at });
       return false;
     });
@@ -274,13 +305,23 @@ export function bellShown(items, state) {
   });
 }
 
+// --- an agent's or a run's close from a phone ---
+
+// The closes of the last week, which notif.js takeCloses counts into the bell's log: { key: { at, since?, turn? } }.
+export function closes(state, now = Date.now()) {
+  return Object.fromEntries(Object.entries(obj(state?.closed)).filter(([, c]) => now - c.at < CLOSE_MS));
+}
+export const closeLine = ({ ws, key, since, turn }, now = Date.now()) => JSON.stringify({ act: "dismiss", ws, key, at: now, ...saidOf({ since, turn }) });
+
 // --- the lines of a press ---
 
-// Not now or Archive on a row, with the item as it was drawn: what changed since then shows again.
-export function putLines(section, item, how, now = Date.now()) {
+// Not now or Archive on a row, with the item as it was drawn: what changed since then shows again. listAt: listTimes()
+// as it was when the row was drawn, of which a Not now on a check, a script or a pull request keeps its list's.
+export function putLines(section, item, how, now = Date.now(), listAt = null) {
   const t = thingOf(section, item);
   if (!t || (how !== "later" && how !== "archive")) return [];
-  return [JSON.stringify({ act: "put", ws: t.ws, key: t.key, how, at: now, section, title: clip(t.title), sign: t.sign, ...(t.file ? { file: t.file } : {}) })];
+  const list = how === "later" ? listAt?.[section] : null;
+  return [JSON.stringify({ act: "put", ws: t.ws, key: t.key, how, at: now, section, title: clip(t.title), sign: t.sign, ...(t.file ? { file: t.file } : {}), ...(typeof list === "number" && { list }) })];
 }
 // Bring back on a thing under Hidden ({ ws, key }).
 export const backLines = (thing, now = Date.now()) => [JSON.stringify({ act: "back", ws: thing.ws, key: thing.key, at: now })];
@@ -377,8 +418,9 @@ export async function lookAtSpecs({ exec, marks, dec, sp, items, own, missed, no
 }
 // A check's or script's, from the automations as the runner publishes them ({ ws: [automation] } and the
 // global ones): another text, or allowed. An automation that isn't listed says nothing.
-export function overAllow(state, automations, global, now = Date.now()) {
-  return laterMarks(state, "allow").flatMap((m) => {
+// fresh(mark): whether the list is newer than what the Not now was pressed on (writtenSince). Another says nothing.
+export function overAllow(state, automations, global, now = Date.now(), fresh = () => true) {
+  return laterMarks(state, "allow").filter(fresh).flatMap((m) => {
     const [, name, part] = m.key.split(":");
     const a = arr(m.ws === "*" ? global : obj(automations)[m.ws]).find((x) => x?.name === name);
     const text = a ? (part === "script" ? a.body : a.check) : null;
@@ -388,8 +430,8 @@ export function overAllow(state, automations, global, now = Date.now()) {
   });
 }
 // A pull request's, from workspaces.prs: another need, or none. What GitHub doesn't say, says nothing.
-export function overPrs(state, prs, needs, now = Date.now()) {
-  return laterMarks(state, "prs").flatMap((m) => {
+export function overPrs(state, prs, needs, now = Date.now(), fresh = () => true) {
+  return laterMarks(state, "prs").filter(fresh).flatMap((m) => {
     const e = obj(prs)[m.file];
     if (!e || e.waking || !m.key.endsWith(`#${e.number ?? ""}`)) return [];
     if (NEEDS_NOTHING.includes(e.label)) return [usedUp(m, "left", now)];

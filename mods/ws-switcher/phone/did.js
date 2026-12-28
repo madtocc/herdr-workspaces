@@ -4,7 +4,8 @@
 //
 // what: connected, opened, typed, message, interrupted, closed, question, accept, decline, changes, answers, holds, fails (criterion:
 // the one that was checked by hand), step (how: tick, untick,
-// failed, back; count: how many, on one card), back (a card's steps that didn't work, sent to its agent), and what it wrote on a
+// failed, back; count: how many, on one card), back (a card's steps that didn't work, sent to its agent), put_away and brought_back
+// (in Needs you; how: later or archive; all: a whole workspace), and what it wrote on a
 // board and in the notes: card_new, card_set, card_move, card_drop, note_new, note_set, note_drop, note_card, and put-back (slices: which ones). name, place (the
 // workspace's name) and on (the session's name, the title, or the card's number and title) are as they were then. n: a signed answer's number. s: which
 // session or card, or a fingerprint of a note's name, and last: when it was last open or typed in there, for telling whether the same goes on. by: "alert", for a question
@@ -101,6 +102,12 @@ export class Did {
     const same = what === "step" && this.list.find((e) => e.what === what && e.how === how && e.phone === phone && e.s === s);
     if (same && near(now, same.until ?? same.at)) Object.assign(same, { until: now, count: (same.count ?? 1) + 1 });
     else this.put({ at: now, what, phone, name, ws, place: this.place(ws), on: short([c?.id ?? card, c?.title].filter(Boolean).join(" "), 200), s, ...(how && { how }) });
+    this.write();
+  }
+  // Something put away in Needs you or brought back (away.js). how: of what's put away, later or archive. all: the whole
+  // workspace; else on is the row's title. phone: its record.
+  away({ phone, ws, how, back = false, all = false, on = null }) {
+    this.put({ at: this.now(), what: back ? "brought_back" : "put_away", phone: phone.id, name: phone.name, ws, place: this.place(ws), on: all ? "" : short(on, 200), ...(!back && { how }), ...(all && { all: true }) });
     this.write();
   }
   // Something written on a board or in the notes (writing.js). what: one of BOARD's. card, note: which one, by the name it goes by

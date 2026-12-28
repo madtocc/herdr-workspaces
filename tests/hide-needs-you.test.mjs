@@ -131,6 +131,22 @@ test("a check comes back with another text, a pull request with another need", (
   assert.deepEqual(P.bellShown(bellRows({ check: "other", label: "Conflicts" }), st), [], "archived stays away through every change");
 });
 
+// The lists with the checks and pull requests say when they were written (listTimes). A Not now keeps that of the list
+// its row was drawn from, so what's written after it counts, also before the press.
+test("a Not now on a check or pull request goes by the list its row was drawn from: a later one is believed, that one and an older one aren't", () => {
+  const s = sections(), other = sections({ bell: bellRows({ check: "test -f y", label: "Conflicts" }) });
+  const putBoth = (listAt) => P.withLines(P.emptyState(), ["allow", "prs"].flatMap((x) => P.putLines(x, s[x][0], "later", T, listAt)));
+  const shown = (st, wrote) => { const v = P.view(other, st, { listAt: { allow: wrote, prs: wrote } }); return [v.shown.allow.length, v.shown.prs.length, v.over.length]; };
+  const drawn = T - 1000, st = putBoth({ allow: drawn, prs: drawn });
+  for (const wrote of [drawn + 1, T - 500, T + 500]) assert.deepEqual(shown(st, wrote), [1, 1, 2], `written ${wrote - T}`);
+  for (const wrote of [drawn, drawn - 1, null]) assert.deepEqual(shown(st, wrote), [0, 0, 0], `written ${wrote && wrote - T}`);
+  // A line that doesn't say (an older version's, or a list whose age isn't known) goes by the time of the press.
+  for (const none of [undefined, { allow: null, prs: null }]) {
+    const old = putBoth(none);
+    assert.deepEqual([T - 500, T, T + 500].map((w) => shown(old, w)[0]), [0, 1, 1], JSON.stringify(none));
+  }
+});
+
 test("Archive stays through a restart, more than a week and every change", async () => {
   const file = fresh(), s = sections();
   assert.deepEqual(await write(file, P.putLines("specs", s.specs[0], "archive", T - 30 * DAY)), { ok: true, why: null });
@@ -270,6 +286,7 @@ test("the watcher records a check's new text and a pull request that got fine, f
   assert.ok(!JSON.stringify(shared).includes("weekly's check"), "no titles in shared state");
   shared["workspaces.automations"].acme[0].check = "test -f y";
   shared["workspaces.prs"]["/w/acme/tasks/ACM-2.md"].label = "Ready to merge";
+  Object.assign(shared, { "workspaces.automations.at": T + 15000, "workspaces.prs.at": T + 15000 });
   await w.tick(T + 20000);
   assert.deepEqual((await read(file)).marks, {});
 });
