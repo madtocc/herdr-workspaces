@@ -10,6 +10,8 @@
 #   herdr-ws-run --add (--at TIME | --when LINE) [...] prompt   add one (--help says more)
 #   herdr-ws-run --off <automation>                   turn one off
 #   herdr-ws-run --on <automation> [--at TIME]        turn one back on (a new time for a one-time one)
+#   herdr-ws-run --pause [--for 1h | --until TIME]    hold everything a workspace's automations start by themselves
+#   herdr-ws-run --resume                             end that pause now
 #   herdr-ws-run --list                               every automation and its when: line
 #
 # --global with --add makes one for every workspace (~/.herdr/automations); with
@@ -21,6 +23,9 @@
 # closed runs when it opens, if that's within an hour. <workspace> is the folder
 # name in ~/.herdr/workspaces; --add and --off find it from the current folder,
 # the way herdr-ws-agent does, unless given --workspace. Times are this computer's.
+#
+# A pause is ~/.herdr/workspaces/<id>/.paused.json, { "from": ms, "until": ms or null }, as the Automations screen's
+# Pause writes it (../pausefacts.js): no automation's own file is touched, and a start from here still works.
 #
 # While Automations is off in Herdr's Settings > Features (~/.herdr/settings.jsonc,
 # "features": { "automations": false }), nothing runs: a start is refused (exit 3),
@@ -45,6 +50,8 @@ usage="usage: herdr-ws-run <workspace> <automation> [text... | -]
          (either: [--timeout DUR] [--notify problems|results|all|none] [--missed run|skip|always] [--dedupe changed|always] [--secret-env VAR=name]...)
        herdr-ws-run --off <automation> [--workspace ID | --global]
        herdr-ws-run --on <automation> [--at TIME] [--workspace ID | --global]
+       herdr-ws-run --pause [--for DUR | --until TIME] [--workspace ID]
+       herdr-ws-run --resume [--workspace ID]
        herdr-ws-run --list
        herdr-ws-run --help"
 
@@ -198,6 +205,13 @@ Have an agent do something later, from a folder in the workspace:
                                 unless you add --global
   herdr-ws-run --on NAME        turn it back on; a one-time one whose time has
                                 passed needs --at TIME, its new time
+  herdr-ws-run --pause          pause a workspace's automations: none starts by itself
+                                there until you --resume. --for 1h (30m, 2 days) or
+                                --until TIME (as --at) ends it by itself. Each one's
+                                own on or off stays as it is, a start from here still
+                                works, and what comes due meanwhile doesn't run late.
+                                For this folder's workspace, or --workspace ID
+  herdr-ws-run --resume         end the pause now
   herdr-ws-run --list           every automation, with its when: line
   herdr-ws-run WS NAME [text]   start one now
 
@@ -339,6 +353,36 @@ resolve() {
   later "$x" "$now" || return 2
 }
 
+# Workspace $1's automations are paused now, as pausefacts.js reads its file: pfrom and puntil are its ms, puntil null
+# until somebody resumes. A file that can't be read holds until then too.
+is_paused() {
+  pfrom= puntil=null
+  [ -f "$dir/$1/.paused.json" ] || return 1
+  p=$(tr -d ' \t\r\n' < "$dir/$1/.paused.json" 2>/dev/null | sed -nE 's/^\{"from":([0-9]{1,15}),"until":(null|[0-9]{1,15})\}$/\1 \2/p') || p=
+  [ -n "$p" ] || return 0
+  pfrom=${p% *} puntil=${p#* }
+  [ "$puntil" = null ] || [ "$puntil" -gt "$(date +%s)000" ]
+}
+# When a pause with puntil $1 ends, in words: "until 15:40" today, else "until Mon 28 Dec 06:00".
+pause_end() {
+  [ "$1" != null ] || { printf 'until you resume'; return; }
+  s=${1%???}
+  if [ "$(at_epoch "$s" %Y-%m-%d)" = "$(date +%Y-%m-%d)" ]; then printf 'until %s' "$(at_epoch "$s" %H:%M)"
+  else printf 'until %s' "$(at_epoch "$s" "%a %d %b %H:%M" | sed 's/ 0\([0-9]\) / \1 /')"; fi
+}
+# "YYYY-MM-DD HH:MM" $1 as epoch seconds (BSD date fills in the current seconds unless they're given).
+epoch() { date -j -f "%Y-%m-%d %H:%M:%S" "$1:00" +%s 2>/dev/null || date -d "$1" +%s; }
+# What a pause of workspace $1 means for an automation just added or turned on there; $2: its one time, if it has one.
+pause_note() {
+  is_paused "$1" || return 0
+  if [ -n "${2:-}" ] && { [ "$puntil" = null ] || [ "$(epoch "$2")000" -lt "$puntil" ]; }; then
+    if [ "$puntil" = null ]; then echo "$1's automations are paused until you resume: if that's still so at its time, it won't run then or later. herdr-ws-run --resume --workspace $1 ends the pause. Tell the person." >&2
+    else echo "$1's automations are paused $(pause_end "$puntil"), and its time falls in that: it won't run then or later. Give it a later time, or end the pause: herdr-ws-run --resume --workspace $1. Tell the person." >&2; fi
+  else
+    echo "$1's automations are paused $(pause_end "$puntil"): it waits until the pause ends (herdr-ws-run --resume --workspace $1 ends it sooner). Tell the person." >&2
+  fi
+}
+
 # A front matter value in double quotes, on one line.
 q() { printf '"%s"' "$(printf '%s' "$1" | tr '\r\n' '  ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"; }
 # Key $1 with the lines of $2 as a YAML block ("check: |-", each line two spaces in; a first line
@@ -368,13 +412,18 @@ if [ "${1:-}" = --list ]; then
     ws=${f#"$dir"/}
     name=${f##*/}
     off=
-    case $(front "$f" enabled) in false|no|off|0) off="  (off)" ;; esac
+    case $(front "$f" enabled) in
+      false|no|off|0) off="  (off)" ;;
+      *) if is_paused "${ws%%/*}"; then off="  (paused)"; fi ;;
+    esac
     printf '%s %s  %s%s\n' "${ws%%/*}" "${name%.md}" "$(front "$f" when)" "$off"
     found=1
   done
   # Those for every workspace, as "*": a workspace's own of the same name replaces one there.
+  everywhere=
   for f in "$global"/*.md; do
     [ -f "$f" ] || continue
+    everywhere=", the ones for every workspace there included"
     name=${f##*/}
     off=
     case $(front "$f" enabled) in false|no|off|0) off="  (off)" ;; esac
@@ -383,7 +432,61 @@ if [ "${1:-}" = --list ]; then
     found=1
   done
   [ -n "$found" ] || echo "No automations yet: add one with --add, or in Herdr's Automations screen."
+  for f in "$dir"/*/.paused.json; do
+    [ -f "$f" ] || continue
+    ws=${f#"$dir"/} ws=${ws%%/*}
+    if [ -f "$dir/$ws/workspace.jsonc" ] && is_paused "$ws"; then echo "$ws's automations are paused $(pause_end "$puntil")$everywhere."; fi
+  done
   off_note "none of these run until they're on again."
+  exit 0
+fi
+
+if [ "${1:-}" = --pause ] || [ "${1:-}" = --resume ]; then
+  mode=${1#--}
+  shift
+  for= till= wsid=
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --for|--until|--workspace)
+        [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"
+        case $1 in --for) for=$2 ;; --until) till=$2 ;; --workspace) wsid=$2 ;; esac
+        shift 2 ;;
+      --global) die "--$mode is for one workspace. Automations in Herdr's Settings > Features turns them off in all of them" ;;
+      -*) die "unknown option $1
+$usage" ;;
+      *) die "--$mode takes no name (\"$1\"): it's for all of a workspace's automations. herdr-ws-run --off $1 turns one off" ;;
+    esac
+  done
+  [ "$mode" = pause ] || [ -z "$for$till" ] || die "--for and --until go with --pause"
+  [ -z "$for" ] || [ -z "$till" ] || die "give --for or --until, not both"
+  [ -n "$wsid" ] || wsid=$(workspace_of "$(pwd -P)")
+  [ -n "$wsid" ] || die "this folder ($(pwd -P)) isn't in a Herdr workspace: run it from one, or pass --workspace <id> (ls ~/.herdr/workspaces)"
+  case $wsid in */*|.*) die "\"$wsid\" is a workspace's folder name, not a path" ;; esac
+  [ -d "$dir/$wsid" ] || die "there's no workspace \"$wsid\" (ls ~/.herdr/workspaces)"
+  now=$(date +%s)000 end=null
+  if [ -n "$for$till" ]; then
+    set +e
+    t=$(resolve "${till:-in $for}")
+    r=$?
+    set -e
+    [ $r -ne 2 ] || die "\"$for$till\" ($t) has already passed, so nothing is paused"
+    [ $r -eq 0 ] || { [ -n "$for" ] && die "can't read \"$for\" as a length of time, so nothing is paused: try 30m, 1h or \"2 days\""; die "can't read \"$till\" as a time, so nothing is paused: try \"tomorrow 6am\", \"18:30\", \"monday 9am\" or \"2026-11-12 06:00\""; }
+    end=$(epoch "$t")000
+  fi
+  # Written aside, then moved in, so Herdr never reads half of it.
+  keep_pause() { printf '{"from":%s,"until":%s}\n' "$1" "$2" > "$dir/$wsid/.paused.json.$$.tmp" && mv "$dir/$wsid/.paused.json.$$.tmp" "$dir/$wsid/.paused.json"; }
+  if [ "$mode" = resume ]; then
+    is_paused "$wsid" || { echo "$wsid's automations aren't paused."; exit 0; }
+    keep_pause "${pfrom:-0}" "$now" || die "couldn't write $dir/$wsid/.paused.json: they're still paused"
+    echo "$wsid's automations carry on from now. What came due during the pause doesn't run late."
+    off_note "none of them run until they're on again."
+    exit 0
+  fi
+  # Paused already: one pause, with the newer end.
+  is_paused "$wsid" || pfrom=
+  keep_pause "${pfrom:-$now}" "$end" || die "couldn't write $dir/$wsid/.paused.json: nothing is paused"
+  if [ "$end" = null ]; then echo "Paused $wsid's automations until you resume. herdr-ws-run --resume --workspace $wsid ends it."
+  else echo "Paused $wsid's automations $(pause_end "$end"). herdr-ws-run --resume --workspace $wsid ends it sooner."; fi
   exit 0
 fi
 
@@ -450,7 +553,7 @@ $usage" ;;
       set_here "$global/$name.md" "$wsid" remove
       case $(front "$global/$name.md" enabled) in
         false|no|off|0) echo "\"$name\" is for every workspace and is off in all of them: herdr-ws-run --on $name --global turns it on." ;;
-        *) echo "Turned on \"$name\" in $wsid ($(front "$global/$name.md" when))." ;;
+        *) echo "Turned on \"$name\" in $wsid ($(front "$global/$name.md" when))."; pause_note "$wsid" ;;
       esac
     fi
     exit 0
@@ -507,7 +610,9 @@ $usage" ;;
       echo "Turned on \"$name\" in $where: it runs once, ${pretty:-$t}, then turns itself off."
     else
       echo "Turned on \"$name\" in $where ($cur)."
+      [ -z "$once" ] || t=$was
     fi
+    [ -n "$glob" ] || pause_note "$wsid" "${once:+$t}"
     off_note "it won't run until they're on again."
     exit 0
   fi
@@ -680,7 +785,7 @@ $usage" ;;
   [ -z "$adder" ] || echo "When they allow it, Herdr tells you here (\"Allowed: $name in …\"), so you needn't wait for them to say so."
   echo "File: $file"
   if [ -n "$glob" ]; then echo "To cancel: herdr-ws-run --off $name --global"
-  else echo "To cancel: herdr-ws-run --off $name --workspace $wsid"; fi
+  else echo "To cancel: herdr-ws-run --off $name --workspace $wsid"; pause_note "$wsid" "${at:+$t}"; fi
   if automations_off; then
     echo "$off_words: it's kept, and doesn't run until they're on again (a time that passes meanwhile doesn't run late). Tell the person." >&2
   elif [ -n "$maybe_off" ]; then

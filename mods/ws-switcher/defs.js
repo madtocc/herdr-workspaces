@@ -8,6 +8,7 @@ import { exec } from "./posix.js";
 import * as fs from "fs/promises";
 import { readOrder, sortDefs } from "./arrange.js";
 import * as P from "./presetfacts.js";
+import { PAUSE_FILE, readPause } from "./pausefacts.js";
 export { parsePreset, words } from "./presetfacts.js";
 
 export const dir = () => `${home()}/.herdr/workspaces`;
@@ -124,6 +125,8 @@ export async function loadDefs(saved, noFile = []) {
         // herdr-ws-spec status names). What the block says, the view asks herdr-ws-spec.
         // Off with the block kept ("on": false) counts as off, by the command's own rule (specfacts blockOn).
         specs: blockOn(c),
+        // Its automations' pause, the one going on or the last one (pausefacts.js); null: never paused.
+        paused: readPause(await readTextFile(`${at}/${PAUSE_FILE}`).catch(() => "")),
       });
     } catch (e) {
       defs.push({ id, dir: at, name: id, color: null, root: "", folders: [], children: [], hidden: [], instructions: "", error: String(e?.message ?? e) });

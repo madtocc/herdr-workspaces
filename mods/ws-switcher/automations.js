@@ -117,6 +117,12 @@
 // gathered, checks don't run and GitHub isn't asked; a run already going finishes and closes
 // as usual. On again it carries on from then (gate()): no catch-up, an `every` one waits its
 // interval, GitHub's first look only notes what's there (featuregate.js).
+//
+// One workspace's automations paused for a while (pausefacts.js; ~/.herdr/workspaces/<id>/.paused.json, in its
+// def as `paused`): nothing there starts by itself (fire(), launch() and drain() refuse, so no check runs
+// either), while Run now and herdr-ws-run still do. What would set them off is still looked at, so it's old news
+// when the pause ends; what came due in it never runs late, also when Herdr was closed meanwhile (next(),
+// catchUp(), github()). Their files aren't touched.
 
 import { spaces, agents, terminals, focused, run, shared, setShared, home, appHome, readTextFile, writeTextFile, watchFolder, notify, knownAgents, window, hc } from "herdr";
 import { exec } from "./posix.js";
@@ -133,6 +139,7 @@ import {
   shellOf, findChainCycle, pruneRuns,
 } from "./autofacts.js";
 import { OFF_NOTE, everyNext } from "./featuregate.js";
+import { PAUSE_FILE, PAUSED_NOTE, readPause, pausedNow, inPause, lookFrom } from "./pausefacts.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
 import { cantBuild } from "./nobuildfacts.js";
@@ -559,9 +566,29 @@ export class Runner {
     this.ghRebase = null;       // on again: the repos whose next GitHub look only notes what's there
     this.vault = { text: undefined, entries: [], error: null }; // meta.json as last read (names and policies, never values)
     this.vaultLooked = 0;
+    this.held = null;           // the workspaces paused at the last tick
+    this.unreadPauses = new Set(); // those whose pause file can't be read, said once in the output
   }
 
   automationsOn() { return this.h.featureOn ? this.h.featureOn("automations") !== false : true; }
+  // The workspace's pause as its def has it, and whether it holds now.
+  pauseOf(ws) { return this.def(ws)?.paused ?? null; }
+  paused(ws, now = Date.now()) { return pausedNow(this.pauseOf(ws), now); }
+  // The same from its file as it is now, right before a start: a pause made a moment ago holds before the
+  // folder watch has read it (and one ended a moment ago doesn't).
+  async pausedYet(ws) {
+    const def = this.def(ws);
+    return Boolean(def) && pausedNow(readPause(await readTextFile(`${def.dir}/${PAUSE_FILE}`).catch(() => "")), Date.now());
+  }
+  // A start the pause refused on its way (id: its queued entry): noted as skipped, and nothing of it is kept that
+  // would hold back the next one: its last start, and what its check printed (asked: it ran), which nobody saw.
+  pausedStart(ws, a, at, why, { id = null, asked = false, ...extra } = {}) {
+    const k = `${ws}/${a.name}`;
+    if (extra.lastBefore !== undefined) { if (extra.lastBefore === null) delete this.state.last[k]; else this.state.last[k] = extra.lastBefore; }
+    if (asked) delete this.state.printed[k];
+    if (id) this.patch(id, { status: "skipped", note: PAUSED_NOTE });
+    else this.log({ ws, name: a.name, at, why, status: "skipped", note: PAUSED_NOTE });
+  }
   vaultOn() { return this.h.featureOn ? this.h.featureOn("vault") !== false : true; }
 
   // --- Vault: what secret_env names, as meta.json has it ---
@@ -1091,6 +1118,10 @@ export class Runner {
       for (const a of autos) if (a.trigger.kind === "every") this.state.base[`${ws}/${a.name}`] ??= now;
     }
     this.list = list;
+    for (const d of shared("workspaces.defs") ?? []) {
+      if (d.paused?.broken && !this.unreadPauses.has(d.id)) console.log(`automations: ${tilde(`${d.dir}/${PAUSE_FILE}`)} can't be read, so ${d.id}'s automations stay paused until you resume them`);
+      if (d.paused?.broken) this.unreadPauses.add(d.id); else this.unreadPauses.delete(d.id);
+    }
     // Each github automation's repo; one that couldn't be found is looked for again.
     for (const k of Object.keys(this.repos)) if (this.repos[k].error) delete this.repos[k];
     const watched = new Set(); // "<repo>\t<event>", and "<repo>\tlabeled\t<label>" for each label
@@ -1192,14 +1223,14 @@ export class Runner {
       const last = this.state.last[`${ws}/${a.name}`] ?? 0;
       let missed = null;
       for (let t = Math.floor(Math.max(from, cutoff) / 60e3) * 60e3; t < Math.floor(now / 60e3) * 60e3; t += 60e3) {
-        if (t > last && due(a.trigger, new Date(t))) missed = t;
+        if (t > last && !inPause(this.pauseOf(ws), t) && due(a.trigger, new Date(t))) missed = t;
       }
       if (missed) { this.pending.push({ ws, name: a.name, why: `Missed ${shortTime(missed, now)} ${reason}` }); return; }
       if (older >= cutoff) return;
       // Due minutes from `older` up to the cutoff, after its last run.
       let count = 0, latest = null;
       for (let t = nextAt(a.trigger, Math.max(older, last) - 60e3); t !== null && t < cutoff && count < 50000; t = nextAt(a.trigger, t)) {
-        if (t > last && t >= older) { count++; latest = t; }
+        if (t > last && t >= older && !inPause(this.pauseOf(ws), t)) { count++; latest = t; }
       }
       if (!latest) return;
       const when = `${count > 1 ? `${count} times, last ` : ""}${shortTime(latest, now)}`;
@@ -1218,13 +1249,16 @@ export class Runner {
     }
   }
 
+  // Its next start: while paused, the first one after the pause (none while that has no end).
   next(ws, a, now) {
     if (!a.enabled || a.error) return null;
+    const p = this.pauseOf(ws), from = lookFrom(p, now);
+    if (from === null) return null;
     if (a.trigger.kind === "every") {
       const k = `${ws}/${a.name}`;
-      return everyNext(this.state.last[k] ?? this.state.base[k] ?? now, a.trigger.ms, this.state.resumed);
+      return everyNext(this.state.last[k] ?? this.state.base[k] ?? now, a.trigger.ms, Math.max(this.state.resumed ?? 0, p?.until ?? 0));
     }
-    return nextAt(a.trigger, now);
+    return nextAt(a.trigger, from);
   }
 
   // Its check failed the last time it was set off (and hasn't been changed since).
@@ -1312,6 +1346,10 @@ export class Runner {
     this.cx = cx;
     this.approvals();
     const now = Date.now();
+    // A pause ended: GitHub is asked now, so what happens from here on isn't taken for something from the pause.
+    const held = Object.keys(this.list).filter((ws) => this.paused(ws, now));
+    if (this.held?.some((ws) => !held.includes(ws))) this.ghPolled = 0;
+    this.held = held;
     // Automations off: the minutes still pass (so nothing is caught up later) and runs going
     // finish, but nothing starts and nothing is asked.
     const { on } = this.gate(now);
@@ -1336,7 +1374,7 @@ export class Runner {
       this.save();
       this.publish();
     }
-    if (on) this.each((ws, a) => { if (a.trigger.kind === "every" && now >= this.next(ws, a, now)) this.fire(cx, ws, a, a.summary); });
+    if (on) this.each((ws, a) => { if (a.trigger.kind === "every" && !this.paused(ws, now) && now >= this.next(ws, a, now)) this.fire(cx, ws, a, a.summary); });
     this.watchAgents(cx);
     this.stalled(now);
     this.finished(cx, now);
@@ -1373,6 +1411,7 @@ export class Runner {
       if (how.manual) this.log({ ws, name: a.name, at: now, why, status: "skipped", note: OFF_NOTE });
       return;
     }
+    if (!how.manual && this.paused(ws, now)) return;
     let lastBefore;
     if (!how.manual) {
       if (this.starting.has(key) || this.waitQueue.some((q) => q.key === key)) return;
@@ -1511,6 +1550,7 @@ export class Runner {
       const a = this.find(q.ws, q.name);
       const why = !on ? OFF_NOTE : !a ? "It was taken out while it waited." : (!a.enabled && !q.extra?.onceTurned) || a.error ? "It was turned off while it waited." : null;
       if (why) { this.patch(q.id, { status: "skipped", note: why }); continue; }
+      if (this.paused(q.ws)) { this.pausedStart(q.ws, a, q.at, q.why, { id: q.id, asked: q.extra?.checked !== undefined }); continue; }
       if (!this.free(q.kind)) { left.push(q); continue; }
       this.launching[q.kind]++;
       this.state.runs = this.state.runs.filter((r) => r.id !== q.id);
@@ -1529,6 +1569,7 @@ export class Runner {
     try {
       // Turned off while it waited its turn: it doesn't start (nor its check).
       if (!this.automationsOn()) { this.log({ ws, name: a.name, at, why, status: "skipped", note: OFF_NOTE }); return; }
+      if (!manual && await this.pausedYet(ws)) { this.pausedStart(ws, a, at, why, extra); return; }
       // A start on its own (a schedule, a card, a file, a chain): its file read now, and that record used for
       // everything below (on or off, its trigger, its check and script, tested against what was allowed).
       // A start on its own (a schedule, a card, a file, a chain) or by hand: its file read now, and that record
@@ -1608,6 +1649,8 @@ export class Runner {
         }
         if (!manual && !this.checked(ws, a, at, why, res)) return;
         all.check = res.out ?? "";
+        // Paused while its check ran: the run it was for doesn't start.
+        if (!manual && await this.pausedYet(ws)) { this.pausedStart(ws, a, at, why, { ...extra, asked: true }); return; }
       }
       // No slot free: it waits its turn (a manual start never does).
       if (!held) {
@@ -2055,7 +2098,7 @@ export class Runner {
     const now = Date.now();
     this.each((ws, a) => {
       if (a.trigger.kind !== "files" || folderPath(this.def(ws), a.trigger.folder) !== folder) return;
-      if (this.busy(this.lastRun(ws, a.name))) return;
+      if (this.paused(ws, now) || this.busy(this.lastRun(ws, a.name))) return;
       const f = (this.files[`${ws}/${a.name}`] ??= { ws, name: a.name, folder, paths: new Set(), at: now });
       for (const p of kept) f.paths.add(p);
       f.at = now;
@@ -2087,7 +2130,9 @@ export class Runner {
   //   failed (ci)        the default branch's workflow runs: the newest of each workflow, failed (or timed
   //                      out, or it couldn't start), not seen before
   //   labeled            recently updated open issues and PRs: per label, each number not seen with it before
-  // What happens while Herdr is closed is picked up when it opens.
+  // What happens while Herdr is closed is picked up when it opens. What happened in a workspace's pause sets
+  // nothing off there: GitHub says when (opened, merged, ci), or else the first look after the pause only notes
+  // what's there (state.githubAt: when each repo was last read).
   github(cx) {
     if (this.ghBusy) return;
     const watch = new Map(); // repo -> [{ ws, a, folder }]
@@ -2110,6 +2155,8 @@ export class Runner {
         }
         for (const [repo, subs] of watch) {
           const rebase = Boolean(this.ghRebase?.has(repo));
+          const asked = Date.now(), since = (this.state.githubAt ??= {})[repo] ?? 0;
+          const old = (ws, at) => { const p = this.pauseOf(ws), t = Date.parse(at ?? ""); return Number.isFinite(t) ? inPause(p, t) : Boolean(p) && p.until !== null && since < p.until; };
           this.ghRebase?.delete(repo);
           const wants = (event) => subs.filter((x) => (x.a.trigger.event ?? "opened") === event);
           delete this.ghWarn[repo];
@@ -2122,11 +2169,12 @@ export class Runner {
             if (out === null) this.ghWarn[repo] ??= `Can't read ${repo} with gh: ${String(r.stderr || r.stdout || "no answer").trim().split("\n")[0]}`;
             return out;
           };
-          const fireFor = (list, it, why, key, vars) => {
+          const fireFor = (list, it, at, why, key, vars) => {
             const isPr = Boolean(it.pull_request);
             for (const { ws, a, folder } of list) {
               const t = a.trigger;
               if (t.what !== "ci" && (t.what === "pr") !== isPr) continue;
+              if (old(ws, at)) continue;
               if (t.others && this.me && it.user?.login === this.me) continue;
               if (t.label && t.event !== "labeled" && !(it.labels ?? []).some((l) => String(l.name ?? l).toLowerCase() === t.label.toLowerCase())) continue;
               this.fire(cx, ws, a, why, vars ?? itemVars(repo, it), { key, folder });
@@ -2141,7 +2189,7 @@ export class Runner {
               this.state.github[repo] = Math.max(seen ?? 0, ...items.map((it) => it.number ?? 0));
               if (seen !== undefined) {
                 for (const it of items.filter((x) => x.number > seen).sort((x, y) => x.number - y.number).slice(-MAX_NEW)) {
-                  fireFor(wants("opened"), it, `${it.pull_request ? "PR" : "Issue"} #${it.number} opened in ${repo}`, `${repo}#${it.number}`);
+                  fireFor(wants("opened"), it, it.created_at, `${it.pull_request ? "PR" : "Issue"} #${it.number} opened in ${repo}`, `${repo}#${it.number}`);
                 }
               }
             }
@@ -2156,7 +2204,7 @@ export class Runner {
               this.state.githubReview[repo] = items.map((it) => it.number);
               if (seen !== undefined) {
                 for (const it of items.filter((x) => !seen.includes(x.number)).slice(0, MAX_NEW)) {
-                  fireFor(wants("review-requested"), { ...it, pull_request: it.pull_request ?? {} }, `Your review is asked for on PR #${it.number} in ${repo}`, `${repo}#${it.number}:review`);
+                  fireFor(wants("review-requested"), { ...it, pull_request: it.pull_request ?? {} }, null, `Your review is asked for on PR #${it.number} in ${repo}`, `${repo}#${it.number}:review`);
                 }
               }
             }
@@ -2171,7 +2219,7 @@ export class Runner {
               this.state.githubMerged[repo] = [...new Set([...merged.map((it) => it.number), ...(seen ?? [])])].slice(0, 100);
               if (seen !== undefined) {
                 for (const it of merged.filter((x) => !seen.includes(x.number)).reverse().slice(-MAX_NEW)) {
-                  fireFor(wants("merged"), { ...it, pull_request: {} }, `PR #${it.number} merged in ${repo}`, `${repo}#${it.number}:merged`);
+                  fireFor(wants("merged"), { ...it, pull_request: {} }, it.merged_at, `PR #${it.number} merged in ${repo}`, `${repo}#${it.number}:merged`);
                 }
               }
             }
@@ -2196,7 +2244,7 @@ export class Runner {
               if (seen !== undefined) {
                 for (const w of failing.filter((x) => !seen.includes(x.id))) {
                   const block = [`The ${w.name ?? "workflow"} workflow failed on ${branch} in ${repo} (run #${w.run_number}): ${w.display_title ?? ""}`.trim(), w.html_url].filter(Boolean).join("\n");
-                  fireFor(wants("failed"), w, `${w.name ?? "A workflow"} failed in ${repo}`, `${repo}:ci:${w.id}`, {
+                  fireFor(wants("failed"), w, w.updated_at, `${w.name ?? "A workflow"} failed in ${repo}`, `${repo}:ci:${w.id}`, {
                     workflow: w.name ?? "", url: w.html_url ?? "", title: w.display_title ?? "", number: String(w.run_number ?? ""), repo, event: block,
                   });
                 }
@@ -2222,11 +2270,13 @@ export class Runner {
               this.state.githubLabeled[repo] = byLabel;
               for (const p of fresh.slice(0, MAX_NEW)) {
                 const who = wants("labeled").filter((x) => x.a.trigger.label.toLowerCase() === p.label);
-                fireFor(who, p.it, `${p.it.pull_request ? "PR" : "Issue"} #${p.it.number} got the label ${p.label} in ${repo}`, `${repo}#${p.it.number}:label:${p.label}`);
+                fireFor(who, p.it, null, `${p.it.pull_request ? "PR" : "Issue"} #${p.it.number} got the label ${p.label} in ${repo}`, `${repo}#${p.it.number}:label:${p.label}`);
               }
             }
           }
+          if (!this.ghWarn[repo]) this.state.githubAt[repo] = asked;
         }
+        for (const repo of Object.keys(this.state.githubAt ?? {})) if (!watch.has(repo)) delete this.state.githubAt[repo];
         this.save();
         this.publish();
       } finally {

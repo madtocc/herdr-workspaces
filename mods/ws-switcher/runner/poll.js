@@ -1,10 +1,11 @@
 // The runner's slow look beside its folder watches: a watch can miss a save (on Linux, Node watches each
 // file by itself, so a file saved by rename is seen once and then not), so once a minute the automation
-// files, each workspace's workspace.jsonc, its cards (tasks/*.md: a card's pr: line, a card that moved) and
+// files, each workspace's workspace.jsonc and pause (.paused.json), its cards (tasks/*.md: a card's pr: line, a card that moved) and
 // its presets (agents/*.md) are listed with their inode, size and time. Only when that differs from
 // the last look does it ask for the same reload a watch event asks for; unchanged, it does nothing at all.
 // Node only (the runner's own code, never loaded by Herdr's window).
 import * as nfs from "node:fs/promises";
+import { PAUSE_FILE } from "../pausefacts.js";
 
 export const POLL = 60000;
 
@@ -16,6 +17,7 @@ export async function filesNow(wsDir, globalDir) {
   const md = (n) => n.endsWith(".md") && !n.startsWith(".");
   for (const id of await names(wsDir, (n) => !n.startsWith("."))) {
     await add(`${wsDir}/${id}/workspace.jsonc`);
+    await add(`${wsDir}/${id}/${PAUSE_FILE}`);
     for (const sub of ["automations", "tasks", "agents"]) for (const n of await names(`${wsDir}/${id}/${sub}`, md)) await add(`${wsDir}/${id}/${sub}/${n}`);
   }
   for (const n of await names(globalDir, md)) await add(`${globalDir}/${n}`);
