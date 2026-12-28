@@ -258,6 +258,9 @@ export async function press(live, n, mark, bytes) {
 // eslint-disable-next-line no-control-regex
 export const clean = (text) => text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").replace(/\n+$/, "");
 
+// As an agent's first words: with a dash in front they'd be a flag, and a ! may be a line for its shell.
+export const plain = (text) => (/^[-!]/.test(text) ? ` ${text}` : text);
+
 // What the program asked its terminal for, from a whole picture of it: the numbers of what's on.
 function modes(picture) {
   const on = new Set();

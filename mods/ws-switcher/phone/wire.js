@@ -9,7 +9,7 @@
 // what engine.js keeps, and of an error only its kind.
 
 import net from "node:net";
-import { agentOf, keep } from "./engine.js";
+import { agentOf, keep, startedOf } from "./engine.js";
 
 const DATA = 0, CREDIT = 1, CLOSE = 2, RESIZE = 3;
 const HEAD = 9;
@@ -20,7 +20,7 @@ const CALLS = ["events.subscribe", "terminal.get", "terminal.attach", "terminal.
 
 const num = (v) => (Number.isFinite(v) ? v : null), str = (v) => (typeof v === "string" ? v : null);
 const reportOf = (s) => (typeof s?.state === "string" ? { state: s.state, msg: str(s.msg) ?? "" } : null);
-export const bare = (t) => ({ live: t?.state === "live", pid: num(t?.pid), made: num(t?.created_ms), agent: agentOf(t?.status, t?.foreground), front: num(t?.foreground?.pid), program: str(t?.foreground?.name), report: reportOf(t?.status), turn: num(t?.turn) ?? 0, submit: str(t?.submit), stop: str(t?.stop), gap: num(t?.paste_gap_ms), size: [num(t?.cols) ?? 0, num(t?.rows) ?? 0] });
+export const bare = (t) => ({ live: t?.state === "live", pid: num(t?.pid), made: num(t?.created_ms), agent: agentOf(t?.status, t?.foreground), front: num(t?.foreground?.pid), program: str(t?.foreground?.name), report: reportOf(t?.status), turn: num(t?.turn) ?? 0, submit: str(t?.submit), stop: str(t?.stop), gap: num(t?.paste_gap_ms), size: [num(t?.cols) ?? 0, num(t?.rows) ?? 0] , starts: startedOf(t?.argv) });
 
 export function frame(channel, kind, payload = Buffer.alloc(0)) {
   const h = Buffer.alloc(HEAD);

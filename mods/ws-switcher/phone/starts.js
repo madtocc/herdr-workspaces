@@ -280,13 +280,16 @@ export class Starts {
     const look = new Look(), it = (await this.all(def, at?.at ?? null, look)).find((x) => x.row.who === who);
     if (!it) return { why: "who" };
     if (!at) return { why: "place" };
-    const { row } = it, pick = (list, now, w) => (w !== now && list.includes(w) ? w : "");
+    return { place: { key: at.key, at: at.at, name: at.name, ...(at.kind === "root" && { own: true }) }, ...this.begins(it, { model, effort }, look) };
+  }
+  // One out of all(), read with that look, on what was picked: { row, still(), launch(task) } of one(). For a start on a card too (cardstarts.js).
+  begins({ row, command }, { model, effort } = {}, look) {
+    const pick = (list, now, w) => (w !== now && list.includes(w) ? w : "");
     return {
       row,
-      place: { key: at.key, at: at.at, name: at.name, ...(at.kind === "root" && { own: true }) },
       still: () => look.same(),
       launch: (task = "") => {
-        const l = it.command(pick(row.models, row.model, model), pick(row.efforts, row.effort, effort), task);
+        const l = command(pick(row.models, row.model, model), pick(row.efforts, row.effort, effort), task);
         return { argv: l.argv, task: launched(l.argv) ? l.task : this.lastWord(l), ...(l.checked !== undefined && { checked: l.checked }) };
       },
     };

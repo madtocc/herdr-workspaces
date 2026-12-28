@@ -94,17 +94,23 @@ import { View, div, svg, image } from "gpui-kit";
 import { closeAskFor, takeClose, leaveView } from "./viewclose.js";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, window, home, appHome, watchFolder, readTextFile, writeTextFile, notify, knownAgents, checking } from "herdr";
-import { exec } from "./posix.js";
+import { exec, onWindows } from "./posix.js";
 import * as fs from "fs/promises";
 import { cardStarter, words } from "./startcard.js";
+// One start at a time on a card, with a phone and the assistant too: its lock, and what the engine says runs on it.
+import { holdBy, engineBy, Held } from "./cardhold.js";
 import { programOf, startChoices, firstPick, overOf, columnWidth, WIDE_COLUMN, agentChips, folderChips, presetsOf } from "./startfacts.js";
 import { normShape, SHAPE_CHIPS, shapeNote, readSpecShow, readSpecInfos, oneReadAtATime, sliceRow } from "./shapefacts.js";
 // boardplan.js: the board's card reading, columns, agents and plan; ws-specs has a byte copy (one rule for its count).
 import {
-  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, putBackWords,
+  boardOf, split, field, cardFromText, sortCards, expandPath, folderPath as folderPathOf, folderChoices, realOf, agentOf, rowAgentOf, planOf as planOfRule, specInfoFrom, offersBuild, markGoneBranches, putBackWords,
 } from "./boardplan.js";
+import { parentOf, withFields } from "./cardfields.js";
 // slicefacts.js imports parentfacts.js, a byte-for-byte copy of ws-switcher's (mods can't import across mods).
-import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards } from "./slicefacts.js";
+import { sliceView, slicesFor, sliceOfLine, sliceOfTip, foldTip, offersStart, sliceRows, rowLines, foldKey, isSpecCard, closedRows, bodyToSave, isGroupCard, boardCards, searchCards } from "./slicefacts.js";
+// A card's To try steps, and what didn't work under one: Needs you's rule and look (ws-switcher's and ws-inbox's copies).
+import { toTryOf, picsLeft } from "./inboxfacts.js";
+import { tryStep, tryCount } from "./trylook.js";
 import {
   buildPlan, buildKindOf, buildRowLine, orderNote, buildMessage, buildSays, startCheck, rowTitle, parseBuildPick, withBuildPick, firstBuildPick, buildPickOk, repoOfPlace, mainSpecOf,
   buildSourceFrom, buildChanged, buildNote, buildKeep, buildArgs, buildPickWords, specsExperimentOn, buildOwn, NO_RUN,
@@ -234,33 +240,14 @@ const openLink = (url) => {
   if (opensLink(url)) exec("sh", ["-c", 'command -v open >/dev/null 2>&1 && exec open "$1"; command -v explorer.exe >/dev/null 2>&1 && exec explorer.exe "$1"; exec xdg-open "$1"', "sh", url]).catch(() => {});
 };
 
-// --- task files: front matter (boardplan.js split, field), written here ---
+// --- task files: their front matter is read and written by cardfields.js ---
 
-// Plain where YAML reads it back as the same text, else a double-quoted string.
-function quote(v) {
-  const s = String(v);
-  return /^[A-Za-z0-9_./~@(][^:#"'{}\[\]\n]*$/.test(s) && !/\s$/.test(s) && !/^(true|false|null|yes|no|on|off|-?[0-9.]+)$/i.test(s)
-    ? s : JSON.stringify(s);
-}
-
-// A card file's parent: as the board reads it (a comment after it cut), or null. ws-notes and the automations
-// read it the same way; the tests run each of them on the same texts.
-function parentOf(text) {
-  return typeof text === "string" ? field(split(text).head, "parent") || null : null;
-}
-
-// The text with these front matter fields set (null or "" removes one), the rest kept.
-function withFields(text, fields, body) {
-  const parts = split(text);
-  const lines = [...parts.head];
-  for (const [k, v] of Object.entries(fields)) {
-    const i = lines.findIndex((l) => l.startsWith(`${k}:`));
-    if (v === null || v === undefined || v === "") { if (i >= 0) lines.splice(i, 1); continue; }
-    if (i >= 0) lines[i] = `${k}: ${quote(v)}`;
-    else lines.push(`${k}: ${quote(v)}`);
-  }
-  const rest = body === undefined ? parts.body : `\n${body.trim()}\n`;
-  return `---\n${lines.join("\n")}\n---\n${rest}`;
+// A card's To try while a step of it didn't work: { unchecked, failed, steps } (steps: those), else null.
+async function failedSteps(text) {
+  const t = toTryOf(text), steps = t.items.filter((x) => x.failed), gone = new Set();
+  if (!steps.length) return null;
+  for (const p of steps.flatMap((x) => x.failed.pics)) if (!(await fs.exists(expand(p)).catch(() => false))) gone.add(p);
+  return { unchecked: t.unchecked, failed: t.failed, steps: steps.map((x) => picsLeft(x, gone)) };
 }
 
 // The specs a list of cards names, being read (loadTasks): done when each card has its specInfo.
@@ -277,7 +264,7 @@ async function loadTasks(id, readSpecs = specInfos) {
     const file = `${dir}/${name}`;
     const text = await readTextFile(file);
     if (text === null) continue;
-    tasks.push(cardFromText(text, name, file));
+    tasks.push({ ...cardFromText(text, name, file), toTry: await failedSteps(text) });
   }
   // Specs' lines for brief(): whether Specs is on here, and each slice card's spec. Not waited for,
   // as the titles below (start() asks again; specsRead waits for it).
@@ -348,17 +335,6 @@ async function nextId(id, prefix, tasks = null) {
   return nextIdFrom(names, prefix, taken);
 }
 
-// The Tasks side's search: the cards holding every typed word in their id, title, folder,
-// agent or notes (any case), as the GitHub side's search matches its items.
-function filterTasks(tasks, text) {
-  const words = String(text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return tasks;
-  return tasks.filter((x) => {
-    const hay = `${x.id ?? ""} ${x.title ?? ""} ${x.folder ?? ""} ${x.agent ?? ""} ${x.body ?? ""}`.toLowerCase();
-    return words.every((w) => hay.includes(w));
-  });
-}
-
 // --- folders, spaces and agents ---
 
 // Folder names as the task writes them: relative to root, else ~/... .
@@ -399,7 +375,7 @@ async function herdr(command, args) {
   const r = await exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 60000 });
   let out = null;
   try { out = JSON.parse(r.stdout); } catch {}
-  if (!out || out.error) throw new Error(out?.error || r.stderr.trim() || `herdr-app do ${command} failed`);
+  if (!out || out.error) throw Object.assign(new Error(out?.error || r.stderr.trim() || `herdr-app do ${command} failed`), { refused: Boolean(out?.error) });
   return out;
 }
 
@@ -410,25 +386,6 @@ const whose = (x) => (/s$/i.test(x) ? `${x}'` : `${x}'s`);
 const specBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
 
 // A slice card's spec, read with herdr-ws-spec spec show (shapefacts.js readSpecShow).
-// Start again…'s message names a stalled row's branch for its new builder to carry on on (buildfacts.js
-// stalledWords), unless the branch is gone from the row's repo (deleted since): then the row is marked branchGone and
-// it starts as a slice never started does. Looked at in the repo's folder (by its name among the workspace's
-// folders), locally and on origin; a folder or a git that can't say leaves the branch named.
-async function markGoneBranches(def, plan) {
-  const rows = (plan?.build ?? []).filter((r) => r.stalled && r.branch && r.repo);
-  if (!rows.length) return plan;
-  const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
-  const missing = async (f, ref) => {
-    const r = await exec("git", ["--no-optional-locks", "-C", f, "rev-parse", "--verify", "--quiet", ref], { timeout: 5000 }).catch(() => null);
-    return r?.code === 1;
-  };
-  for (const r of rows) {
-    const f = folders.find((x) => base(String(x)) === r.repo);
-    if (f && await missing(f, `refs/heads/${r.branch}`) && await missing(f, `refs/remotes/origin/${r.branch}`)) r.branchGone = true;
-  }
-  return plan;
-}
-
 async function specInfo(workspace, id) {
   const r = await exec(specBin(), ["spec", "show", id, "--workspace", workspace, "--json"], { timeout: 15000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
   return readSpecShow(r ?? {});
@@ -445,7 +402,8 @@ async function specInfos(workspace, ids) {
 
 // How an agent is started on a card, and what it's told (startcard.js).
 const { brief, worktreeRoot, adrTitles, specsGate, startCard } = cardStarter({ home, appHome, exec, readTextFile, writeTextFile, isThere: (p) => fs.exists(p), platform: () => window()?.platform,
-  launcher: () => shared("workspaces.launcher") === true, knownAgents, presetsFor, specInfo });
+  launcher: () => shared("workspaces.launcher") === true, knownAgents, presetsFor, specInfo,
+  hold: holdBy({ exec, file: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-once`, none: onWindows }, "window"), ...engineBy(exec) });
 
 // Build slices… (boardplan.js planOf, buildfacts.js): the plan for a parent card, from every card on the board
 // and the agents running now. The card's button, the start dialog and Specs all read it.
@@ -568,7 +526,7 @@ export default class Board extends View {
     const x = this.tasks.find((t) => t.id === added.id);
     if (!x) { this.addedSeen = null; return; } // not read yet: the next read or beat looks again
     this.pin = nextPin(this.pin, x.id, "add"); // drawn even past its column's drawn cards
-    if (this.taskSearch?.value() && !filterTasks([x], this.taskSearch.value()).length) { this.taskSearch.set_value(""); cx?.notify(); }
+    if (this.taskSearch?.value() && !searchCards([x], this.taskSearch.value()).length) { this.taskSearch.set_value(""); cx?.notify(); }
   }
 
   // With mode "reveal" (Specs' Open on board and its toast): no dialog; the card is shown and lit (revealCard). A
@@ -599,10 +557,10 @@ export default class Board extends View {
     const columnOf = (x) => (b.columns.includes(x.status) ? x.status : b.columns[0]);
     if (this.source === "github") this.setSource("tasks", cx);
     const q = this.taskSearch?.value();
-    const matches = !q || filterTasks([task], q).length > 0;
+    const matches = !q || searchCards([task], q).length > 0;
     if (!matches) this.taskSearch.set_value("");
     const folds = sliceView(this.tasks, b.columns, b.finish);
-    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, folds);
+    const shown = boardCards(searchCards(this.tasks, this.taskSearch?.value()), this.tasks, folds);
     const target = revealTarget(task, shown, folds?.nested);
     if (!target) { cx?.notify(); return; }
     const col = columnOf(target), last = col === b.columns[b.columns.length - 1];
@@ -759,7 +717,8 @@ export default class Board extends View {
     if (ask.group) return this.makeGroup(ask.group, ask.over ?? {}, cx);
     const go = (task) => {
       if (ask.clearSel) this.clearSel(cx);
-      this.start(task, Boolean(ask.worktree), cx, ask.over ?? null);
+      // The agent the card had when the dialog opened: one that came since is somebody else's. Specs asks to start a card that has none.
+      this.start(task, Boolean(ask.worktree), cx, ask.over ?? null, false, null, ask.had ?? (screen && agentOf(task, agents(), terminals())?.live ? {} : null));
     };
     const task = this.tasks.find((x) => x.file === ask.file);
     if (task) return go(task);
@@ -1050,11 +1009,13 @@ export default class Board extends View {
   // this start only; the rest (status, terminal, tab, started, worktree) is the same.
   // `stay`: Shift held on Start or Worktree: the new tab or space is made without being shown
   // (focus: false), so the board stays in view for the next card.
-  // A build (Build slices…, `over.build`): one at a time per parent card, in every copy (BUILDING), and
-  // none while the card's own agent runs, read from its file as it is now.
+  // One start at a time on a card, whoever begins it (startCard's lock): the one that comes second says who has it, and the
+  // card shows that agent a moment later. A build (Build slices…, `over.build`): also one at a time per parent card in every
+  // copy (BUILDING, which holds where there's no lock), and none while the card's own agent runs.
   // done(why, started): called once it's over, with null when the agent started and the card recorded it,
   // else what went wrong; started tells whether the agent's tab was made (makeGroup notes it on the group card).
-  start(task, worktree, cx, over = null, stay = false, done = null) {
+  // had: { terminal, tab }, the card's agent as the person saw it, where that's not what the card says now (startCard).
+  start(task, worktree, cx, over = null, stay = false, done = null, had = null) {
     const def = defOf(this.workspace);
     if (!def || this.busy[task.id]) { done?.("A start of this card was already under way."); return; }
     const build = Boolean(over?.build);
@@ -1068,14 +1029,9 @@ export default class Board extends View {
       let failed = "The start stopped before its agent was there.";
       let started = false; // the agent's tab or space was made
       try {
-        if (build) {
-          const head = split((await readTextFile(task.file)) ?? "").head;
-          const now = agentOf({ ...task, terminal: field(head, "terminal"), tab: field(head, "tab") }, agents(), terminals());
-          if (now?.live) throw new Error(`Its builder (${now.name}) is running already: Go to on the card shows it.`);
-        }
         // The start itself (startcard.js, the assistant's code tasks' too); here only where its terminal goes.
         const specId = String(task.spec ?? "").trim() || (build && !isGroupCard(task) ? mainSpecOf(task, this.tasks) : "");
-        await startCard({ def, task, worktree, over, specId, update: (t, fields) => this.update(t, fields),
+        await startCard({ def, task, worktree, over, specId, had, update: (t, fields) => this.update(t, fields),
           launch: async ({ folder, tree, argv, first }) => {
             const rest = { argv, ...(first ? { task: first } : {}), ...(stay ? { focus: false } : {}) }, space = tree ? null : spaceFor(def, folder);
             const made = space ? await herdr("tab.new", { space: space.id, name: task.id, folder, ...rest }) : await herdr("space.new", { folder, tab: task.id, ...rest });
@@ -1093,7 +1049,7 @@ export default class Board extends View {
         failed = null;
       } catch (e) {
         failed = message(e);
-        notify({ title: `Couldn't start ${task.id}`, body: failed, level: "error" });
+        notify(e instanceof Held ? { title: `Didn't start ${task.id}`, body: failed, ...(e.address ? { action: { name: "agent.focus", args: { terminal: e.address } } } : {}) } : { title: `Couldn't start ${task.id}`, body: failed, level: "error" });
       }
       try { await done?.(failed, started); } catch (e) { console.error(`ws-board: after starting ${task.id}: ${message(e)}`); }
       delete this.busy[task.id];
@@ -1321,7 +1277,7 @@ export default class Board extends View {
     // How wide each open column is, for the cards' Worktree button (agentArea()).
     this.colWidth = columnWidth({ width: this.width, columns: b.columns.length, folded: this.lastFolded, squeezed: this.squeezed(b), min: COL_MIN });
     // A GROUP card's cards are rows of its fold, not cards in their columns (slicefacts.js boardCards).
-    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
+    const shown = boardCards(searchCards(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
     // The selection's bar: drawn over the columns, which scroll BAR_ROOM further while it's there.
     const st = this.selState(new Set(shown.map((x) => x.file)));
     this.barUp = st.show;
@@ -1381,7 +1337,7 @@ export default class Board extends View {
       cx.notify();
     };
     // A GROUP card's cards are rows of its fold, under its row (slicefacts.js boardCards).
-    const shown = boardCards(filterTasks(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
+    const shown = boardCards(searchCards(this.tasks, this.taskSearch?.value()), this.tasks, this.slices);
     // Not shown: hidden by the search or in a folded section.
     const st = this.selState(new Set(shown.filter((x) => !folded.has(columnOf(x))).map((x) => x.file)));
     this.barUp = st.show;
@@ -2012,6 +1968,7 @@ export default class Board extends View {
         .when(Boolean(task.assistant), (el) => el.child(this.fromTask(task, t)))
         .when(Boolean(sliceOf), (el) => el.child(div().id(`partof-${task.id}`).text_size(11.5).text_color(t.dim).tooltip(sliceOfTip(this.slices, task) ?? sliceOf).child(sliceOf))))
       .when(Boolean(kids), (el) => el.child(this.sliceFold(task, kids, b, t, ag, tm)))
+      .when(Boolean(task.toTry), (el) => el.child(tryCount(t, `${task.toTry.unchecked} to try`, task.toTry.failed).flex_wrap().text_size(11.5).text_color(t.muted)))
       .when(Boolean(hub), (el) => el.child(h_flex().min_w(0).child(hub.max_w_full())))
       .when(Boolean(pull), (el) => { const marks = [...this.markButtons(task, t, "card"), ...this.mergeBtns(task, t, "card")];
         return el.child(marks.length ? h_flex().gap(6).flex_wrap().items_center().min_w(0).child(pull).children(marks) : pull); })
@@ -2772,10 +2729,10 @@ export default class Board extends View {
           for (let i = 0; ; i++) {
             const text = await readTextFile(old.file);
             if (text === null) throw new Error("its file is gone");
-            // Notes edited: the card's Slices table as the file has it now, unless the person changed it here too
-            // (slicefacts.js bodyToSave): an agent's spec start or done meanwhile isn't written over.
+            // Notes edited: the card's Slices table, To try steps and the rest of its text as the file has them now, unless
+            // the person changed them here too (slicefacts.js bodyToSave): what an agent or a phone wrote isn't written over.
             const kept = bodyChanged ? bodyToSave({ opened: old.body, edited: body, current: split(text).body }) : null;
-            if (kept?.error) throw new Error(`${old.id}'s slices changed while it was open: reopen it`);
+            if (kept?.error) throw new Error(`${old.id}'s ${{ totry: "To try steps", slices: "slices", text: "text" }[kept.error]} changed while it was open: reopen it`);
             try { await writeTextFile(old.file, closedRows(withFields(text, fields, bodyChanged ? kept.body : undefined), fields, b.columns), text); break; }
             catch (e) { if (i >= 2) throw e; }
           }
@@ -2915,6 +2872,10 @@ export default class Board extends View {
         .child(v_flex().flex_1().min_w(0).min_h(0).pr(18)
           .child(section("Title"))
           .child(Input.new(this.titleInput).h(36).px(10).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(13).text_color(t.foreground))
+          // The steps that didn't work, over the text they stand in; it scrolls rather than push Notes out.
+          .when(Boolean(task?.toTry), (el) => el.child(section("Didn't work"))
+            .child(v_flex().id("task-failed").flex_none().max_h(170).overflow_y_scroll().p(6).rounded(9).border_1().border_color(t.border)
+              .children(task.toTry.steps.map((x, n) => tryStep(t, `task-failed-${n}`, x)))))
           .child(section("Notes"))
           .child(div().flex_1().min_h(120).child(Textarea.new(this.bodyInput).size_full().p(8).rounded(9).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))))
         .child(v_flex().id("task-props").w(260).flex_none().min_h(0).pl(18).border_l(1).border_color(t.border).overflow_y_scrollbar()
@@ -3034,7 +2995,7 @@ export default class Board extends View {
     if (!over) { this.swError = this.swChoices().length ? "Pick an agent and a folder first." : "No agents yet: still checking which are installed."; return; }
     if (this.swDone) return; // asked once already (the key and the box can both say so)
     this.swDone = true;
-    setShared(START_WITH, { owner: p.owner, file: p.task.file, worktree: this.swTree, over, at: Date.now() });
+    setShared(START_WITH, { owner: p.owner, file: p.task.file, worktree: this.swTree, over, had: { terminal: p.task.terminal ?? null, tab: p.task.tab ?? null }, at: Date.now() });
     closeOverlay(p.overlay);
   }
 
@@ -3223,7 +3184,7 @@ export default class Board extends View {
     const specId = (isSpecCard(parent) ? String(parent.spec ?? "").trim() : mainSpecOf(parent, tasks)) || null;
     const specsOn = (await specsGate(def.id, true).catch(() => ({ on: false }))).on;
     const info = specsOn && specId ? await specInfo(def.id, specId) : null;
-    const plan = await markGoneBranches(def, planOf(def, parent, tasks, info, agents(), terminals(), extra));
+    const plan = await markGoneBranches(def, planOf(def, parent, tasks, info, agents(), terminals(), extra), exec);
     return { plan, specsOn, read: !specsOn ? "off" : info?.state === "found" ? "spec" : "cards", parentAgent: a?.live ? a.name : null, never: cantBuild(info, parent)?.why ?? null };
   }
 
@@ -3373,7 +3334,7 @@ export default class Board extends View {
         }
         const text = this.bdText.value();
         // Picked cards: the board copy clears its selection as the start goes ahead, as for loose ones.
-        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, run, keep }, at: Date.now() });
+        setShared(START_WITH, { owner: p.owner, file: p.task?.file, worktree: false, clearSel: this.bdMode === "picked", had: { terminal: p.task?.terminal ?? null, tab: p.task?.tab ?? null }, over: { name: choice.name, kind: choice.kind, folder: def.root, text, build: true, run, keep }, at: Date.now() });
         closeOverlay(p.overlay);
       } catch (e) {
         this.bdError = `Couldn't start it: ${message(e)}`;

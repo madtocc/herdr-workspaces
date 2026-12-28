@@ -1,0 +1,451 @@
+{
+ "build": {
+  "state": "ready",
+  "n": 430,
+  "card": "ACM-9",
+  "kind": "build",
+  "held": null,
+  "ways": [
+   {
+    "way": "folder",
+    "place": "a0b1c2d3e4f5",
+    "name": "Acme",
+    "branch": null,
+    "there": false,
+    "script": null,
+    "no": null
+   }
+  ],
+  "way": "folder",
+  "who": [
+   {
+    "who": "every orchestrator",
+    "name": "orchestrator",
+    "kind": "preset",
+    "app": "claude",
+    "text": "Splits it between helpers",
+    "sum": "11376b7e2acf0c93001f16d10c7ef82ecc88f2292851ba9a5fb14767c7d027ec",
+    "asks": "yes",
+    "sign": false,
+    "model": "opus",
+    "effort": "high",
+    "models": [
+     "opus",
+     "sonnet"
+    ],
+    "efforts": [
+     "medium",
+     "high"
+    ],
+    "task": "first",
+    "pics": true
+   },
+   {
+    "who": "own implementer",
+    "name": "implementer",
+    "kind": "preset",
+    "app": "claude",
+    "text": "Builds one task end to end",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "asks": "yes",
+    "sign": false,
+    "model": "opus",
+    "effort": "high",
+    "models": [
+     "opus",
+     "sonnet"
+    ],
+    "efforts": [
+     "medium",
+     "high"
+    ],
+    "task": "first",
+    "pics": true
+   },
+   {
+    "who": "agent codex",
+    "name": "Codex",
+    "kind": "agent",
+    "app": "codex",
+    "text": "",
+    "sum": "57de4cf40144bdf7d00010f2f5557a7d642c2b9705309bfade167dd313e2ca93",
+    "asks": "never",
+    "sign": true,
+    "model": null,
+    "effort": null,
+    "models": [],
+    "efforts": [],
+    "task": "first",
+    "pics": true
+   }
+  ],
+  "pick": {
+   "who": "every orchestrator",
+   "model": "opus",
+   "effort": "high"
+  },
+  "named": null,
+  "text": "Build the slices of spec acme/gift-subscriptions together, as the agent of its card ACM-9.\n\nBuild, in this order:\n- S1\n- S3\n- S2\n- S4\n",
+  "sum": "8419f7e3329c76fe1527f9ea07ea962c98ed9b5942ac5a2c596585e986dd6695",
+  "seen": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "slices": [
+   {
+    "slice": "S1",
+    "title": "Gift schema",
+    "repo": "app",
+    "can": true,
+    "on": true,
+    "after": [],
+    "with": [],
+    "without": null,
+    "said": null,
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S2",
+    "title": "Gift checkout",
+    "repo": "app",
+    "can": true,
+    "on": true,
+    "after": [
+     "S1"
+    ],
+    "with": [],
+    "without": null,
+    "said": null,
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S3",
+    "title": "Gift mail",
+    "repo": "app",
+    "can": true,
+    "on": true,
+    "after": [],
+    "with": [],
+    "without": null,
+    "said": null,
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S4",
+    "title": "Gift report",
+    "repo": "app",
+    "can": true,
+    "on": true,
+    "after": [
+     "S2",
+     "S3"
+    ],
+    "with": [],
+    "without": null,
+    "said": null,
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   }
+  ],
+  "build": [
+   "S1",
+   "S3",
+   "S2",
+   "S4"
+  ],
+  "style": "slices",
+  "face": true
+ },
+ "flight": {
+  "state": "no",
+  "why": "flight",
+  "said": "S2 is in Review: it's merged first.",
+  "card": "ACM-9",
+  "kind": "build",
+  "slices": [
+   {
+    "slice": "S1",
+    "title": "Gift schema",
+    "repo": "app",
+    "can": false,
+    "on": false,
+    "after": [],
+    "with": [],
+    "without": null,
+    "said": "done already",
+    "stalled": false,
+    "ended": null,
+    "branch": "feat/gifts"
+   },
+   {
+    "slice": "S2",
+    "title": "Gift checkout",
+    "repo": "app",
+    "can": false,
+    "on": false,
+    "after": [
+     "S1"
+    ],
+    "with": [],
+    "without": null,
+    "said": "in Review already",
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S3",
+    "title": "Gift mail",
+    "repo": "app",
+    "can": true,
+    "on": false,
+    "after": [],
+    "with": [],
+    "without": null,
+    "said": null,
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S4",
+    "title": "Gift report",
+    "repo": "app",
+    "can": true,
+    "on": false,
+    "after": [
+     "S2",
+     "S3"
+    ],
+    "with": [],
+    "without": null,
+    "said": null,
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   }
+  ]
+ },
+ "none": {
+  "state": "no",
+  "why": "none",
+  "card": "ACM-9",
+  "kind": "build",
+  "slices": [
+   {
+    "slice": "S1",
+    "title": "Gift schema",
+    "repo": "app",
+    "can": false,
+    "on": false,
+    "after": [],
+    "with": [],
+    "without": null,
+    "said": "its row names no repo",
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S2",
+    "title": "Gift checkout",
+    "repo": "app",
+    "can": false,
+    "on": false,
+    "after": [
+     "S1"
+    ],
+    "with": [],
+    "without": null,
+    "said": "it waits for S1, which isn't built here",
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S3",
+    "title": "Gift mail",
+    "repo": "app",
+    "can": false,
+    "on": false,
+    "after": [],
+    "with": [],
+    "without": null,
+    "said": "done already",
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   },
+   {
+    "slice": "S4",
+    "title": "Gift report",
+    "repo": "app",
+    "can": false,
+    "on": false,
+    "after": [
+     "S2",
+     "S3"
+    ],
+    "with": [],
+    "without": null,
+    "said": "it waits for S1, which isn't built here",
+    "stalled": false,
+    "ended": null,
+    "branch": null
+   }
+  ]
+ },
+ "back": {
+  "is": "in",
+  "slices": [
+   {
+    "slice": "S2",
+    "branch": "feat/gifts",
+    "kept": true,
+    "said": "2 commits not on main"
+   }
+  ],
+  "card": {
+   "state": "here",
+   "n": 91,
+   "at": 1798372800000,
+   "card": "ACM-9",
+   "id": "ACM-9",
+   "title": "Gift subscriptions",
+   "col": "doing",
+   "priority": "medium",
+   "folder": "~/code/api",
+   "kind": "spec",
+   "line": "3 slices \u00b7 1 in review \u00b7 1 done",
+   "agent": {
+    "state": "works",
+    "name": "S2 Gift checkout",
+    "session": "t18",
+    "made": 1798368000000
+   },
+   "prs": [
+    {
+     "number": 38,
+     "url": "https://github.com/acme/app/pull/38",
+     "label": "Merged",
+     "tone": "done",
+     "at": 1798286400000,
+     "repo": "api"
+    },
+    {
+     "number": 44,
+     "url": "https://github.com/acme/app/pull/44",
+     "label": "Checks running",
+     "tone": "working",
+     "at": 1798372780000,
+     "repo": "app"
+    }
+   ],
+   "try": null,
+   "columns": [
+    {
+     "col": "backlog",
+     "name": "Backlog"
+    },
+    {
+     "col": "todo",
+     "name": "Todo"
+    },
+    {
+     "col": "doing",
+     "name": "Doing"
+    },
+    {
+     "col": "review",
+     "name": "Review"
+    },
+    {
+     "col": "done",
+     "name": "Done"
+    }
+   ],
+   "start": "doing",
+   "finish": "review",
+   "text": "Gifts can be bought for someone else.\n\n## Slices\n\n| Slice | Title | Status |\n|---|---|---|\n| S1 | Gift schema | done |\n| S2 | Gift checkout | doing |\n| S3 | Gift mail | doing |\n",
+   "cuts": {
+    "try": null,
+    "slices": [
+     39,
+     138
+    ]
+   },
+   "size": 177,
+   "whole": true,
+   "sum": "9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c",
+   "runs": "implementer",
+   "slices": [
+    {
+     "slice": "S1",
+     "title": "Gift schema",
+     "col": "done",
+     "name": "Done",
+     "repo": "api",
+     "agent": null,
+     "branch": "feat/gift-schema"
+    },
+    {
+     "slice": "S2",
+     "title": "Gift checkout",
+     "col": "doing",
+     "name": "Doing",
+     "repo": "app",
+     "agent": {
+      "state": "works",
+      "name": "S2 Gift checkout",
+      "session": "t18",
+      "made": 1798368000000
+     },
+     "branch": "feat/gift-checkout"
+    },
+    {
+     "slice": "S3",
+     "title": "Gift mail",
+     "col": "doing",
+     "name": "Doing",
+     "repo": "api",
+     "agent": {
+      "state": "gone",
+      "name": null,
+      "session": null,
+      "made": null
+     },
+     "branch": null
+    }
+   ],
+   "cards": null,
+   "spec": {
+    "item": "acme/gift-subscriptions",
+    "title": "Gift subscriptions",
+    "status": "accepted",
+    "hand": 2,
+    "here": true
+   },
+   "tree": null,
+   "back": null,
+   "starting": null,
+   "rest": null
+  }
+ },
+ "held": {
+  "is": "held",
+  "slice": "S2",
+  "held": {
+   "open": {
+    "session": "t15",
+    "made": 1798368000000,
+    "ws": "acme",
+    "name": "S2 Gift checkout"
+   },
+   "starting": null
+  }
+ }
+}

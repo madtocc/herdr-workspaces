@@ -351,6 +351,7 @@ import { startOf } from "./phonestartfacts.js";
 import { asked, phoneNamed, renames } from "./phone/namefacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
+import { LOG_FILE, readState, write, forgetLines, hasWorkspace } from "./putawayfacts.js";
 import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWindow } from "./windows.js";
 import { mayClaim, goWorkspace } from "./windowfacts.js";
 import { OPEN_KEY as SPECS_OPEN_KEY } from "./tellfacts.js";
@@ -691,6 +692,18 @@ function showHere(id) {
   if (!mine.length || mine.some((s) => s.active)) return;
   const last = (shared("workspaces.last") ?? {})[id];
   run("space.select", { id: (mine.find((s) => s.id === last) ?? mine[0]).id });
+}
+
+// A workspace deleted, or made anew: nothing put away in Needs you under its id is hidden any more
+// (putawayfacts.js). Best effort: it never stops the delete or the create.
+async function forgetPutAway(id) {
+  try {
+    const file = `${home()}/${LOG_FILE}`;
+    const state = await readState({ readTextFile, exec, file });
+    if (state.broken || !hasWorkspace(state, id)) return;
+    const r = await write({ exec, setShared, file }, forgetLines(id));
+    if (!r.ok) console.log(`ws-switcher: ${r.why}`);
+  } catch (e) { console.log(`ws-switcher: couldn't forget what was put away in ${id}: ${e?.message ?? e}`); }
 }
 
 function configText(name, color, root, folders) {
@@ -1904,6 +1917,7 @@ export default class Workspaces extends View {
     for (let n = 2; defs.some((d) => d.id === id) || (await fs.exists(`${dir()}/${id}`)); n++) id = `${slug}-${n}`;
     const used = new Set(defs.map((d) => d.color));
     const color = PALETTE.find((c) => !used.has(c)) ?? PALETTE[defs.length % PALETTE.length];
+    await forgetPutAway(id);
     await writeTextFile(`${dir()}/${id}/workspace.jsonc`, configText(base(root), color, tilde(root), []), null);
     await writeTextFile(`${dir()}/${id}/AGENTS.md`, instructionsText(base(root)), null);
     setShared("workspaces.defs", await loadDefs());
@@ -2002,6 +2016,7 @@ export default class Workspaces extends View {
         const r = await exec("sh", ["-c", TRASH, "sh", d.dir, `${dir()}/.trash`, `${d.id}-${stamp}`]);
         if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}`);
         const where = r.stdout.trim();
+        await forgetPutAway(d.id);
         // Gone from the list now, so its spaces join where their folder is, not it again.
         setShared("workspaces.defs", (shared("workspaces.defs") ?? []).filter((x) => x.id !== d.id));
         const assigned = { ...(shared("workspaces.assigned") ?? {}) };

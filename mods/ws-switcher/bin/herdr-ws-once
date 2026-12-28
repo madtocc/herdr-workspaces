@@ -1,4 +1,6 @@
 #!/bin/sh
+# Two things that only one may do at a time: go on with a conversation, and start an agent on a card.
+#
 # One conversation, one session: who goes on with an old conversation now. No agent keeps a second
 # one out of a conversation that's open: both take messages, and its file goes on in two branches.
 #
@@ -21,10 +23,38 @@
 # next one is taken. One at a time: lockf (macOS), flock (Linux) on going/.lock.
 # After /clear or /resume in Claude Code its session holds another conversation: the note beside it
 # (<core>/<terminal>.session, herdr-ws-resume --hook), when it's newer than the file here, says so.
+#
+# One card, one start: everybody who starts an agent on a board's card has its lock (cardhold.js is
+# how they ask: the board's window, the assistant, the part for phones).
+#
+#   herdr-ws-once card take <workspace> <card> <token> <pids> <seconds> <says> [gone]
+#       Its lock, for the one that calls itself <token>. <pids>: the processes it stands on, one or
+#       two with a comma, "mine" for the one that called this, "-" for none. It counts for <seconds>
+#       (0: no end), and only while one of them lives; without a process, 300 at most.
+#       <says>: a line for whoever asks next. [gone]: another one's line that counts for nothing, for
+#       the caller knows its agent has ended: the lock is taken while it still says that. On stdout, the
+#       line of the one it had before, when that one's time ran out and it was never given back.
+#   herdr-ws-once card keep ...   the same words: the next step of the one that has it. It goes by the
+#       token alone, also when its time ran out, as long as nobody else took it.
+#   herdr-ws-once card free <workspace> <card> <token>   given back; another one's stays.
+#   herdr-ws-once card who <workspace> <card>            its line. Nobody: exit 1.
+#   herdr-ws-once card run <workspace> <card> <token> <seconds> <says> <command> [args...]
+#       Runs that (Git, a setup script) for the one that has the lock, with its output and its exit. The
+#       lock stands on it as it runs, and not on who called: this program first, then the command too, so
+#       it stays when either one is ended alone, and it's kept anew each minute, for a Mac that slept in
+#       between. After <seconds> less 20 in which the Mac was awake the command is ended, with all it
+#       started. Once it's over the lock is the caller's (its parent's) for 60 more seconds. Exit 75 without
+#       running it when somebody else has the lock, and with the command ended when somebody took it since.
+#
+# take, keep, run: exit 75 when somebody else has it (keep: or had it since), with their line on stdout:
+# then no agent may be started. Exit 2 as above. <card> is its file's name without .md.
+# Kept in ~/.herdr/starting/<workspace>/<card> (HERDR_WS_STARTING_DIR moves ~/.herdr/starting), five
+# lines: the pids, when each began, until when (seconds since 1970, 0: no end), the token, the line.
 set -u
 
 dir=${HERDR_WS_RESUME_DIR:-$HOME/.herdr/resume}
 going=$dir/going
+starting=${HERDR_WS_STARTING_DIR:-$HOME/.herdr/starting}
 
 fail() { echo "herdr-ws-once: $*" >&2; exit 2; }
 usage() { fail "usage: herdr-ws-once take <agent> <id> <pid> [terminal] | who <agent> <id>"; }
@@ -106,6 +136,152 @@ locked() {
   fail "can't write $file"
 }
 
+# --- a card's lock ---
+cardusage() { fail "usage: herdr-ws-once card take|keep <workspace> <card> <token> <pid[,pid]|mine|-> <seconds> <says> [gone] | card free <workspace> <card> <token> | card who <workspace> <card> | card run <workspace> <card> <token> <seconds> <says> <command> [args...]"; }
+# Process $1 and when it began, as one word; "" when there's none.
+sign() { w=$(started "$1"); [ -z "$w" ] || echo "$1@$w" | tr ' ' _; }
+# Whether the lock in $file counts; its lines in $pids, $signs, $until, $token and $says.
+counts() {
+  pids= signs= until= token= says=
+  [ -e "$file" ] || return 1
+  [ -r "$file" ] || fail "can't read $file"
+  { IFS= read -r pids; IFS= read -r signs; IFS= read -r until; IFS= read -r token; IFS= read -r says; } < "$file"
+  case $until in '' | *[!0-9]*) return 1 ;; esac
+  [ -n "$says" ] || return 1
+  left=$((until - $(date +%s)))
+  [ "$until" = 0 ] || [ "$left" -gt 0 ] || return 1
+  # More than it can have been given: the clock was put back since, and nothing else would end it.
+  if [ "$pids" = - ]; then [ "$left" -gt 0 ] && [ "$left" -le 300 ]; return; fi
+  for s in $(echo "$signs" | tr , ' '); do [ "$(sign "${s%%@*}")" != "$s" ] || return 0; done
+  return 1
+}
+# A verb with the lock held: 0, 10 (somebody else has it), else it couldn't.
+# $1 the verb, $2 the file, $3 the token, $4 the pids, $5 the seconds, $6 the line, $7 the line that's gone.
+lockedcard() {
+  file=$2 old=
+  if [ "$1" = free ]; then
+    counts
+    [ "$token" = "$3" ] || exit 0
+    rm -f "$file" 2>/dev/null && exit 0
+    fail "can't take $file away"
+  fi
+  # One that doesn't count any more may be taken by anybody, and kept by whoever had it.
+  if counts || [ "$1" = keep ]; then [ "$token" = "$3" ] || { [ -n "$7" ] && [ "$says" = "$7" ]; } || { printf '%s\n' "$says"; exit 10; }
+  else old=$says; fi
+  when=
+  if [ "$4" = - ]; then when=-; else
+    for p in $(echo "$4" | tr , ' '); do s=$(sign "$p"); [ -z "$s" ] || when=${when:+$when,}$s; done
+    [ -n "$when" ] || fail "there's no process $4"
+  fi
+  end=0
+  [ "$5" = 0 ] || end=$(($(date +%s) + $5))
+  new=$starting/.new
+  # Read again, as above.
+  { printf '%s\n' "$4" "$when" "$end" "$3" "$6" > "$new"; } 2>/dev/null &&
+    [ "$(cat "$new" 2>/dev/null)" = "$(printf '%s\n' "$4" "$when" "$end" "$3" "$6")" ] &&
+    mv -f "$new" "$file" 2>/dev/null && { [ -z "$old" ] || [ "$token" = "$3" ] || printf '%s\n' "$old"; exit 0; }
+  rm -f "$new" 2>/dev/null
+  fail "can't write $file"
+}
+# $1 the verb, then its words.
+card() {
+  PATH=$PATH:/usr/bin:/bin
+  case $1:$# in who:3 | free:4 | take:7 | take:8 | keep:7) ;; *) cardusage ;; esac
+  case "$2/$3" in /* | */ | .* | */.* | */*/* | *"$nl"*) fail "\"$3\" in \"$2\" isn't a card" ;; esac
+  file=$starting/$2/$3
+  if [ "$1" = who ]; then counts || exit 1; printf '%s\n' "$says"; exit 0; fi
+  case $4 in '' | *[!0-9A-Za-z_.-]*) cardusage ;; esac
+  verb=$1 ws=$2 token=$4 pids=${5:-} seconds=${6:-0} says=${7:-} gone=${8:-}
+  if [ "$verb" = free ]; then [ -e "$file" ] || exit 0
+  else
+    [ "$pids" != mine ] || pids=$PPID
+    case $pids in -) [ "$seconds" != 0 ] || cardusage ;; '' | *[!0-9,]* | ,* | *, | *,*,*) cardusage ;; esac
+    case $seconds in '' | *[!0-9]* | ???????*) cardusage ;; esac
+    [ "$pids" != - ] || [ "$seconds" -le 300 ] || cardusage
+    case $says in '' | *"$nl"*) cardusage ;; esac
+    umask 077
+    mkdir -p "$starting/$ws" 2>/dev/null || fail "can't make $starting/$ws"
+  fi
+  underlock "$starting/.lock" --locked-card "$verb" "$file" "$token" "$pids" "$seconds" "$says" "$gone"
+  case $rc in
+    0) [ -z "$said" ] || printf '%s\n' "$said" ;;
+    10) printf '%s\n' "$said"; exit 75 ;;
+    2) exit 2 ;; # it said why
+    *) fail "can't lock $starting/.lock" ;;
+  esac
+}
+# run, with the words after it. Nothing of this program's own (a PATH, a umask) reaches the command.
+runcard() {
+  [ $# -ge 6 ] || cardusage
+  ws=$1 card=$2 token=$3 seconds=$4 says=$5
+  case $seconds in '' | *[!0-9]* | ???????*) cardusage ;; esac
+  [ "$seconds" -gt 20 ] || cardusage
+  shift 5
+  sh "$0" card keep "$ws" "$card" "$token" $$ "$seconds" "$says" || exit
+  # A group of its own, so it can be ended whole.
+  if command -v setsid >/dev/null 2>&1; then setsid "$@" </dev/null & c=$!
+  # macOS: this shell and its child both make the group, and now and then the later one hears "not permitted" and says so.
+  # The group is there all the same, so that word goes nowhere; the command's own go where they went.
+  else { set -m; "$@" </dev/null 2>&3 3>&- & c=$!; set +m; } 3>&2 2>/dev/null; fi
+  kept=$(PATH=$PATH:/usr/bin:/bin; date +%s) # before it's written, so a sleep right behind it is seen
+  sh "$0" card keep "$ws" "$card" "$token" "$$,$c" "$seconds" "$says" >/dev/null
+  over=
+  trap 'over=late' ALRM
+  trap 'over=lost' USR1
+  # Beside it, a look each second: the time, the lock, and that this program is there and still the same.
+  me=$(PATH=$PATH:/usr/bin:/bin; started $$)
+  (
+    PATH=$PATH:/usr/bin:/bin s= awake=0 was=$kept
+    trap '[ -z "$s" ] || kill $s; exit' TERM
+    while [ "$(started $$)" = "$me" ]; do
+      if [ $awake -ge $((seconds - 20)) ]; then kill -ALRM $$; exit; fi
+      sleep 1 & s=$!
+      wait $s
+      s= now=$(date +%s)
+      d=$((now - was)) was=$now
+      # A second that took longer was a Mac that slept, or a clock that was set.
+      if [ $d -lt 0 ] || [ $d -gt 3 ]; then d=3; fi
+      awake=$((awake + d)) d=$((now - kept))
+      if [ $d -ge 60 ] || [ $d -lt 0 ]; then
+        # One that couldn't be written is tried again in a second.
+        sh "$0" card keep "$ws" "$card" "$token" "$$,$c" "$seconds" "$says"
+        case $? in
+          0) kept=$now ;;
+          75) [ "$(started $$)" != "$me" ] || kill -USR1 $$; exit ;;
+        esac
+      fi
+    done
+  ) >/dev/null 2>&1 &
+  w=$!
+  { wait $c; } 2>/dev/null
+  rc=$?
+  if [ -n "$over" ]; then
+    {
+      kill -TERM -$c || kill -TERM $c
+      n=0
+      while kill -0 -$c && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+      kill -KILL -$c
+      wait $c
+    } 2>/dev/null
+    if [ $over = late ]; then echo "It took longer than $(((seconds - 20) / 60)) minutes and was ended." >&2; rc=124; else rc=75; fi
+  else kill $w 2>/dev/null; { wait $w; } 2>/dev/null; fi # waited for, or the shell says that it was ended
+  sh "$0" card keep "$ws" "$card" "$token" "$PPID" 60 "$says" >/dev/null 2>&1
+  exit $rc
+}
+nl='
+'
+# This program again with the lock in file $1, told the other words. What it says in $said, how it ended in $rc.
+underlock() {
+  PATH=$PATH:/usr/bin:/bin
+  at=$1
+  shift
+  # lockf ends with 75 itself when it waited too long, so what's inside says 10.
+  if command -v lockf >/dev/null 2>&1; then said=$(lockf -k -s -t 20 "$at" sh "$0" "$@"); rc=$?
+  elif command -v flock >/dev/null 2>&1; then said=$(flock -w 20 "$at" sh "$0" "$@"); rc=$?
+  else fail "neither lockf nor flock is here"
+  fi
+}
+
 case ${1:-} in
   take)
     [ $# -eq 4 ] || [ $# -eq 5 ] || usage
@@ -115,13 +291,8 @@ case ${1:-} in
     umask 077
     mkdir -p "$going" 2>/dev/null || fail "can't make $going"
     lock=$going/.lock
-    PATH=$PATH:/usr/bin:/bin
     shift
-    # lockf ends with 75 itself when it waited too long, so what's inside says 10.
-    if command -v lockf >/dev/null 2>&1; then said=$(lockf -k -s -t 20 "$lock" sh "$0" --locked "$@"); rc=$?
-    elif command -v flock >/dev/null 2>&1; then said=$(flock -w 20 "$lock" sh "$0" --locked "$@"); rc=$?
-    else fail "neither lockf nor flock is here"
-    fi
+    underlock "$lock" --locked "$@"
     case $rc in
       0) ;;
       10) echo "$said"; exit 75 ;;
@@ -130,6 +301,12 @@ case ${1:-} in
     esac
     ;;
   --locked) shift; locked "$@" ;;
+  card)
+    shift
+    case ${1:-} in '') cardusage ;; run) shift; runcard "$@" ;; esac
+    card "$@"
+    ;;
+  --locked-card) shift; lockedcard "$@" ;;
   who)
     [ $# -eq 3 ] || usage
     name "$2" "$3"

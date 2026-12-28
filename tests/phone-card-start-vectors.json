@@ -1,0 +1,754 @@
+{
+ "signKey": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIXNXplMzi1LxAouq1mbYMOt3bw45YGd2FSddDHQg7Krnw6xuPEw07jK16CIsepbHzkyD6Xb6/gRtQWVZYGXmIg=",
+ "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+ "good": [
+  {
+   "name": "a start, as before",
+   "parts": {
+    "do": "start",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd0"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBzdGFydAp3cyBhY21lCndobyBvd24gaW1wbGVtZW50ZXIKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgazN2MHE4bTJ4dzFhCmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAwMDAwMDAwMDAwMGFiZDAK",
+   "utf8": "herdr-phone start 1\ndo start\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd0\n",
+   "sig": "MEUCIFltpXGaqn4qLxc+zMWv8PA8YSEIzj+Ju9ev5/6GXHQ5AiEAy0TCgF6f+Eb1djW/1UUveDW0WoCpgxMyHeWEOwdZ+Lo="
+  },
+  {
+   "name": "a card in a new worktree, with a script",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd1"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkMQo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd1\n",
+   "sig": "MEUCIGnrW0BQxnvgPrBK6IEiGnlBSOhUxLbL/KLPq0NQn+qBAiEA5c7CGOxVqLW1LkYFuMMybmdKdigABsJ/J7/EgKgGwZw="
+  },
+  {
+   "name": "a card in a new worktree, without a script",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "-",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd2"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCAtCnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkMgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd2\n",
+   "sig": "MEUCIDOAknMpBhgCmHNq3OQoEtb/1Uae1Vel52NnyEmXwiW/AiEA22DlRrWEaFpkFYnjdWQ5Ns4VX5t8u7uyM+1truVfMPs="
+  },
+  {
+   "name": "a card carried on in its own worktree",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "r7t1c5n9zb4e",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "own task/acm-14-sign-in-with-a-passkey",
+    "script": "-",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd3"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSByN3QxYzVuOXpiNGUKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG93biB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCAtCnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkMwo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace r7t1c5n9zb4e\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway own task/acm-14-sign-in-with-a-passkey\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd3\n",
+   "sig": "MEUCIAJxsH/X4/TnA9StmOND2EnKzYLgFUuodd6fsijtecv6AiEArFWpFpjrWjv01XyqFFjIRA+aSB0l7IKngIf+OKIFW6I="
+  },
+  {
+   "name": "its own worktree, no branch checked out",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "own -",
+    "script": "-",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd4"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG93biAtCnNjcmlwdCAtCnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkNAo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway own -\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd4\n",
+   "sig": "MEUCIQC0t7RIjmZUlQHBgtEXoKhLFyNAvVX6grH1G2MU29li4QIgWnlC5VbjmIOV3cvuoIgu3JHMk377+nqZkm+1wqMsDlA="
+  },
+  {
+   "name": "a card in its folder",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "folder main",
+    "script": "-",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd5"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciBtYWluCnNjcmlwdCAtCnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkNQo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder main\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd5\n",
+   "sig": "MEUCIDcFPqq0eNg3E8TWGJTF3cfnoalUV4K794YPuBFyyU8vAiEA14OhAaiFq4qsbU3BWSaVTjefQP+um5TQyE+nO1AF/5w="
+  },
+  {
+   "name": "a folder without Git",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "folder -",
+    "script": "-",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd6"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkNgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd6\n",
+   "sig": "MEUCIEvxi6MNgaLXynS3/L+7NQnx++xvQFjJCeJrfIFz+QxeAiEAuh3yTlL+MZYSPlj/vG0yeLnFzAkVrRShtnmf8+k9Tgo="
+  },
+  {
+   "name": "the message was changed",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "6103372a18cdcb70d203f6858711a460db9c8322c935317550d133cca83994a5",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd7"
+   },
+   "task": "ACM-14: Sign in with a passkey\n\nPeople open the app with Face ID.\n\nOnly the page, please. Größe 👍\n",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIDYxMDMzNzJhMThjZGNiNzBkMjAzZjY4NTg3MTFhNDYwZGI5YzgzMjJjOTM1MzE3NTUwZDEzM2NjYTgzOTk0YTUKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkNwo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask 6103372a18cdcb70d203f6858711a460db9c8322c935317550d133cca83994a5\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd7\n",
+   "sig": "MEQCIFdugvMPmkNU6dL2NDaks4uQE85TTjScqA7HTIwJKRoaAiBnDabENaxE+z1kuKcrTXHnwfRa+tYQ6tYLdUfiL2rNng=="
+  },
+  {
+   "name": "an agent that never asks",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "agent codex",
+    "sum": "57de4cf40144bdf7d00010f2f5557a7d642c2b9705309bfade167dd313e2ca93",
+    "place": "k3v0q8m2xw1a",
+    "asks": "never",
+    "model": "-",
+    "effort": "-",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd8"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIGFnZW50IGNvZGV4CnN1bSA1N2RlNGNmNDAxNDRiZGY3ZDAwMDEwZjJmNTU1N2E3ZDY0MmMyYjk3MDUzMDliZmFkZTE2N2RkMzEzZTJjYTkzCnBsYWNlIGszdjBxOG0yeHcxYQphc2tzIG5ldmVyCm1vZGVsIC0KZWZmb3J0IC0KdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS0xNCBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAwMDAwMDAwMDAwMGFiZDgK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho agent codex\nsum 57de4cf40144bdf7d00010f2f5557a7d642c2b9705309bfade167dd313e2ca93\nplace k3v0q8m2xw1a\nasks never\nmodel -\neffort -\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd8\n",
+   "sig": "MEUCIQCKdSEVBFQNyyrZOWrWnKeFuWx9PgqsbQTuYhlhFfNpLAIgKMBZvYmG0ltL60S2Hky5t55p+XDECJEFkRqgmEHLLr8="
+  },
+  {
+   "name": "a branch with every sign Git allows",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "folder a!\"#$%&'()+,-./0;<=>@B]_`{|}é漢👍",
+    "script": "-",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abd9"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciBhISIjJCUmJygpKywtLi8wOzw9PkBCXV9ge3x9w6nmvKLwn5GNCnNjcmlwdCAtCnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkOQo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder a!\"#$%&'()+,-./0;<=>@B]_`{|}é漢👍\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abd9\n",
+   "sig": "MEYCIQDrZrbayBGyKrUqsXjnsz2G40w/eC+0nb4MnG7t53sAjAIhAImhdh8Cet25kJlYM7R7bXTFLPi+XrNCIjbwThmxKJq+"
+  },
+  {
+   "name": "a branch with a wide blank and a mark that Git allows",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "own fix/a b c",
+    "script": "-",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abda"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG93biBmaXgvYcKgYuKAqGMKc2NyaXB0IC0Kc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMDAwMDAwMDAwMDBhYmRhCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway own fix/a b c\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abda\n",
+   "sig": "MEQCIGqh2ir22eK0Z4Om7Ql+isDsvUaHjebLxXbUpDACyn3+AiBddEdn5QE05iqkKOVmLiJxFy1AuppEVyE63R2Lc5sTLA=="
+  },
+  {
+   "name": "a branch of 250 letters",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abdb"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2JiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiCnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJkYgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abdb\n",
+   "sig": "MEUCIB52SforIpnU7aSkwNtShK+tjX6rQ+EyOAxvmTOWJsrzAiEA2TFOxQoWXRuDxp4sSzW/hp2qYTx92hn8vePzis/AzYU="
+  },
+  {
+   "name": "a card with blanks and accents",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "Für später  – l'été 漢字 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abdc"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgRsO8ciBzcMOkdGVyICDigJMgbCfDqXTDqSDmvKLlrZcgZWQxM2YyOGRhZWFjYjllMWJjNDUxNzA5YmVhYzkyNzFkMjk3Nzg4ZDJlZTQ5MTExMGJlZTFjNGJhNjJmMzM3OQp3YXkgbmV3IHRhc2svYWNtLTE0LXNpZ24taW4td2l0aC1hLXBhc3NrZXkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMDAwMDAwMDAwMDBhYmRjCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard Für später  – l'été 漢字 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abdc\n",
+   "sig": "MEUCIGKGLRqallHI+Rrarp40B0N8KfQTHxd19/D5kKtEs1BLAiEAhl28VdGyj9ndWLHmn9HTwZ/oO2rf5+kDMjyCUhCoPnI="
+  },
+  {
+   "name": "a card with a blank at its end, and a sum in its name",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "Notes 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abdd"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgTm90ZXMgMmQ3MTE2NDJiNzI2YjA0NDAxNjI3Y2E5ZmJhYzMyZjVjODUzMGZiMTkwM2NjNGRiMDIyNTg3MTc5MjFhNDg4MSAgZWQxM2YyOGRhZWFjYjllMWJjNDUxNzA5YmVhYzkyNzFkMjk3Nzg4ZDJlZTQ5MTExMGJlZTFjNGJhNjJmMzM3OQp3YXkgbmV3IHRhc2svYWNtLTE0LXNpZ24taW4td2l0aC1hLXBhc3NrZXkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMDAwMDAwMDAwMDBhYmRkCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard Notes 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abdd\n",
+   "sig": "MEQCIFp5sR9gQk18uut2odD8CHzh6rz5/B9zH0iY/MBZ2CuRAiAa0OrA8a6joVTVYJLCoHht8fm6aBYT/O467e3vuaIBRw=="
+  },
+  {
+   "name": "a card named with a dash",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "- ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abde"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgLSBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAwMDAwMDAwMDAwMGFiZGUK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard - ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abde\n",
+   "sig": "MEQCIAZwBv8I6biySLjRIZwZjGhGwuH2og1K7FBLPUx4LtQ/AiAQeVP0HwhMDAL4uX6U0Fz/LjgbYXVU2ol3kKjZ/HpbtA=="
+  },
+  {
+   "name": "a card of 250 letters",
+   "parts": {
+    "do": "card",
+    "ws": "acme",
+    "who": "own implementer",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "k3v0q8m2xw1a",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "new task/acm-14-sign-in-with-a-passkey",
+    "script": "9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628",
+    "slices": "-",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abdf"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjYyBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAwMDAwMDAwMDAwMGFiZGYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abdf\n",
+   "sig": "MEUCIQDn3zNZwjomhQ7wCCAqNEoT01QAM7MVdjLfactp/nBCxgIgDrZF6UiLQZ+SMjKYoGlXWvk4IELXpn+6GqqRTWiMtV4="
+  },
+  {
+   "name": "one slice",
+   "parts": {
+    "do": "build",
+    "ws": "acme",
+    "who": "every orchestrator",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "a0b1c2d3e4f5",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "folder -",
+    "script": "-",
+    "slices": "S2",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abe0"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyBTMgptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAwMDAwMDAwMDAwMGFiZTAK",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices S2\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abe0\n",
+   "sig": "MEUCIQDNgT2XWcEjWjB/f2JuwPKe9tzBnvbHZFUliNFn0jNutwIgeJlf+Z1XkQ1y7s9broy3a6BNViOpAcoTcl9Wr7m7clA="
+  },
+  {
+   "name": "slices in the order they're built",
+   "parts": {
+    "do": "build",
+    "ws": "acme",
+    "who": "every orchestrator",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "a0b1c2d3e4f5",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "folder main",
+    "script": "-",
+    "slices": "S1,S3,S2,S4",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abe1"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciBtYWluCnNjcmlwdCAtCnNsaWNlcyBTMSxTMyxTMixTNAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAwMDAwMDAwMDAwMGFiZTEK",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder main\nscript -\nslices S1,S3,S2,S4\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abe1\n",
+   "sig": "MEYCIQCJ6SSvRUxhaFdy79r/u9hRGMVx4zhhYXsvo6DMbezJJwIhAM2LyLDp2Pm5VscyfjKHSmRrndeRZYOIakNTdRK+OPuV"
+  },
+  {
+   "name": "fifty slices",
+   "parts": {
+    "do": "build",
+    "ws": "acme",
+    "who": "every orchestrator",
+    "sum": "d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2",
+    "place": "a0b1c2d3e4f5",
+    "asks": "yes",
+    "model": "opus",
+    "effort": "high",
+    "task": "ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "pics": "-",
+    "card": "ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379",
+    "way": "folder -",
+    "script": "-",
+    "slices": "S1,S2,S3,S4,S5,S6,S7,S8,S9,S10,S11,S12,S13,S14,S15,S16,S17,S18,S19,S20,S21,S22,S23,S24,S25,S26,S27,S28,S29,S30,S31,S32,S33,S34,S35,S36,S37,S38,S39,S40,S41,S42,S43,S44,S45,S46,S47,S48,S49,S50",
+    "mac": "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+    "phone": "p0123456789",
+    "at": 1766480580000,
+    "n": "000000000000abe2"
+   },
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyBTMSxTMixTMyxTNCxTNSxTNixTNyxTOCxTOSxTMTAsUzExLFMxMixTMTMsUzE0LFMxNSxTMTYsUzE3LFMxOCxTMTksUzIwLFMyMSxTMjIsUzIzLFMyNCxTMjUsUzI2LFMyNyxTMjgsUzI5LFMzMCxTMzEsUzMyLFMzMyxTMzQsUzM1LFMzNixTMzcsUzM4LFMzOSxTNDAsUzQxLFM0MixTNDMsUzQ0LFM0NSxTNDYsUzQ3LFM0OCxTNDksUzUwCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDAwMDAwMDAwMDAwYWJlMgo=",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices S1,S2,S3,S4,S5,S6,S7,S8,S9,S10,S11,S12,S13,S14,S15,S16,S17,S18,S19,S20,S21,S22,S23,S24,S25,S26,S27,S28,S29,S30,S31,S32,S33,S34,S35,S36,S37,S38,S39,S40,S41,S42,S43,S44,S45,S46,S47,S48,S49,S50\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 000000000000abe2\n",
+   "sig": "MEYCIQCYa4LCD76ZaHjIVLXt/Pov7+mZNSRwAkO9cxpHc/VNyQIhAO/0zB/1nBkaxORYLVEiUjFGJJcCAhy2FXJ4EjWFf/zr"
+  }
+ ],
+ "bad": [
+  {
+   "name": "start with the four lines",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBzdGFydAp3cyBhY21lCndobyBvd24gaW1wbGVtZW50ZXIKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgazN2MHE4bTJ4dzFhCmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS0xNCBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo start\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "start with one of them",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBzdGFydAp3cyBhY21lCndobyBvd24gaW1wbGVtZW50ZXIKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgazN2MHE4bTJ4dzFhCmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS0xNCBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5Cm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo start\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "continue with the four lines",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjb250aW51ZQp3cyBhY21lCndobyBjbGF1ZGU6MTAwMC0yCnN1bSBkM2Q3Y2E2Y2UwYWUyY2ViOGM2N2FhMThkMWYzZjU2ZjM0MDA2YjMxNmIwMTg5YWQyM2EzNTM0YzJkMThmM2UyCnBsYWNlIGszdjBxOG0yeHcxYQphc2tzIHllcwptb2RlbCBvcHVzCmVmZm9ydCBoaWdoCnRhc2sgLQpwaWNzIC0KY2FyZCBBQ00tMTQgZWQxM2YyOGRhZWFjYjllMWJjNDUxNzA5YmVhYzkyNzFkMjk3Nzg4ZDJlZTQ5MTExMGJlZTFjNGJhNjJmMzM3OQp3YXkgbmV3IHRhc2svYWNtLTE0LXNpZ24taW4td2l0aC1hLXBhc3NrZXkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo continue\nws acme\nwho claude:1000-2\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask -\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card without its line card",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card without its line way",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card without its line script",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card without its line slices",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4Cm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card without all four",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "two of the lines swapped",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nway new task/acm-14-sign-in-with-a-passkey\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "one of them twice",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "one line more",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgptb3JlIDEK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\nmore 1\n"
+  },
+  {
+   "name": "card on a conversation",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIGNsYXVkZToxMDAwLTIKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgazN2MHE4bTJ4dzFhCmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS0xNCBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho claude:1000-2\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card without a task",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIC0KcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask -\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card with a picture",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAxNDhkZTljNWE3YTQ0ZDE5ZTU2Y2Q5YWUxYTU1NGJmNjc4NDdhZmIwYzU4ZjZlMTJmYTI5YWM3ZGRmY2E5OTQwCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics 148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card without a name",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgZWQxM2YyOGRhZWFjYjllMWJjNDUxNzA5YmVhYzkyNzFkMjk3Nzg4ZDJlZTQ5MTExMGJlZTFjNGJhNjJmMzM3OQp3YXkgbmV3IHRhc2svYWNtLTE0LXNpZ24taW4td2l0aC1hLXBhc3NrZXkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card without a name, with its blank",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard  ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card without its sum",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card's sum in capitals",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IEVEMTNGMjhEQUVBQ0I5RTFCQzQ1MTcwOUJFQUM5MjcxRDI5Nzc4OEQyRUU0OTExMTBCRUUxQzRCQTYyRjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ED13F28DAEACB9E1BC451709BEAC9271D297788D2EE491110BEE1C4BA62F3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card's sum too short",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGQxM2YyOGRhZWFjYjllMWJjNDUxNzA5YmVhYzkyNzFkMjk3Nzg4ZDJlZTQ5MTExMGJlZTFjNGJhNjJmMzM3OQp3YXkgbmV3IHRhc2svYWNtLTE0LXNpZ24taW4td2l0aC1hLXBhc3NrZXkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 d13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card's path",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgLi4vQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ../ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card in a folder",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgb2xkL0FDTS0xNCBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard old/ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card with a dot in front",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgLkFDTS0xNCBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CndheSBuZXcgdGFzay9hY20tMTQtc2lnbi1pbi13aXRoLWEtcGFzc2tleQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard .ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card with a tab",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNCTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM\t14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a card of 251 letters",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MgZWQxM2YyOGRhZWFjYjllMWJjNDUxNzA5YmVhYzkyNzFkMjk3Nzg4ZDJlZTQ5MTExMGJlZTFjNGJhNjJmMzM3OQp3YXkgbmV3IHRhc2svYWNtLTE0LXNpZ24taW4td2l0aC1hLXBhc3NrZXkKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a new worktree without a branch",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyAtCnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new -\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a way without a branch",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlcgpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a way without a word for its branch",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder \nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "another way",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IHRyZWUgbWFpbgpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway tree main\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a way in capitals",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IE5ldyBtYWluCnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway New main\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a branch that's a flag",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyAtLWZvcmNlCnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new --force\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a branch with a blank",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG93biBteSBicmFuY2gKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway own my branch\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a branch with a tilde",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciBtYWlufjEKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder main~1\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a branch with a colon",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciBhOmIKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder a:b\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a branch with a backslash",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciBhXGIKc2NyaXB0IDlkYjNmNzgwZGVmNjEwNWVlZTNjYzkzMGRlNGQwOTgyNjA3NzYwODIwZmRkYWEzZmFjZGQzODEzY2NiNDA2MjgKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder a\\b\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a path in a branch's place",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG93biAvVm9sdW1lcy93b3JrL2FwcApzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway own /Volumes/work/app\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a branch of 251 letters",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyBiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYgpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOApzbGljZXMgLQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a script itself",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCBucG0gY2kKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript npm ci\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a script's sum in capitals",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5REIzRjc4MERFRjYxMDVFRUUzQ0M5MzBERTREMDk4MjYwNzc2MDgyMEZEREFBM0ZBQ0REMzgxM0NDQjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9DB3F780DEF6105EEE3CC930DE4D0982607760820FDDAA3FACDD3813CCB40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "no script and no dash",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCAKc2xpY2VzIC0KbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript \nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "card with slices",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyBTMQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices S1\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "build without slices",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "build with an empty line of slices",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyAKbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices \nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a slice twice",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyBTMSxTMixTMQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices S1,S2,S1\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "slices with a blank",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyBTMSwgUzIKbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices S1, S2\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "slices with a comma too many",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyBTMSxTMiwKbWFjIEFBQUFDM056YUMxbFpESTFOVEU1QUFBQUlBY0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NICnBob25lIHAwMTIzNDU2Nzg5CmF0IDE3NjY0ODA1ODAwMDAKbiAwMTIzNDU2Nzg5YWJjZGVmCg==",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices S1,S2,\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "a slice in small letters",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyBzMQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices s1\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "fifty-one slices",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCAtCnNsaWNlcyBTMSxTMixTMyxTNCxTNSxTNixTNyxTOCxTOSxTMTAsUzExLFMxMixTMTMsUzE0LFMxNSxTMTYsUzE3LFMxOCxTMTksUzIwLFMyMSxTMjIsUzIzLFMyNCxTMjUsUzI2LFMyNyxTMjgsUzI5LFMzMCxTMzEsUzMyLFMzMyxTMzQsUzM1LFMzNixTMzcsUzM4LFMzOSxTNDAsUzQxLFM0MixTNDMsUzQ0LFM0NSxTNDYsUzQ3LFM0OCxTNDksUzUwLFM1MQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript -\nslices S1,S2,S3,S4,S5,S6,S7,S8,S9,S10,S11,S12,S13,S14,S15,S16,S17,S18,S19,S20,S21,S22,S23,S24,S25,S26,S27,S28,S29,S30,S31,S32,S33,S34,S35,S36,S37,S38,S39,S40,S41,S42,S43,S44,S45,S46,S47,S48,S49,S50,S51\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "build in a new worktree",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL3gKc2NyaXB0IC0Kc2xpY2VzIFMxCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/x\nscript -\nslices S1\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "build with a script",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBidWlsZAp3cyBhY21lCndobyBldmVyeSBvcmNoZXN0cmF0b3IKc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTIKcGxhY2UgYTBiMWMyZDNlNGY1CmFza3MgeWVzCm1vZGVsIG9wdXMKZWZmb3J0IGhpZ2gKdGFzayBlZDEzZjI4ZGFlYWNiOWUxYmM0NTE3MDliZWFjOTI3MWQyOTc3ODhkMmVlNDkxMTEwYmVlMWM0YmE2MmYzMzc5CnBpY3MgLQpjYXJkIEFDTS05IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IGZvbGRlciAtCnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyBTMQptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc2NjQ4MDU4MDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "utf8": "herdr-phone start 1\ndo build\nws acme\nwho every orchestrator\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace a0b1c2d3e4f5\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-9 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway folder -\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices S1\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef\n"
+  },
+  {
+   "name": "no last line break",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQpkbyBjYXJkCndzIGFjbWUKd2hvIG93biBpbXBsZW1lbnRlcgpzdW0gZDNkN2NhNmNlMGFlMmNlYjhjNjdhYTE4ZDFmM2Y1NmYzNDAwNmIzMTZiMDE4OWFkMjNhMzUzNGMyZDE4ZjNlMgpwbGFjZSBrM3YwcThtMnh3MWEKYXNrcyB5ZXMKbW9kZWwgb3B1cwplZmZvcnQgaGlnaAp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKcGljcyAtCmNhcmQgQUNNLTE0IGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkKd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5CnNjcmlwdCA5ZGIzZjc4MGRlZjYxMDVlZWUzY2M5MzBkZTRkMDk4MjYwNzc2MDgyMGZkZGFhM2ZhY2RkMzgxM2NjYjQwNjI4CnNsaWNlcyAtCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzY2NDgwNTgwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZg==",
+   "utf8": "herdr-phone start 1\ndo card\nws acme\nwho own implementer\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\nplace k3v0q8m2xw1a\nasks yes\nmodel opus\neffort high\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\npics -\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\nway new task/acm-14-sign-in-with-a-passkey\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\nslices -\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\nphone p0123456789\nat 1766480580000\nn 0123456789abcdef"
+  },
+  {
+   "name": "CR LF",
+   "text": "aGVyZHItcGhvbmUgc3RhcnQgMQ0KZG8gY2FyZA0Kd3MgYWNtZQ0Kd2hvIG93biBpbXBsZW1lbnRlcg0Kc3VtIGQzZDdjYTZjZTBhZTJjZWI4YzY3YWExOGQxZjNmNTZmMzQwMDZiMzE2YjAxODlhZDIzYTM1MzRjMmQxOGYzZTINCnBsYWNlIGszdjBxOG0yeHcxYQ0KYXNrcyB5ZXMNCm1vZGVsIG9wdXMNCmVmZm9ydCBoaWdoDQp0YXNrIGVkMTNmMjhkYWVhY2I5ZTFiYzQ1MTcwOWJlYWM5MjcxZDI5Nzc4OGQyZWU0OTExMTBiZWUxYzRiYTYyZjMzNzkNCnBpY3MgLQ0KY2FyZCBBQ00tMTQgZWQxM2YyOGRhZWFjYjllMWJjNDUxNzA5YmVhYzkyNzFkMjk3Nzg4ZDJlZTQ5MTExMGJlZTFjNGJhNjJmMzM3OQ0Kd2F5IG5ldyB0YXNrL2FjbS0xNC1zaWduLWluLXdpdGgtYS1wYXNza2V5DQpzY3JpcHQgOWRiM2Y3ODBkZWY2MTA1ZWVlM2NjOTMwZGU0ZDA5ODI2MDc3NjA4MjBmZGRhYTNmYWNkZDM4MTNjY2I0MDYyOA0Kc2xpY2VzIC0NCm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSA0KcGhvbmUgcDAxMjM0NTY3ODkNCmF0IDE3NjY0ODA1ODAwMDANCm4gMDEyMzQ1Njc4OWFiY2RlZg0K",
+   "utf8": "herdr-phone start 1\r\ndo card\r\nws acme\r\nwho own implementer\r\nsum d3d7ca6ce0ae2ceb8c67aa18d1f3f56f34006b316b0189ad23a3534c2d18f3e2\r\nplace k3v0q8m2xw1a\r\nasks yes\r\nmodel opus\r\neffort high\r\ntask ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\r\npics -\r\ncard ACM-14 ed13f28daeacb9e1bc451709beac9271d297788d2ee491110bee1c4ba62f3379\r\nway new task/acm-14-sign-in-with-a-passkey\r\nscript 9db3f780def6105eee3cc930de4d0982607760820fddaa3facdd3813ccb40628\r\nslices -\r\nmac AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nphone p0123456789\r\nat 1766480580000\r\nn 0123456789abcdef\r\n"
+  }
+ ]
+}

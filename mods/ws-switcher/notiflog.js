@@ -50,6 +50,8 @@ import {
   REVIEWS_MS, ALERT_KEY, OPEN_KEY, CHANGED_KEY, parseLines, againstOf, differsOf, alertOf, sameAlert, syncSpecsEvents,
   QUOTE_LOOK_MS, FULL_MS, QUOTES_KEY, fingerprint, underHome, cksumMark, watchedSpecs, goneQuotesOf, watchFilesOf, syncQuoteEvents, quotesShared,
 } from "./tellfacts.js";
+import { PutAway } from "./putawaywatch.js";
+import { bellShown } from "./putawayfacts.js";
 
 // A workspace whose specs couldn't be read (herdr-ws-spec failed) is asked again after this long.
 export const QUOTE_FAIL_MS = 3 * 60e3;
@@ -103,6 +105,8 @@ export class NotifLog {
     this.quoteWs = {};      // workspace -> { files: { path: fingerprint | null }, fullAt, gone: [gone quote] }
     this.specTitles = {};   // workspace -> { spec id: title }, from the last spec list (a differs entry's words)
     this.quoteFail = {};    // workspace -> when its last full read failed
+    // What's put away in Needs you (~/.herdr/needs-you.jsonl): the bell leaves those rows out.
+    this.away = new PutAway({ home, readTextFile, exec, shared, setShared, specCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec` });
   }
 
   // herdr-ws-spec's JSON answer, or null when it couldn't run or didn't answer in JSON.
@@ -272,15 +276,15 @@ export class NotifLog {
     if (next !== this.store) { this.store = next; this.save(); }
   }
 
-  // The list as live state and the log give it now.
+  // The list as live state and the log give it now, without what's put away.
   items(now = Date.now()) {
-    return buildItems({
+    return bellShown(buildItems({
       agents: agents(), terminals: terminals(), spaces: spaces(),
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
       prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store: { ...this.store, live: this.live }, restores: shared(RESTORES_KEY) ?? null,
       features: { ...(shared("workspaces.settings")?.features ?? {}), specs: specsOn() }, always: shared("workspaces.always") ?? null, now,
-    });
+    }), this.away.state);
   }
 
   // Every 100 ms: the list's asks and the toasts shown since.
@@ -326,6 +330,7 @@ export class NotifLog {
       this.quotes(now);
     }
     if (this.role().multi) this.reread(now);
+    if (!checking()) this.away.tick(now, this.leads());
     const off = !on();
     // What a read or dismissed row was about is over (an agent working again, a run's question
     // answered, a pull request fixed, a waiting agent's tab changed since): its next time is news.

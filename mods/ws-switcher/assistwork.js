@@ -165,7 +165,8 @@ export class AssistWork {
     if (r.code === 0 && typeof terminal === "string") { this.log(`started ${row.run.id} at ${terminal}`); this.started.note(a, row, terminal); return { terminal }; }
     // Its name is taken: this attempt runs already.
     if ((out?.error?.code ?? out?.code) === "name_taken" || /name_taken/.test(`${r.stdout}${r.stderr}`)) { const t = await this.find(a, row); if (t) { this.started.note(a, row, t); return { terminal: t }; } }
-    throw new Error(out?.error?.message || said(r, "herdr-core didn't start it"));
+    // refused: the engine answered, so nothing is still coming (startcard.js).
+    throw Object.assign(new Error(out?.error?.message || said(r, "herdr-core didn't start it")), { refused: Boolean(out?.error) });
   }
   // The terminals of a task: those of its attempt n (its tab's), or of all of them. Labels are asked for, so none is anybody else's.
   async listed(a, id, labels = []) {

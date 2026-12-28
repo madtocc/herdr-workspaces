@@ -13,8 +13,8 @@
 // ("← Notes" goes back to the list), never both.
 //
 // Notes start nothing themselves: work goes through the board. Move to the board
-// writes a card from the note (the board's writer: nextId, withFields, copied from
-// ws-board) in the board's first column, then moves the note to the Trash, so the idea
+// writes a card from the note (the board's writer: nextId and cardfields.js) in
+// the board's first column, then moves the note to the Trash, so the idea
 // waits in one place. Delete moves a note to the Trash. Copy text puts the whole note on
 // the clipboard (an agent's draft, pasted where it goes); its icon turns to a check for a moment. While the Board add-on is off in
 // Settings > Features (shared "workspaces.settings"), Move to the board isn't offered (the
@@ -38,6 +38,8 @@ import { matches, ago, cardOf, titleOf, touchesNotes } from "./notesfacts.js";
 import { NoteState } from "./notestate.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
+// cardfields.js is a byte copy too: a card's front matter, by one rule for every maker of cards.
+import { parentOf, withFields } from "./cardfields.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { notesDraw } from "./notelistfacts.js";
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
@@ -77,54 +79,13 @@ const label = (c) => c.charAt(0).toUpperCase() + c.slice(1).replace(/[-_]+/g, " 
 // Today's date where you are (toISOString would give UTC's).
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
-// --- the board's card writer (copied from ws-board/main.js: a mod can't import another's) ---
-
-function boardSplit(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/.exec(text);
-  if (!m) return { head: [], body: text };
-  return { head: m[1] ? m[1].split(/\r?\n/) : [], body: text.slice(m[0].length) };
-}
-
-function boardQuote(v) {
-  const s = String(v);
-  return /^[A-Za-z0-9_./~@(][^:#"'{}\[\]\n]*$/.test(s) && !/\s$/.test(s) && !/^(true|false|null|yes|no|on|off|-?[0-9.]+)$/i.test(s)
-    ? s : JSON.stringify(s);
-}
-
-// The text with these front matter fields set (null or "" removes one), the rest kept.
-function withFields(text, fields, body) {
-  const parts = boardSplit(text);
-  const lines = [...parts.head];
-  for (const [k, v] of Object.entries(fields)) {
-    const i = lines.findIndex((l) => l.startsWith(`${k}:`));
-    if (v === null || v === undefined || v === "") { if (i >= 0) lines.splice(i, 1); continue; }
-    if (i >= 0) lines[i] = `${k}: ${boardQuote(v)}`;
-    else lines.push(`${k}: ${boardQuote(v)}`);
-  }
-  const rest = body === undefined ? parts.body : `\n${body.trim()}\n`;
-  return `---\n${lines.join("\n")}\n---\n${rest}`;
-}
+// --- the board's card writer ---
 
 // The board's columns and card prefix, as ws-board's boardOf() reads them.
 function boardOf(def) {
   const b = def?.board && typeof def.board === "object" ? def.board : {};
   const columns = (Array.isArray(b.columns) && b.columns.length ? b.columns : COLUMNS).map((c) => String(c).toLowerCase());
   return { columns, prefix: String(b.prefix || (def?.id ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 3) || "T").toUpperCase() };
-}
-
-// A card file's parent: as the board reads it (copied from ws-board/main.js: unquote() cuts a comment after
-// it and its quotes), or null.
-function boardUnquote(raw) {
-  const v = raw.trim();
-  if (v.startsWith('"')) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
-  if (v.startsWith("'")) return v.slice(1, v.endsWith("'") ? -1 : undefined).replace(/''/g, "'");
-  const hash = v.search(/\s#/);
-  return (hash >= 0 ? v.slice(0, hash) : v).trim();
-}
-function parentOf(text) {
-  if (typeof text !== "string") return null;
-  const line = boardSplit(text).head.find((l) => l.startsWith("parent:"));
-  return line === undefined ? null : boardUnquote(line.slice(7)) || null;
 }
 
 // The next free ID, the board's rule (idfacts.js): one more than the highest PREFIX-n in the folder, stepped

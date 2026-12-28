@@ -32,13 +32,13 @@ export const STATUS_ARGS = ["status", "--porcelain=v1", "-z", "--no-renames", "-
 // --- the programs ---
 
 const ask = (file, args) => new Promise((done) => { execFile(file, args, { timeout: 10000, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "/" } }, (e, out) => done(e ? null : out)); });
-// The real git, never Apple's stand-in in /usr/bin, which can't work in the box. Null: there's none.
+// The real git, never Apple's stand-in in /usr/bin, which can't work in the box (elsewhere that one is real). Null: there's none.
 let real = null;
 export function gitPath() {
   if (how.git) return Promise.resolve(how.git);
   return (real ??= (async () => {
     const x = (await ask("/usr/bin/xcrun", ["-f", "git"]))?.trim();
-    for (const f of [x, "/opt/homebrew/bin/git", "/usr/local/bin/git"]) if (f) { try { return await io.realpath(f); } catch {} }
+    for (const f of [x, "/opt/homebrew/bin/git", "/usr/local/bin/git", process.platform !== "darwin" && "/usr/bin/git"]) if (f) { try { return await io.realpath(f); } catch {} }
     return null;
   })().then((r) => { if (!r) real = null; return r; }));
 }

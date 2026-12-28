@@ -285,8 +285,13 @@ export class Papers {
     if (!F.isAgent(x.by) || !b.program) return null;
     const a = { name: short(b.program, 40), id: null, made: null, state: "unknown" };
     if (this.engine.state !== "running") return a;
-    const t = b.terminal ? this.engine.terminals.get(b.terminal) : null, stands = t?.live && !(x.at && t.made > x.at + 1000) ? this.sessions.stands(t.id, now) : "off";
+    const { t, stands } = this.stands(b.terminal, x.at, now);
     return stands === "off" ? { ...a, state: "ended" } : stands === "none" ? { ...a, state: "here" } : { ...a, id: t.id, made: t.made, state: "here" };
+  }
+  // The terminal of an agent that was there at that time, and where it stands: "off" when it has ended, too.
+  stands(terminal, at, now) {
+    const t = terminal ? this.engine.terminals.get(terminal) : null;
+    return { t, stands: t?.live && !(at && t.made > at + 1000) ? this.sessions.stands(t.id, now) : "off" };
   }
 
   // The agent that builds a slice: the terminal its row on the card names, matched and hidden like the one that proposed.
@@ -370,7 +375,7 @@ export class Papers {
 }
 
 // A promise, or "failed" once `by` has passed. It goes on.
-function before(promise, by) {
+export function before(promise, by) {
   let t;
   return Promise.race([promise, new Promise((_, fail) => { t = setTimeout(() => fail(no("failed", "not in time")), Math.max(0, by - Date.now())); })]).finally(() => clearTimeout(t));
 }

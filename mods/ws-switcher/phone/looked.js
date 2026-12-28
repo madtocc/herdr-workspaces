@@ -4,7 +4,7 @@
 //   { v: 1, things:    [{ at, phone, name, what, ws, place, on, item, from, of, how, for, face, unsure, n }],
 //           stretches: [{ phone, name, ws, place, all, what, from, to }] }
 //
-// what: show, share, setting, start (of an agent) or continue (of a conversation); of a stretch files, changes or chats. ws: null for the conversations without a workspace,
+// what: show, share, setting, start (of an agent), continue (of a conversation), card or build (an agent on a card or on a spec's slices: item is the card's number and title, how new, own or folder, slices: those that are built); of a stretch files, changes or chats. ws: null for the conversations without a workspace,
 // and with all: true for a list over every workspace.
 // name (the phone's) and place (the workspace's) are as they were then. on: a file with its path in the project, a
 // setting's name, or the name of the agent or preset that was started. item: the name of the project, the session or the spec it was about. from "chat": it was shared out of
@@ -23,7 +23,7 @@ export const KEEP = 30 * 24 * 3600000;
 const SAME = 5 * 60000;
 const LATER = 5000;              // ms until something without a number is written down
 const MINUTE = 60000, HOUR = 3600000;
-const THINGS = ["show", "share", "setting", "start", "continue"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
+const THINGS = ["show", "share", "setting", "start", "continue", "card", "build"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
 
 // What the file holds. None there: nothing yet. Throws when it isn't such a list.
 export function read(file) {
@@ -65,17 +65,17 @@ export class Looked {
   // restart, and it's on the disk when this returns; one that says it for certain takes an unsure one's place and
   // keeps its time (it was made then, however late that's sure), never the other way round. Without a number the same thing within 5 minutes is one line. at: when
   // it was, if not just now. first: it's only done once it's written here. When that fails it isn't kept, and the answer is false.
-  note({ phone, what, ws = null, on, item, from, of, n, how, for: all, face, unsure, at, first = false }) {
+  note({ phone, what, ws = null, on, item, from, of, n, how, slices, for: all, face, unsure, at, first = false }) {
     const now = this.now(), when = Number.isFinite(at) ? at : now;
     if (!THINGS.includes(what)) { this.log("a thing of no known kind isn't written down"); return; }
     const e = {
       at: when, phone: phone.id, name: short(phone.name, 80), what, ws, place: this.place(ws),
-      ...(on != null ? { on: short(on, 1000) } : {}), ...(item != null ? { item: short(item, 80) } : {}), ...(from === "chat" ? { from } : {}), ...(OF.includes(of) ? { of } : {}), ...(how != null ? { how: short(how, 80) } : {}),
+      ...(on != null ? { on: short(on, 1000) } : {}), ...(item != null ? { item: short(item, 80) } : {}), ...(from === "chat" ? { from } : {}), ...(OF.includes(of) ? { of } : {}), ...(how != null ? { how: short(how, 80) } : {}), ...(Array.isArray(slices) ? { slices: slices.slice(0, 50).map((x) => short(x, 20)) } : {}),
       ...(all === "all" ? { for: "all" } : {}), ...(face === false ? { face: false } : {}), ...(unsure === true ? { unsure } : {}), ...(n != null ? { n } : {}),
     };
     const had = n == null ? null : this.things.find((x) => x.n === n && x.phone === phone.id && x.ws === ws && ["what", "on", "how", "for"].every((k) => x[k] === e[k]));
     if (had && (!had.unsure || e.unsure)) { if (this.unwritten) this.write(); return true; }
-    if (had) { e.at = had.at; this.things.splice(this.things.indexOf(had), 1); }
+    if (had) { e.at = had.at; if (had.item !== undefined) e.item ??= had.item; /* a press that's judged after a restart doesn't know it */ this.things.splice(this.things.indexOf(had), 1); }
     if (n == null && this.things.some((x) => x.n === undefined && near(when, x.at) && ["phone", "what", "ws", "on", "item", "from", "of", "how", "for", "face", "unsure"].every((k) => x[k] === e[k]))) return;
     // What comes late goes where it belongs. What happens now is first, also after the clock was put back.
     const i = e.at < now - MINUTE ? this.things.findIndex((x) => x.at <= e.at) : 0;

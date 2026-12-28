@@ -1920,18 +1920,19 @@ function toldLine(w, what, d, extra) {
 }
 // ---- answers a phone signed
 //
-// A phone's accept, decline, request for changes or a round's answers comes in as the bytes it signed and the signature
+// A phone's accept, decline, request for changes, a round's answers or a check by hand (holds, fails) comes in as the bytes it signed and the signature
 // (signfacts.js says what's in them). It counts only when a phone on this Mac's list signed them, for the text the file
 // has now, for this Mac and this workspace, and once. Then it's written by the same functions as the person's own press.
 //
 // decisions/signed.jsonl keeps each number for good, only added to: { n, state, at, phone, name, do, of, item, title,
-// count, file, was, to, sum, old, text, sig } as "begun" before anything is written, then { n, state: "in" }. "no": it was
+// count, criterion, file, was, to, sum, old, hand, text, sig } as "begun" before anything is written, then { n, state: "in" }. "no": it was
 // refused (why). "void": it never came or wrote nothing, and can't count any more. "unsure": this was killed in the middle
-// and the file says something else since. text and sig are the signed bytes and the signature, so what was asked or noted is in it.
+// and the file says something else since. A check by hand's "in" has noted: false when its card couldn't be written. text and sig are the signed bytes and the signature, so what was asked or noted is in it.
 //
 // It's a trace, not a wall: a program that runs as the person can write all of these files itself.
 
 const signedFile = (w) => `${stateDir(w)}/signed.jsonl`;
+const HAND_SAID = "Checked by hand on a phone."; // as Specs says "Checked by hand in Specs."
 const PHONES = `${HOME}/.herdr/phone`;
 const sumOf = (text) => S.textSum(Buffer.from(text, "utf8"));
 const secondsOf = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -1977,6 +1978,7 @@ function finishOne(w, r) {
   const told = `${stateDir(w)}/told.jsonl`;
   const signed = S.partsOf(S.unbase64(r.text)), own = signed?.ws === w.id && signed.item === r.item;
   const end = (state) => { if (state === "in") onDisk([r.file, told, specStateFile(w), `${stateDir(w)}/.seen.json`]); noteSigned(w, { n: r.n, state }); };
+  if (S.byHand(r.do)) return finishHand(w, r, own ? signed : null);
   if (own && F.parseJsonl(read(told)).some((l) => l.n === r.n)) return end("in"); // the last thing written
   if (r.do === "changes") return end("void");
   const text = read(r.file), name = path.basename(r.file), answers = signed?.answers ?? [];
@@ -2001,6 +2003,18 @@ function finishOne(w, r) {
   end("in");
 }
 
+// The same for a check by hand: its line in reviews.jsonl is written first, so without one it never counted. With one, what's
+// missing of the card's note and moves and of the line for its agent is done now (sendBack knows what's there).
+function finishHand(w, r, signed) {
+  const files = [`${stateDir(w)}/reviews.jsonl`, `${stateDir(w)}/told.jsonl`, r.hand?.card];
+  const end = (state, more = {}) => { if (state === "in") onDisk(files); noteSigned(w, { n: r.n, state, ...more }); };
+  if (!F.parseJsonl(read(files[0])).some((l) => l.n === r.n)) return end("void");
+  if (!signed) return end("unsure"); // as above: another workspace's
+  const by = { n: r.n, name: r.name }, card = r.do === "fails" && r.hand?.card && !toldBefore(w, by) ? cards(w).find((k) => k.file === r.hand.card) ?? { gone: true } : null;
+  const sent = card && !card.gone ? sendBack(w, { id: r.item, title: r.title }, signed.check.n, signed.said, card, r.hand.slice, { by, at: r.at, was: r.hand }) : null;
+  end("in", card?.gone || sent?.error ? { noted: false } : {});
+}
+
 const refusedFor = (e) => {
   const j = e.json ?? {}, more = {};
   let why = e.why ?? { waiting: "waiting", missing: "missing", nobody: "nobody", changed: "changed", gone: "changed", busy: "busy" }[j.error] ?? "trouble";
@@ -2013,7 +2027,10 @@ const refusedFor = (e) => {
 function outcomeOf(w, r) {
   if (r.state === "in") {
     const t = F.parseJsonl(read(`${stateDir(w)}/told.jsonl`)).find((l) => l.n === r.n);
-    return { is: "in", n: r.n, at: r.at, do: r.do, of: r.of, item: r.item, title: r.title, ...(r.count ? { count: r.count } : {}), told: t?.terminal ? { to: t.to ?? null, terminal: t.terminal, at: t.proposed_at ?? null } : null };
+    const hand = S.byHand(r.do), card = hand && r.hand?.card && (r.noted !== false || read(r.hand.card) != null) ? path.basename(r.hand.card).replace(/\.md$/, "") : null;
+    return { is: "in", n: r.n, at: r.at, do: r.do, of: r.of, item: r.item, title: r.title, ...(r.count ? { count: r.count } : {}), ...(hand ? { criterion: r.criterion, card, noted: card === null || r.noted !== false } : {}),
+      // Its card's agent is known by its tab and by when it was told, another one by when it proposed.
+      told: t?.terminal ? { to: t.to ?? null, terminal: t.terminal, at: (hand ? t.at : t.proposed_at) ?? null, ...(hand ? { tab: t.tab ?? null } : {}) } : null };
   }
   if (r.state === "no") return { is: "no", why: r.why, ...(r.status ? { status: r.status } : {}), ...(r.waiting ? { waiting: r.waiting } : {}), ...(r.missing ? { missing: r.missing } : {}) };
   return { is: r.state === "void" ? "never" : "unsure" };
@@ -2042,7 +2059,7 @@ function cmdSigned(w, flags, on) {
   if (p.ws !== w.id) return no("text");
 
   // From here on it's a press of one of the person's phones: whatever becomes of it is kept under its number.
-  const about = { n: p.n, phone: phone.id, name: phone.name, do: p.do, of: p.of, item: p.item, text: o.text, sig: o.sig };
+  const about = { n: p.n, phone: phone.id, name: phone.name, do: p.do, of: p.of, item: p.item, ...(p.check ? { criterion: p.check.n } : {}), text: o.text, sig: o.sig };
   let status = null, title = null;
   const known = () => { const r = signedBy(w).get(p.n); if (r && r.text !== o.text && r.state !== "void") throw new Refused("", null, "number"); return r ?? null; };
   PHONE = {
@@ -2060,6 +2077,7 @@ function cmdSigned(w, flags, on) {
     held(file, id) {
       const b = fs.readFileSync(file), t = b.toString("utf8");
       if (id !== p.item || !Buffer.from(t, "utf8").equals(b)) itChanged(id)();
+      if (p.check) return this.waits(t);
       if (p.do !== "answers") { if (S.textSum(b) !== p.text) itChanged(id)(); return; }
       const { open } = F.parseSpec(t);
       for (const a of p.answers) {
@@ -2068,16 +2086,25 @@ function cmdSigned(w, flags, on) {
         if (q.length !== 1 || q[0].answer || S.questionSum({ ...q[0], recommended: q[0].recommendedLetter }) !== a.sum) fail(`question ${a.n} changed`, 1, null, "question");
       }
     },
+    // The criterion still waits for a check by hand, for what the phone showed: its words and what's left to check. text: the spec's file.
+    waits(text) {
+      const { n } = p.check, c = F.parseSpec(text).criteria.find((x) => x.n === n);
+      if (!c) itChanged(p.item)();
+      const left = F.exceptOf({ except: F.criterionTrail(F.specHistory(readReviews(w), p.item), n).checkByHand });
+      if (!left.length) fail(`nothing waits for a check by hand on criterion ${n}`, 1, null, "done");
+      if (S.checkSum({ n, text: c.text, left }) !== p.check.sum) itChanged(p.item)();
+    },
     // All rules are met, and nothing is written yet.
-    begin({ file, was = null, to = null, sum = undefined, old = null }) {
+    begin({ file, was = null, to = null, sum = undefined, old = null, hand = undefined }) {
       const r = known();
       if (r) throw new Known(r);
       this.gone()?.();
-      noteSigned(w, { ...about, state: "begun", at: Date.now(), title, ...(p.answers ? { count: p.answers.length } : {}), file, ...(was === null ? {} : { was: sumOf(was), to: sumOf(to) }), sum, ...(old ? { old: { prior: old.prior } } : {}) });
+      noteSigned(w, { ...about, state: "begun", at: Date.now(), title, ...(p.answers ? { count: p.answers.length } : {}), file, ...(was === null ? {} : { was: sumOf(was), to: sumOf(to) }), sum, ...(old ? { old: { prior: old.prior } } : {}), hand });
       this.begun = fs.statSync(signedFile(w)).size;
       step("begun");
     },
     end() { onDisk(); noteSigned(w, { n: p.n, state: "in" }); step("in"); },
+    sends() { const r = known(); return { by: r, at: r.at, was: r.hand }; },
   };
   try {
     const r = known();
@@ -2091,7 +2118,8 @@ function cmdSigned(w, flags, on) {
       const all = collectSpecs(w), s = all.specs.find((x) => x.sp.id === p.item);
       if (!s) itChanged(p.item)();
       ({ status, title } = s.sp);
-      if (p.do === "answers") cmdSpecAnswers(w, all, [p.item, ...p.answers.filter((a) => a.letter).map((a) => `${a.n}=${a.letter}`)], { ...press, note: p.answers.filter((a) => a.note).map((a) => `${a.n}=${a.note}`) });
+      if (p.check) cmdSpecReview(w, all, [p.item, String(p.check.n), p.do === "holds" ? "met" : "differs"], { ...press, ...(p.do === "holds" ? { seen: "run", said: HAND_SAID } : { said: p.said }) });
+      else if (p.do === "answers") cmdSpecAnswers(w, all, [p.item, ...p.answers.filter((a) => a.letter).map((a) => `${a.n}=${a.letter}`)], { ...press, note: p.answers.filter((a) => a.note).map((a) => `${a.n}=${a.note}`) });
       else cmdSpecAnswer(w, all, p.do === "changes" ? "ask" : p.do, p.item, { ...press, said: p.said });
     } else {
       const c = collect(w, { trees: true }), d = c.decisions.some((x) => x.id === p.item) ? resolve(c, p.item, flags.at) : itChanged(p.item)();
@@ -2930,7 +2958,7 @@ function collectSpecs(w, opts = {}) {
       // met: those with nothing left to check by hand; handChecks: met but waiting for one.
       criteria: { total: p.criteria.length, met: Object.entries(verdicts).filter(([n, v]) => v === "met" && !hand.includes(Number(n))).length, differs: Object.values(verdicts).filter((v) => v === "differs").length, handChecks: hand.length },
       quotes: { total: quotes.length, found: quotes.filter((q) => q.found === true).length, gone: quotes.filter((q) => q.found === false).length, unchecked: quotes.filter((q) => q.found === null).length },
-      open: p.open.length, unanswered: p.open.filter((q) => !q.answer).length, agent, changed_at: changed,
+      open: p.open.length, unanswered: p.open.filter((q) => !q.answer).length, questions: p.open.map((q) => q.n), agent, changed_at: changed,
       changedAfterAccept: F.changedAfterAccept(p.status, st, e.text),
       wasAcceptedAt: p.status === "proposed" ? st.was_accepted_at ?? null : null,
       // What it can't be proposed or accepted without (specfacts.js specMissing, the rule spec check uses): Specs
@@ -4121,7 +4149,7 @@ function specCardsRun(w, all, s, { plan = false, given = null, me = false, held 
     }
     // The card there: its rows added and spec: written, over the text just read (read again when it changed).
     let r = null;
-    for (let i = 0; i < 5 && !r; i++) {
+    for (let i = 0; i < 5 && !r; i++) r = withCard(file, () => {
       const old = read(file);
       if (old == null) fail(`${card.id}'s file is gone; nothing was written.`, 2, { ok: false, error: "gone" });
       const k = cardFrom(old, file);
@@ -4134,11 +4162,11 @@ function specCardsRun(w, all, s, { plan = false, given = null, me = false, held 
       if (specLine) next = F.withCardFields(next, { spec: s.sp.id });
       if (next == null) fail(`${card.id}'s front matter can't be read; nothing was written.`, 2, { ok: false, error: "front", card: card.id });
       if (next !== old) {
-        if (read(file) !== old) continue;
+        if (read(file) !== old) return null;
         try { writeFile(file, next); } catch (e) { fail(`${card.id} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).`, 3, { ok: false, error: "write", card: card.id }); }
       }
-      r = { k: cardFrom(next, file), add, tableMade: !Array.isArray(k.rows) && add.length > 0, specLine };
-    }
+      return { k: cardFrom(next, file), add, tableMade: !Array.isArray(k.rows) && add.length > 0, specLine };
+    });
     if (!r) fail(`${card.id} kept changing while it was written; nothing was written to it. Try again.`, 1, { ok: false, error: "changing", card: card.id });
     const status = again.board.columns.includes(String(r.k.status ?? "").toLowerCase()) ? String(r.k.status).toLowerCase() : first;
     const json = { ok: true, card: r.k.id, file, cardMade: false, tableMade: r.tableMade, status, slices: ids(r.k.rows ?? []), added: ids(r.add), spec: s.sp.id, specLine: r.specLine,
@@ -4346,8 +4374,8 @@ function cmdSpecReview(w, all, pos, flags) {
   if (except.some((x) => !x)) fail('--except takes the clause left to check by hand: --except "<clause>"', 2);
   if (except.length && verdict !== "met") fail("--except goes with met: met but for a clause nobody could check", 2);
   const s = resolveSpec(all, id, flags.at);
-  if (!s.sp.error && !s.parsed.criteria.some((c) => c.n === Number(n))) fail(`${s.sp.id} has no criterion ${n}`, 2);
-  // --me: the person's own answer, from Specs (Checked, It doesn't): it settles a check by hand.
+  if (!s.sp.error && !s.parsed.criteria.some((c) => c.n === Number(n))) fail(`${s.sp.id} has no criterion ${n}`, 2, null, "changed");
+  // --me: the person's own answer, from Specs (Checked, It doesn't) or from a phone (PHONE): it settles a check by hand.
   const me = Boolean(flags.me);
   const who = whoRuns(me);
   // The person's answer is about the criterion, not a change: no branch or commit from the folder
@@ -4355,9 +4383,13 @@ function cmdSpecReview(w, all, pos, flags) {
   if (me && flags.card !== undefined) fail("--card doesn't go with --me: your answer is about the criterion; its slice's card is recorded", 2);
   if (flags.pr !== undefined && !/^\d+$/.test(String(flags.pr))) fail("--pr takes a pull request's number", 2);
   const ctx = me ? { pr: flags.pr !== undefined ? Number(flags.pr) : null, branch: null, card: null, commit: null, dirty: false } : reviewContext(w, flags);
-  const from = me && process.env.HC_TERMINAL_ID ? (() => { const g = whoRuns(false); return g.terminal ? `${g.program} ${g.terminal}` : null; })() : null;
+  const from = me && !PHONE && process.env.HC_TERMINAL_ID ? (() => { const g = whoRuns(false); return g.terminal ? `${g.program} ${g.terminal}` : null; })() : null;
+  // The person's, here and from a phone, one at a time: what waits is read under the answers' lock.
+  const trail = () => F.criterionTrail(F.specHistory(readReviews(w), s.sp.id), n), waited = me && Boolean(trail().checkByHand);
+  const free = me ? holdAnswers(w, s.sp.file, null, s.sp.id) : null;
   const history = F.specHistory(readReviews(w), s.sp.id);
-  const before = F.criterionTrail(history, n).checkByHand;
+  const { checkByHand: before, latest } = F.criterionTrail(history, n);
+  if (waited && !before && latest?.me === true) itChanged(s.sp.id)(); // they answered it elsewhere in this very moment
   // Checked (met --me) answers a check by hand: with none waiting (a review landed meanwhile), refused.
   if (me && verdict === "met" && !before && !flags.force) fail(`nothing waits for a check by hand on criterion ${n} of ${s.sp.id}; look again (--force records your met anyway)`, 2);
   // The card: the criterion's slice's (the Slices table), else what the change says. --card names
@@ -4377,12 +4409,25 @@ function cmdSpecReview(w, all, pos, flags) {
     ...(ctx.commit && !me ? { commit: ctx.commit, ...(ctx.dirty ? { dirty: true } : {}) } : {}),
     ...(flags.seen !== undefined ? { seen: String(flags.seen) } : {}),
     ...(except.length ? { except: F.exceptOf({ except }) } : {}),
-    at: now(),
+    ...fromPhone(PHONE), at: now(),
   };
+  const back = me && verdict === "differs" && Boolean(sliceCard?.file);
+  if (PHONE) {
+    PHONE.begin({ file: s.sp.file, hand: { card: sliceCard?.file ?? null, ...(back ? { slice: slice?.id ?? null, ...standsNow(w, sliceCard.file, handNote(s.sp, Number(n), String(flags.said), Date.now())) } : {}) } });
+    // Agents answer and write without the lock, so it's looked once more, right before the first line.
+    PHONE.still();
+    PHONE.gone()?.();
+    PHONE.waits(read(s.sp.file) ?? "");
+  }
   appendLine(`${stateDir(w)}/reviews.jsonl`, line);
+  if (PHONE) onDisk(); // before the card: without this line it never counted
+  step("review");
   // The person's It doesn't goes to whoever fixes it: the slice card's Notes, the card back to
   // where work happens, and its agent told (specstell.js, as Ask for changes is).
-  const sent = me && verdict === "differs" && sliceCard?.file ? sendBack(w, s.sp, Number(n), String(flags.said), sliceCard, slice?.id ?? null) : null;
+  const sent = back ? sendBack(w, s.sp, Number(n), String(flags.said), sliceCard, slice?.id ?? null, PHONE?.sends()) : null;
+  if (PHONE && sent?.error) throw new Error(sent.error); // finishHand tries once more
+  PHONE?.end();
+  free?.();
   // What this does to a check by hand, said on record: cleared, or still waiting.
   const after = F.criterionTrail([...history, line], n).checkByHand;
   const gone = (before ?? []).filter((c) => !(after ?? []).includes(c));
@@ -4447,6 +4492,18 @@ const columnWord = (c) => (c ? c.charAt(0).toUpperCase() + c.slice(1) : null);
 
 const finishColumn = (w) => F.boardColumns(w.cfg, w.id).finish;
 
+// The line that It doesn't leaves under the card's Notes, and how often a text has it.
+function handNote(sp, n, said, ms) {
+  const d = new Date(ms), date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `- ${date}: AC${n} of ${sp.id} doesn't hold; you checked it by hand: "${said.replace(/\s+/g, " ").trim()}"`;
+}
+const linesLike = (text, line) => String(text ?? "").split(/\r?\n/).filter((l) => l === line).length;
+// How a card stands before It doesn't from a phone writes to it: how often it has that note, the column it goes back to, its agent.
+function standsNow(w, file, note) {
+  const text = read(file) ?? "", f = (k) => F.cardField(text, k);
+  return { notes: linesLike(text, note), back: backColumn(w, f("status")), terminal: f("terminal"), tab: f("tab") };
+}
+
 // The person's It doesn't on criterion n, sent to the spec's card its slice's row is on (sliceId: that row, which
 // goes back to the start column as the card does). Written for slice cards first; the rest holds for the card:
 // a dated Notes line
@@ -4458,34 +4515,41 @@ const finishColumn = (w) => F.boardColumns(w.cfg, w.id).finish;
 // card with both terminal: and tab: names its agent surely; without a tab nobody is told (an address
 // can come back for another agent), and the note waits on the card for its Start.
 // { card, moved, told, parent } or { card, error } when the card couldn't be written.
-function sendBack(w, sp, n, said, card, sliceId = null) {
-  const d = new Date();
-  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  const note = `- ${date}: AC${n} of ${sp.id} doesn't hold; you checked it by hand: "${said.replace(/\s+/g, " ").trim()}"`;
+// A phone's: by, its number and name; at, when it began; was, how the card stood then (standsNow). When it's finished after it was
+// killed, a note that's there already is known by that, and what was written with it isn't done again.
+function sendBack(w, sp, n, said, card, sliceId = null, { by = null, at: began = Date.now(), was = null } = {}) {
+  const note = handNote(sp, n, said, began);
   // One card: the note (when given) and the move back, written over what was read, tried again when
   // it changed meanwhile. { written, moved }.
+  // (Under the card's lock: withCard.)
   const edit = (file, line, from, row = null) => {
     for (let i = 0; i < 3; i++) {
-      const old = read(file);
-      if (old == null) return { written: false, moved: null };
-      let next = line ? withNote(old, line) : old;
-      // The slice's row back to the start column when it is in the finish column or after it (slicetable.js rowBack).
-      if (row) next = rowBack(next, row, F.boardColumns(w.cfg, w.id)).text;
-      const to = from(F.cardField(old, "status"));
-      let moved = null;
-      if (to) {
-        const t = F.withCardStatus(next, to);
-        if (t != null && String(F.cardField(t, "status") ?? "").toLowerCase() === to) { next = t; moved = columnWord(to); }
-      }
-      if (next === old) return { written: true, moved: null };
-      if (read(file) !== old) continue; // changed under us: read again
-      try { writeFile(file, next); } catch (e) { return { written: false, moved: null, error: "the card's file couldn't be written", detail: String(e?.message ?? e) }; }
-      return { written: true, moved };
+      const r = withCard(file, () => once(file, line, from, row));
+      if (r) return r;
     }
     return { written: false, moved: null, error: "the card kept changing" };
   };
+  const once = (file, line, from, row) => {
+    const old = read(file);
+    if (old == null) return { written: false, moved: null };
+    if (line && was && linesLike(old, line) > was.notes) return { written: true, moved: columnWord(was.back), had: true };
+    let next = line ? withNote(old, line) : old;
+    // The slice's row back to the start column when it is in the finish column or after it (slicetable.js rowBack).
+    if (row) next = rowBack(next, row, F.boardColumns(w.cfg, w.id)).text;
+    const to = from(F.cardField(old, "status"));
+    let moved = null;
+    if (to) {
+      const t = F.withCardStatus(next, to);
+      if (t != null && String(F.cardField(t, "status") ?? "").toLowerCase() === to) { next = t; moved = columnWord(to); }
+    }
+    if (next === old) return { written: true, moved: null };
+    if (read(file) !== old) return null; // changed under us: read again
+    try { writeFile(file, next, () => { PHONE?.still(); return null; }); } catch (e) { if (e instanceof Known || e instanceof Refused) throw e; return { written: false, moved: null, error: "the card's file couldn't be written", detail: String(e?.message ?? e) }; }
+    return { written: true, moved };
+  };
   const r = edit(card.file, note, (st) => backColumn(w, st), sliceId);
   if (!r.written) return { card: card.id, moved: null, told: false, error: r.error ?? "the card couldn't be written", ...(r.detail ? { detail: r.detail } : {}) };
+  step("card");
   const k = cards(w).find((x) => x.file === card.file) ?? card;
   // The parent, when it sits in the finish column: back to the start column (no note on it).
   let parent = null;
@@ -4495,13 +4559,18 @@ function sendBack(w, sp, n, said, card, sliceId = null) {
     const finish = finishColumn(w);
     const pr = edit(pk.file, null, (st) => (String(st ?? "").toLowerCase() === finish ? backColumn(w, st) : null));
     if (pr.moved) parent = { card: pk.id, moved: pr.moved };
+    step("parent");
   }
   const agent = F.cardField(read(card.file) ?? "", "agent") || "its agent";
   let told = false;
-  if (k.terminal && k.tab) {
+  // One that was started on the card after its note was there has read it.
+  const since = r.had && (k.terminal !== was.terminal || k.tab !== was.tab);
+  PHONE?.still();
+  if (k.terminal && k.tab && !since && !toldBefore(w, by)) {
     const at = new Date().toISOString();
     appendLine(`${stateDir(w)}/told.jsonl`, { key: `${sp.id}|criterion-differs|${n}|${at}`, spec: sp.id, id: sp.id, what: "criterion-differs", criterion: n, said, title: sp.title,
-      to: agent, terminal: k.terminal, tab: k.tab, card: k.id, slice: sliceId ?? k.slice ?? null, column: r.moved ?? null, noted: true, proposed_at: null, at });
+      to: agent, terminal: k.terminal, tab: k.tab, card: k.id, slice: sliceId ?? k.slice ?? null, column: r.moved ?? null, noted: true, proposed_at: null, ...fromPhone(by), at });
+    step("told");
     told = true;
   }
   return { card: k.id, moved: r.moved, told, ...(parent ? { parent } : {}) };
@@ -4566,25 +4635,44 @@ function sliceCtx(w, all, file) {
   return { fresh, s, base };
 }
 
-// The card's row cells and lines written over the text just read; when the file changed in between, it is read and
-// decided again (decide(card read now) gives specfacts.js' answer, with set: the rows' cells, fields: the card's
+// A card's own lock, `.<card>.md.lock` beside its real file, as a phone's change takes it (phone/cardput.js), so neither puts
+// its text over what the other wrote a moment before. It is held for one look, one compare and one write, never while
+// anything else is waited for: a command that has the tasks/ lock may take it, and whoever has it takes no other. After
+// a second with somebody else at it (or where no lock can be made) the write goes on without: the text is compared right
+// before in any case.
+function withCard(file, fn) {
+  let at = null;
+  try { at = fs.realpathSync.native(file); } catch {}
+  const no = {}, until = Date.now() + 1000;
+  let free = null;
+  while (at && !(free = lockAt(`${path.dirname(at)}/.${path.basename(at)}.lock`, null, null, null, no)) && !no.code && Date.now() < until) sleep(3);
+  try { return fn(); } finally { free?.(); }
+}
+
+// The card's row cells and lines written over the text just read, under its lock; when the file changed in between, it is
+// read and decided again (decide(card read now) gives specfacts.js' answer, with set: the rows' cells, fields: the card's
 // lines, and line: one under its Notes; a refusal is returned as it is). Up to five looks.
 function writeCard(file, decide) {
   const name = path.basename(file).replace(/\.md$/, "");
   for (let i = 0; i < 5; i++) {
-    const text = read(file);
-    if (text == null) return { ok: false, error: "gone", message: `${name}'s file is gone; nothing was written to it.` };
-    const r = decide(cardFrom(text, file));
-    if (!r.ok || (!r.line && !Object.keys(r.fields ?? {}).length && !Object.keys(r.set ?? {}).length)) return r;
-    let next = withSliceRows(text, { set: r.set ?? {} }).text;
-    if (Object.keys(r.fields ?? {}).length) next = F.withCardFields(next, r.fields);
-    if (next != null && r.line) next = withNote(next, r.line);
-    if (next == null) return { ok: false, error: "front", card: r.card, message: `${r.card}'s front matter can't be read; nothing was written to it.` };
-    if (read(file) !== text) continue;
-    try { writeFile(file, next); } catch (e) { return { ok: false, error: "write", card: r.card, message: `${r.card} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).` }; }
-    return r;
+    const r = withCard(file, () => writeOnce(file, name, decide));
+    if (r) return r;
   }
   return { ok: false, error: "changing", message: `${name} kept changing while it was written; nothing was written to it. Try again.` };
+}
+// One look of writeCard's: its answer, or null when the file changed in between.
+function writeOnce(file, name, decide) {
+  const text = read(file);
+  if (text == null) return { ok: false, error: "gone", message: `${name}'s file is gone; nothing was written to it.` };
+  const r = decide(cardFrom(text, file));
+  if (!r.ok || (!r.line && !Object.keys(r.fields ?? {}).length && !Object.keys(r.set ?? {}).length)) return r;
+  let next = withSliceRows(text, { set: r.set ?? {} }).text;
+  if (Object.keys(r.fields ?? {}).length) next = F.withCardFields(next, r.fields);
+  if (next != null && r.line) next = withNote(next, r.line);
+  if (next == null) return { ok: false, error: "front", card: r.card, message: `${r.card}'s front matter can't be read; nothing was written to it.` };
+  if (read(file) !== text) return null;
+  try { writeFile(file, next); } catch (e) { return { ok: false, error: "write", card: r.card, message: `${r.card} couldn't be written (${String(e?.message ?? e).split("\n")[0]}).` }; }
+  return r;
 }
 
 // The slices a spec start or spec done names, as typed after its id (upper case, each once, in order), or every slice

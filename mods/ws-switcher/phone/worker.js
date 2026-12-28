@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Book, write, onList, cleanName, freeName } from "./book.js";
@@ -30,6 +31,7 @@ import { Renaming } from "./rename.js";
 import { Fits } from "./fit.js";
 import { Trial, isTrial } from "./trial.js";
 import { Decides } from "./decide.js";
+import { Hands } from "./hands.js";
 import { Did } from "./did.js";
 import { Looked } from "./looked.js";
 import { openNow } from "./opennow.js";
@@ -38,6 +40,14 @@ import { Starts } from "./starts.js";
 import { Start } from "./start.js";
 import { GoesOn } from "./goeson.js";
 import { PicPut } from "./picput.js";
+import { CardPut } from "./cardput.js";
+import { CardStarts } from "./cardstarts.js";
+import { Steps } from "./steps.js";
+import { Writing } from "./writing.js";
+import { Backs } from "./back.js";
+import { Owes } from "./owes.js";
+import { CardRuns } from "./cardrun.js";
+import { SliceBack } from "./sliceback.js";
 import { signedBy } from "./startsig.js";
 import { Outages, EVERY } from "./around.js";
 import { Alerts } from "./alerts.js";
@@ -106,17 +116,35 @@ export class Worker {
     this.reads.chatlive.lives = this.lives;
     this.closing = new Closing({ reads: this.reads, lives: this.lives, refuses: (id) => this.refuse(id), socket, did: (x) => this.lives.did(x), now: this.d.now, log: this.d.log });
     new Renaming({ reads: this.reads, lives: this.lives, refuses: (id) => this.refuse(id), socket, log: this.d.log });
-    this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), now: this.d.now, log: this.d.log, later: d.didLater });
+    this.did = new Did({ file: this.book.file("did.json"), homes: this.reads.homes, sessionOf: (id) => this.reads.sessions.named(id), cardOf: (ws, name) => { const now = this.reads.gate.look(), def = now.on.find((d) => d.id === ws); return def ? this.reads.cards.named(def, now, name)?.card ?? null : null; }, now: this.d.now, log: this.d.log, later: d.didLater });
     this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
+    new Hands({ reads: this.reads });
     this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
     this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
     this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
     this.starting.verify = signedBy(this.book);
     this.starting.shut = (id, made) => this.closing.shut(id, made);
     this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
+    this.cardStarts = new CardStarts({ reads: this.reads, starts: this.starts, goesOn: this.goesOn, home: this.reads.home, appHome: this.starts.appHome, log: this.d.log });
     this.pictures = new PicPut({ gate: this.gate, dir: this.book.file("pictures"), now: this.d.now, log: this.d.log, ...d.pictures });
     this.lives.pictures = this.starting.pictures = this.reads.chats.pictures = this.pictures; // who hands them to an agent, and who shows them again
+    const cardPut = new CardPut({ reads: this.reads, refuses: (id) => this.refuse(id) }), did = (x) => this.did.card(x);
+    new Steps({ reads: this.reads, put: cardPut, pictures: this.pictures, did, now: this.d.now });
+    this.writing = new Writing({ reads: this.reads, put: cardPut, starts: this.starts, did: this.did, refuses: (id) => this.refuse(id), phones: () => this.book.phones(), file: this.book.file("makes.jsonl"), now: this.d.now, log: this.d.log });
+    this.backs = new Backs({ reads: this.reads, lives: this.lives, pictures: this.pictures, put: cardPut, folders: (def) => this.starts.folders(def), socket, refuses: (id) => this.refuse(id), file: this.book.file("backs.json"), did, now: this.d.now, log: this.d.log, ...d.backs });
+    this.closing.backs = this.backs;
+    this.starting.adds = (ws, sum) => this.backs.adds(ws, sum);
+    this.starting.locks = { whose: (ws, sum) => this.backs.whose(ws, sum), take: (ws, card, token) => this.cardStarts.lock(ws, card, token) };
+    // What the Mac owes a card is written also after its phone was removed or its workspace switched off: its agent runs.
+    this.owes = this.starting.owes = new Owes({
+      file: this.book.file("owes.json"), put: new CardPut({ reads: this.reads, refuses: () => null }), once: (args) => this.cardStarts.once(args), terminal: (o) => this.starting.terminal(o), none: (o) => ["no", "void"].includes(this.settings.sets.presses.of(o)?.state), running: () => this.reads.engine.state === "running",
+      live: (id) => Boolean(this.reads.engine.terminals.get(id)?.live), borrow: (fn) => this.reads.borrow(fn), now: this.d.now, log: this.d.log, ...d.owes,
+    });
+    this.cardRuns = new CardRuns({ reads: this.reads, start: this.starting, cards: this.cardStarts, owes: this.owes, shell: d.starting?.shell ?? os.userInfo().shell, home: this.reads.home, log: this.d.log, ...d.cardRuns });
+    new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });
+    this.reads.board.startingOf = (ws, name) => this.cardStarts.starting(ws, name);
+    this.reads.board.owed = (ws, name) => this.owes.on(ws, name);
     this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), now: this.d.now, log: this.d.log, ...(d.desk ? { desk: d.desk } : {}), ...d.alerts });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
@@ -135,12 +163,14 @@ export class Worker {
     // A phone that was being added when the last worker ended never came in with its own key: it isn't one.
     try { if (this.book.phones().some((p) => !p.confirmed && !p.removed)) this.book.change((l) => l.filter((p) => p.confirmed || p.removed)); } catch {}
     this.did.start();
+    this.writing.start();
     this.looked.start();
     this.alerts.start();
     this.decides.look();
     this.nameMac();
     await this.settings.start();
     this.starting.look();
+    this.backs.start();
     await this.listen("control", (s) => this.command(s));
     if (this.d.network) { // before see(), which may wait for Tailscale: a phone at home would hear meanwhile that it's shut
       await this.seeNetwork();
@@ -178,6 +208,8 @@ export class Worker {
     const alerts = this.alerts.stop(why === "off");
     this.settings.stop();
     this.starting.stop();
+    this.owes.stop();
+    this.backs.stop();
     this.reads.stop();
     this.left.stop();
     this.netWatch?.end();
@@ -236,7 +268,9 @@ export class Worker {
     this.reads.look(rest);
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
+    this.owes.look();
     this.pictures.look(list); // a removed phone's go, and what's too old
+    this.backs.look(rest);
     this.alerts.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.wantsAwake);
     this.writeState();

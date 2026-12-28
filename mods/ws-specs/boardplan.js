@@ -1,17 +1,19 @@
 // boardplan.js: how the board reads its cards and plans a build, as rules `node` can test, so the board
 // (ws-board) and Specs (ws-specs) count "Build N slices…" by one rule. ws-specs holds a byte copy, with
 // copies of the files this imports (buildfacts.js, parentfacts.js, idfacts.js); the sync script checks them.
-// It imports only those and slicetable.js (a spec card's Slices table); `home` is passed in where a path needs it.
+// It imports only those, slicetable.js (a spec card's Slices table) and cardfields.js (front matter); `home` is passed in where a path needs it.
 //
 // - cardFromText(): a card file as the board reads it (front matter `key: value` lines and a body).
 // - boardOf(): a workspace's columns, prefix, agent and start and finish columns.
 // - agentOf(): whether a card's agent is live, as the card shows it.
 // - planOf(): the build plan for a parent card (buildfacts.js buildPlan), fed every card and the agents.
 // - specBuildFor(): for a spec in Specs, what Build slices… on its one card would do, and its stalled slices.
+// - markGoneBranches(): which stalled slices' branches are gone, asked of git (the host's exec).
 // - putBackWords(): what Put back says once it ran (Specs' strip and the board's card menu alike).
 
 import { buildPlan, buildKindOf, repoOfPlace, colLabel, andList } from "./buildfacts.js";
 import { sliceRows, terminalFits } from "./slicetable.js";
+import { split, unquote, field } from "./cardfields.js";
 
 export const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 
@@ -30,26 +32,9 @@ export function boardOf(def) {
   };
 }
 
-// --- task files: front matter (simple `key: value` lines) and a markdown body ---
+// --- task files: front matter (cardfields.js) and a markdown body ---
 
-export function split(text) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/.exec(text);
-  if (!m) return { head: [], body: text };
-  return { head: m[1] ? m[1].split(/\r?\n/) : [], body: text.slice(m[0].length) };
-}
-
-export function unquote(raw) {
-  const v = raw.trim();
-  if (v.startsWith('"')) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
-  if (v.startsWith("'")) return v.slice(1, v.endsWith("'") ? -1 : undefined).replace(/''/g, "'");
-  const hash = v.search(/\s#/);
-  return (hash >= 0 ? v.slice(0, hash) : v).trim();
-}
-
-export function field(head, key) {
-  const line = head.find((l) => l.startsWith(`${key}:`));
-  return line === undefined ? null : unquote(line.slice(key.length + 1));
-}
+export { split, unquote, field };
 
 // A card's decisions: `adrs: [api/ADR-0005, acme/ADR-0001]` (or one id, or ids apart by commas).
 export function adrsOf(head) {
@@ -184,6 +169,26 @@ export function planOf(def, parent, tasks, info, ag, tm, extra = {}, home = "") 
     stalledOf: (c) => Boolean(c.row) && rowStalled(c, ag, tm),
     repoOf: (c) => (c.row ? (c.repoName ? { name: c.repoName, ok: folders.some((f) => baseOf(f) === c.repoName) } : null) : repoOfPlace(c.folder ? folderPath(def, c.folder, home) : null, folders)),
   });
+}
+
+// Start again…'s message names a stalled row's branch for its new builder to carry on on (buildfacts.js
+// stalledWords), unless the branch is gone from the row's repo (deleted since): then the row is marked branchGone and
+// it starts as a slice never started does. Looked at in the repo's folder (by its name among the workspace's
+// folders), locally and on origin; a folder or a git that can't say leaves the branch named.
+// exec: the host's, (cmd, args, { timeout }) -> { code }.
+export async function markGoneBranches(def, plan, exec) {
+  const rows = (plan?.build ?? []).filter((r) => r.stalled && r.branch && r.repo);
+  if (!rows.length) return plan;
+  const folders = folderChoices(def).flatMap((f) => [f, realOf(def, f)]).filter(Boolean);
+  const missing = async (f, ref) => {
+    const r = await exec("git", ["--no-optional-locks", "-C", f, "rev-parse", "--verify", "--quiet", ref], { timeout: 5000 }).catch(() => null);
+    return r?.code === 1;
+  };
+  for (const r of rows) {
+    const f = folders.find((x) => baseOf(x) === r.repo);
+    if (f && await missing(f, `refs/heads/${r.branch}`) && await missing(f, `refs/remotes/origin/${r.branch}`)) r.branchGone = true;
+  }
+  return plan;
 }
 
 // `herdr-ws-spec spec show --json`'s answer as the plan reads a spec, or null when it isn't one found:

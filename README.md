@@ -288,6 +288,11 @@ Everywhere** picks the scope.
 
 - **One click goes there**: the agent's terminal, the automation, Specs on the
   spec or decision, the card lit on its board, the pull request's page.
+- **Put away what you don't want to handle**: **Put away** on the row under the
+  pointer (or a right-click) has **Not now**, until something about it changes,
+  and **Archive**, until you bring it back, for that row or its whole
+  workspace. What's put away is under **Hidden** at the end of the list, each
+  with **Bring back**. Your cards, specs and decisions stay as they are.
 - **A phone that was added** (Settings > Phone) stands above the six, under
   This Mac, until you dismiss it. A click opens Settings on it.
 - **Answer in place**, with the bell's own checks: Show & Allow, Reply,
@@ -296,7 +301,8 @@ Everywhere** picks the scope.
   the step in the card's file, never over a change made meanwhile.
 - **From a terminal or an agent**: `herdr-ws-inbox` prints the same sections
   (`--all` for every workspace, `--json` for scripts), so an agent can answer
-  "what is waiting for me?".
+  "what is waiting for me?". What you've put away it leaves out, counts on its
+  last line and lists with `--hidden`; it can't put anything away.
 
 The bell keeps its own two groups and its count as they were.
 
@@ -862,6 +868,8 @@ ours at the end, after Privacy:
   follows it while its agent works, answers that agent or writes to it from the chat,
   opens a session live, types into it, starts an agent or a preset, and accepts, declines
   or asks for changes to a spec or decision, also with Herdr's window closed.
+  It shows a workspace's board and notes, where you tick what you tried, send back what
+  doesn't work, write cards and notes, and put an agent on a card.
   It also shows a workspace's settings, and changes its name, color, group, place in the
   list, whether it's hidden and which projects show in the sidebar. With Face ID it also
   changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
@@ -905,16 +913,23 @@ ours at the end, after Privacy:
   - **Closing and renaming a session**: Close says first what ends with it, and closes only
     what it showed. A name you give there stands on its tab or pane here too, and the last
     name given counts.
+  - **The board**: add, change, move and delete cards, write notes and make a card of one. New
+    ones written while the Mac can't be reached wait on the phone. Tick a card's To try steps,
+    or mark one as not working, and send those to the card's agent.
+  - **Starting on a card**: in a new worktree, carrying on in the card's own or in its folder, and
+    for a spec's card the slices you pick. One agent for each card, whoever presses first.
+    A criterion of a spec that waits for you to try it you answer with Face ID, as in Specs.
   - **Pictures from the phone**: up to four with a message or a new agent's task, for Claude
     Code, Codex, Antigravity and Pi. They go in with the text or not at all, and the chat
     shows them under what you wrote. This Mac keeps them for 30 days after they were last
     sent, never in a project.
   - **You see what it did**: an answer to a spec or decision is signed on the phone
     and counts only for the text it showed, and Specs says which phone it came from.
-    What phones did lists the last 100 things and, for 30 days, every setting a phone
-    changed, every file with a lock it opened and everything it shared; What phones looked
-    at says from when to when it looked at files, changes or conversations. Never what was
-    read or written; a workspace stands there by its name.
+    What phones did lists the last 100 things and, for 30 days, every agent a phone started,
+    every setting it changed, every file with a lock it opened and everything it shared; What
+    phones looked at says from when to when it looked at files, changes or conversations. Of
+    what was read or written only a card's title or a note's first line is in it; a workspace
+    stands there by its name.
   - **Changing what agents are told takes Face ID**, and counts only while the text the
     phone showed still stands there. What stood there before is kept for 30 days, so the
     phone can put it back. Each phone has a switch to stop asking for Face ID, in the
@@ -1233,7 +1248,9 @@ and reads the launcher's note of which conversation that terminal held
 (`~/.herdr/resume/<core>/<terminal>.session`), for History's Resume, and, for an agent
 asked to end with an outcome line, its screen with `hc read` (the line and the one before it
 go into the run's record, for the bell). The bell keeps its log, what you read or dismissed
-and the news only a notification said, in `~/.herdr/notifications.json`. Its Allow reads the
+and the news only a notification said, in `~/.herdr/notifications.json`. What you put away in
+Needs you is kept in `~/.herdr/needs-you.jsonl`, which is only ever added to; a press writes one
+line there (with `sh`), never the card, the spec or the decision. Its Allow reads the
 automation's file again before it allows; its Reply reads the agent's screen with `hc read`
 while it's open and types your answer in with `hc send --force` (after reading the screen
 again: nothing is typed if it changed or shows a menu). Needs you does the same through the
@@ -1241,7 +1258,7 @@ same checks, and while it's shown reads each workspace's `tasks/` folder (one `s
 with their text) every 20 seconds and runs `herdr-ws-spec list` and `spec list` where Specs is on
 every minute; a click on a To try step writes that one line of the card's file, only while the
 file is the text it read. `herdr-ws-inbox` only reads: `hc ls`, `~/.herdr/runner/` (`state.json`,
-`automations.json`, `prs.json`), Herdr's `shared.json`, `~/.herdr/notifications.json`, the
+`automations.json`, `prs.json`), Herdr's `shared.json`, `~/.herdr/notifications.json`, `~/.herdr/needs-you.jsonl`, the
 workspaces' task files, `~/.herdr/phone/phones.json` and `herdr-ws-spec`. Deleting a workspace, a task or an
 automation (after a confirmation) moves it to the Trash, and so does wiping an
 agent from the Agents list's right-click menu: that Claude Code or Pi
