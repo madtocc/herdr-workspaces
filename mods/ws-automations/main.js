@@ -402,6 +402,7 @@ export default class Automations extends View {
           name: n.slice(0, -3), description: field(entries, "description") ?? "", when, summary: describe(trigger),
           agent: field(entries, "agent") ?? "", model: field(entries, "model") ?? "", effort: field(entries, "effort") ?? "",
           check: normCheck(field(entries, "check")), card: yes(field(entries, "card")), keep: yes(field(entries, "keep")), remote: yes(field(entries, "remote_control")), body: body.trim(),
+          enabled: !no(field(entries, "enabled")), // one that says `enabled: false` opens with Off picked
           ...snapOf(entries),
         });
       }
@@ -620,7 +621,7 @@ export default class Automations extends View {
     const known = !s.agent || presetsFor(def.id).some((p) => p.name === s.agent) || installedAgents().some((a) => a.key === s.agent);
     this.pick({ scope: this.none() ? "global" : "workspace", name: "", isNew: true, starter: s.name }, {
       name: s.name, description: s.description, when: s.when, agent: known ? s.agent : "", model: known ? s.model : "", effort: known ? s.effort : "",
-      folder: "", check: s.check, card: s.card, keep: s.keep ?? false, remote: s.remote ?? false, enabled: true, body: s.body,
+      folder: "", check: s.check, card: s.card, keep: s.keep ?? false, remote: s.remote ?? false, enabled: s.enabled, body: s.body,
       ...Object.fromEntries(Object.keys(SHELL_DEFAULTS).map((k) => [k, s[k] ?? SHELL_DEFAULTS[k]])),
     }, cx);
     // Unsaved changes elsewhere asked for a second click first.
@@ -2076,7 +2077,9 @@ export default class Automations extends View {
         .when(c.enabled && offElsewhere.length > 0, (el) => el.child(div().id("a-off-elsewhere").min_w(0).truncate().text_size(11.5).text_color(t.dim)
           .tooltip(`${def.none ? "Off" : "Also off"} in ${offElsewhere.join(", ")}`).child(`${def.none ? "Off" : "Also off"} in ${offElsewhere.join(", ")}`)))))
       .when(Boolean(sel.isNew && sel.starter), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.dim)
-        .child("A ready-made automation. Nothing runs until you create it: read it, choose where it runs and change what you like.")))
+        .child(this.starters.find((s) => s.name === sel.starter)?.enabled !== false ? "A ready-made automation. Nothing runs until you create it: read it, choose where it runs and change what you like."
+          : c.enabled ? "A ready-made automation whose work can't be taken back. With On picked it starts by itself as soon as you create it."
+          : "A ready-made automation that starts off, because what it does can't be taken back. Read it and create it: Run now starts it once, its switch turns it on.")))
       .when(Boolean(replacedHere), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.working)
         .child(`${def.name} has its own "${sel.name}", which is the one that runs here. This one runs in the other workspaces.`)))
       .when(Boolean(replacesGlobal), (el) => el.child(div().pt(8).text_size(11.5).text_color(t.working)
