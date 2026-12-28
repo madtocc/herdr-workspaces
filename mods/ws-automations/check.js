@@ -78,7 +78,9 @@ export function toolFailure(code, stderr) {
 // one the message names, else the first, is the one it's about); automation: "<ws>/<name>".
 export function secretProblem(fail, { names = [], automation = "" } = {}) {
   const msg = String(fail?.message ?? "").trim();
-  const name = names.find((n) => msg.includes(n)) ?? names[0] ?? "its secret";
+  // A name not found stands first in the message; a near one it suggests may be asked for as well.
+  const gone = fail?.kind === "not_found" ? /^no secret named (\S+)/.exec(msg)?.[1] : null;
+  const name = names.find((n) => n === gone) ?? names.find((n) => msg.includes(n)) ?? names[0] ?? "its secret";
   switch (fail?.kind) {
     case "expired": return `${name} has expired: replace it in Secrets`;
     case "denied": return `macOS asked whether ${automation || "this automation"} may use ${name} and nobody allowed it: run it once while you're at the computer`;
