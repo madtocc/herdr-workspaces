@@ -12,7 +12,7 @@ import { fail, remember } from "./base.js";
 import { caller } from "./caller.js";
 import { lookup, standardValues, noteUse, noteAttempt } from "./use.js";
 import { request as brokerRequest } from "./broker.js";
-import { findPlaceholders, commandAllowed, makeRedactor, redact, envNameProblem, validName } from "../vaultfacts.js";
+import { findPlaceholders, commandAllowed, makeRedactor, redact, envNameProblem, askedName } from "../vaultfacts.js";
 
 export const RUN_FAILED = 125;
 
@@ -20,7 +20,7 @@ function pairArg(text, flag) {
   const i = text.indexOf("=");
   const env = i < 0 ? "" : text.slice(0, i);
   const name = i < 0 ? "" : text.slice(i + 1);
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(env) || !validName(name)) throw fail("usage", `${flag} takes VAR=secret-name, not "${env || text}…"`);
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(env) || !askedName(name)) throw fail("usage", `${flag} takes VAR=secret-name, not "${env || text}…"`);
   const why = envNameProblem(env);
   if (why) throw fail("refused", why);
   return { env, name };

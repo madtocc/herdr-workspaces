@@ -1,11 +1,11 @@
 // Finding the secrets a request names, in the caller's scope, and noting a use that worked.
 import { fail, withLock } from "./base.js";
 import { readMeta, writeMeta, appendUsage, standardValue } from "./store.js";
-import { resolveEntry, isExpired, entryKey, hostMatches } from "../vaultfacts.js";
+import { resolveEntry, isExpired, entryKey, hostMatches, nearNames } from "../vaultfacts.js";
 
 // Each name's entry (the workspace's first, then the global one); not found and expired
 // throw (an expired Standard one gets an ok: false usage line when `use` says how it was
-// to be used: { via, target }). Returns [{ name, entry }].
+// to be used: { via, target }). A near name is only said, never used. Returns [{ name, entry }].
 export function lookup(names, who, use) {
   const entries = readMeta();
   const now = Date.now();
@@ -15,9 +15,11 @@ export function lookup(names, who, use) {
       // Another workspace keeps one by that name: say which, and the flag that reaches it.
       const where = `no secret named ${name}${who.ws ? ` in ${who.ws} or every workspace` : " in every workspace"}`;
       const ids = [...new Set(entries.filter((e) => e.name === name && e.scope.startsWith("ws:") && e.scope !== `ws:${who.ws}`).map((e) => e.scope.slice(3)))];
-      throw fail("not_found", ids.length === 1 ? `${where}. Workspace ${ids[0]} has one: add --workspace ${ids[0]}`
+      const near = nearNames(entries, who.ws, name);
+      const meant = near.length ? `. Did you mean ${near.join(" or ")}?` : "";
+      throw fail("not_found", (ids.length === 1 ? `${where}. Workspace ${ids[0]} has one: add --workspace ${ids[0]}`
         : ids.length > 1 ? `${where}. Workspaces ${ids.join(", ")} each have one: add --workspace and one of them`
-        : `${where} (herdr-ws-secret list shows them)`);
+        : near.length ? where : `${where} (herdr-ws-secret list shows them)`) + meant);
     }
     if (isExpired(entry, now)) {
       if (use) noteAttempt([{ name, entry }], { ...use, who, why: "expired" });
