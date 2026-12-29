@@ -4745,7 +4745,7 @@ function cmdSpecStart(w, all, pos, flags) {
     const json = {
       ok: true, card: x.card, slice: x.slice, status: x.status, branch: x.branch, terminal: x.terminal,
       cardMoved: Boolean(x.cardMoved), ...(x.cardMoved ? { cardStatus: x.cardMoved } : {}), ...madeJson,
-      already: x.already, waiting: [], from: x.from, back: x.back, branchWritten: x.branchWritten, branchWas: x.branchWas ?? null,
+      already: x.already, waiting: [], chained: x.chained ?? [], from: x.from, back: x.back, branchWritten: x.branchWritten, branchWas: x.branchWas ?? null,
     };
     out(json, [made ? made.text : null, F.startWords(x)].filter(Boolean).join("\n"));
     return;
@@ -5781,8 +5781,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                A slice may wait for one in the start column (or after it, before the finish
                                column) in the same repo and on the same branch: when that one was started in this
                                terminal, has no live agent in another, or with --chain (a fresh agent taking the
-                               branch over from a live one). Several slices are decided in order, each seeing the
-                               ones before it started, and written in one write, or none when any is refused
+                               branch over from a live one). In another repo it may wait for one in those columns
+                               only with --chain: the contract the two repos share is settled, so this slice is
+                               built beside it on its own repo's branch (run it from there), and the other's row
+                               stays as it is. --chain never starts a slice before one that hasn't started. Several
+                               slices are decided in order, each seeing the ones before it started, and written in
+                               one write, or none when any is refused. --json says chained: [the slices built on]
   spec done <id> <slice>... | --all [--branch NAME]
                                once the slice's criteria are answered (spec review): its row to the finish
                                column, and the card too once every slice's row is there. Refused while a
@@ -5792,7 +5796,8 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                any is refused; --json then answers { ok, card, slices: [...] }. The done that
                                brings the spec's last rows to the finish column also waits for every failure case
                                (refused while one has no answer or its newest differs; partly and not checked are
-                               said); earlier slices' done doesn't
+                               said); earlier slices' done doesn't. A spec built together ends each repo's slices
+                               with one done, after that repo's one review (spec review --batch)
   spec unstart <id> <slice>... [--json]
                                a started slice whose builder is gone back to the board's first column: Terminal and
                                Started cleared, Branch kept while it has commits not on the default branch or a pull
