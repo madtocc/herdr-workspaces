@@ -245,8 +245,12 @@ export class Scratch {
       const files = Number(count) > 0;
       if (keep === "1") { left.push(path); state[path] = { kept: true }; continue; }
       if (!files) {
-        if (now - since >= EMPTY_AFTER) await exec("sh", ["-c", EMPTIED, "sh", path, which]);
-        else { left.push(path); state[path] = { empty: true }; }
+        if (now - since >= EMPTY_AFTER) {
+          await exec("sh", ["-c", EMPTIED, "sh", path, which]);
+          // One made under this name before the next look is another one, also where the disk gives it this one's inode and doesn't say when it was made.
+          delete this.free[path];
+          delete this.which[path];
+        } else { left.push(path); state[path] = { empty: true }; }
         continue;
       }
       const name = path.split("/").pop(), label = scratchLabel(path) ?? name;
