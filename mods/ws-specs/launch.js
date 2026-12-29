@@ -30,7 +30,7 @@ import { parsePrSetting } from "./prdrafter.js";
 import { buildSourceFrom } from "./buildfacts.js";
 import { presetsOf } from "./startfacts.js";
 import { parsePreset, usableRepo, stepBranchPlan, okId, launchPlan, herdrKey, takenBranches, defaultBranch, freeBranch, branchProblem, recordTask, findTask, coversTask, treeSlug,
-  specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand, pickSource, pickKey } from "./pickfacts.js";
+  specTask, recheckTask, carryOnTask, recheckBranch, freeDocName, okDocName, addedToast, mkdirCommand, copyCommand, pickFrom, pickKey, START_TAB, tabName } from "./pickfacts.js";
 import { checkTask } from "./checkfacts.js";
 import { makeMapPlan, updateMapPlan, makeMapTask, updateMapTask, mapBranch, mapTabName, mapStem, visualTask, visualBranch, visualTabName } from "./mapviewfacts.js";
 
@@ -79,11 +79,7 @@ export async function resolvePick(workspace, key = PICK_KEY, { fallback = null }
   const installed = Array.isArray(known) && known.length ? known.filter((a) => a?.installed && Array.isArray(a.run)).map((a) => pickKey(a.key)) : null;
   const def = { agent: pick.agent ?? null, model: pick.model ?? null, effort: pick.effort ?? null };
   if (!st) return { unread: true, start: null, shown: def, def, from: "default", why: null, defError: pick.error ?? null, own: null, name: workspace };
-  const own = st?.agents?.[key] ?? null;
-  // Its own can't be read: a file that doesn't parse (whether it had one isn't known), or a block with a
-  // mistake where it has one (readable, or there but the mistake itself: status' agentsUnread).
-  const ownBroken = Boolean(st?.parseError || (st?.configError && (own || (st.agentsUnread ?? []).includes(key))));
-  return { ...pickSource({ def, own, ownBroken, installed }), def, defError: pick.error ?? null, own, name: st?.name ?? workspace };
+  return { ...pickFrom({ pick, status: st, installed, key }), defError: pick.error ?? null, name: st?.name ?? workspace };
 }
 
 // Who builds cards together in this workspace and from where (the gear's third Agents row): the board's own rule
@@ -427,7 +423,6 @@ async function startingPick(workspace, key, status) {
 }
 // The documents folder: status's docsDir, else docs beside the decisions folder.
 export const docsDirOf = (st) => st.docsDir || (st.dir ? `${String(st.dir).replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "")}/docs` : "");
-const tabName = (s) => String(s ?? "spec").replace(/^spec\//, "").slice(0, 40) || "spec";
 
 // Start a spec (state 9). where: a repo's name or "out"; branch: spec/<slug> (a repo); documents:
 // names in the documents folder. Returns { branch, path, terminal, tab, space }.
@@ -441,7 +436,7 @@ export async function startSpec({ workspace, text, where, branch = "", documents
   if (where === "out") {
     if (!st.root) throw new Error(`${wsName} has no root folder to start the agent in.`);
     const task = specTask({ workspace, wsName, text, documents: docs, docsDir: tilde(docsDirOf(st)), where: { kind: "out", dir: tilde(st.specsDir ?? "") } });
-    const made = await runPreset({ workspace, status: st, folder: st.root, name: "Start spec", task, pick, presetName: "spec" });
+    const made = await runPreset({ workspace, status: st, folder: st.root, name: START_TAB, task, pick, presetName: "spec" });
     return { branch: null, path: st.root, ...made };
   }
   const repo = repoOf(st, where);

@@ -15,6 +15,7 @@
 // came out differently is kept beside the new number `n`, which is what a phone that follows has to replace from.
 
 import { picturesIn, unpictured } from "../picfacts.js";
+import { typedIn, typedLine } from "../startwords.js";
 
 const MOST = 40, BYTES = 64 * 1024;       // a part's rows and size
 const CHANGES = 500;                      // how many changes back a phone can ask from
@@ -205,20 +206,22 @@ export class Rows {
     if (e.e === "note") { this.entry(e, node, "command", t).row = { what: "command", line: e.line ?? "" }; this.came(e.line ?? ""); return; }
     if (e.e === "told") return this.told(e, node, t, mid);
     const is = e.by === "me" ? "me" : "put", x = this.entry(e, node, is, t); x.mid = mid; x.from = e.from ?? null; x.picsAt = e.picsAt ?? null;
-    const { text: wrote, pics } = this.sent(x, e), text = this.text(wrote, is === "me" ? LONG : SHORT);
-    x.row = is === "me" ? { ...text, pics: this.pictures(x, pics), ...(e.sure === false ? { unsure: true } : {}) } : { by: e.by ?? "unknown", name: e.name ?? null, line: pics.length ? unpictured(e.line ?? "", this.pictured) : e.line ?? "", ...text, pics: this.pictures(x, pics), conv: e.conv ?? null };
+    const { text: wrote, pics, typed } = this.sent(x, e), text = this.text(wrote, is === "me" ? LONG : SHORT);
+    let line = pics.length ? unpictured(e.line ?? "", this.pictured) : e.line ?? "";
+    if (typed) line = typedLine(line) ?? line;
+    x.row = is === "me" ? { ...text, pics: this.pictures(x, pics), ...(e.sure === false ? { unsure: true } : {}) } : { by: e.by ?? "unknown", name: e.name ?? null, line, ...text, pics: this.pictures(x, pics), conv: e.conv ?? null };
     this.came(e.text ?? "");
   }
 
   // What was written, and all its pictures: those in the agent's own file and those that came from a phone, whose lines aren't
-  // the person's words. sent: which ones, for chatend.js.
+  // the person's words. typed: it's out of words that the Mac put around it (startwords.js). sent: which ones, for chatend.js.
   sent(x, e) {
-    const { text, files } = picturesIn(String(e.text ?? ""), this.pictured), own = e.pics ?? [];
-    if (!files.length) return { text: e.text, pics: own };
+    const { text, files } = picturesIn(String(e.text ?? ""), this.pictured), own = e.pics ?? [], idea = typedIn(text), typed = idea !== null;
+    if (!files.length) return { text: idea ?? e.text, pics: own, typed };
     x.sent = files.map((f) => f.pic);
     // Their size is what the disk says, and nothing is held against the message's own time: Antigravity's is a whole second, and the
     // picture came right before it. That it's the one that came, picput.js says. A line may hold several messages.
-    return { text, pics: [...own, ...files.map((f, k) => ({ pic: `${e.pos.toString(36)}-p${(e.i ?? 0) * 100 + k}`, kind: f.kind === "png" ? "png" : "jpeg", w: null, h: null, size: null, disk: { path: f.path, at: Infinity, sent: [f.phone, f.pic] } }))] };
+    return { text: idea ?? text, typed, pics: [...own, ...files.map((f, k) => ({ pic: `${e.pos.toString(36)}-p${(e.i ?? 0) * 100 + k}`, kind: f.kind === "png" ? "png" : "jpeg", w: null, h: null, size: null, disk: { path: f.path, at: Infinity, sent: [f.phone, f.pic] } }))] };
   }
 
   // Something in the background ended, or has news.
@@ -373,7 +376,7 @@ export class Rows {
     const q = this.queue; this.dirtyQueue = true;
     if (e.op === "popAll" && e.text == null) { this.queue = []; return; }   // else each one is named
     if (e.op === "enqueue") {
-      const { text: wrote, files } = picturesIn(String(e.text ?? ""), this.pictured), { text } = this.text(wrote, LONG);
+      const { text: wrote, files } = picturesIn(String(e.text ?? ""), this.pictured), { text } = this.text(typedIn(wrote) ?? wrote, LONG);
       q.push({ sent: files.map((f) => f.pic), pos: e.pos, words: e.text ?? "", came: false, leaving: 0, quiet: !!e.quiet, row: { id: "u." + idOf(e.pos, e.i), n: null, by: e.by ?? "me", text, at: e.at ?? null, pics: (e.pics ?? 0) + files.length, lost: false } }); return;
     }
     const there = q.filter((x) => !x.leaving);

@@ -141,7 +141,7 @@ describe("the words", () => {
     assert.equal(say({ unsure: true }), "May have started reviewer in web");
     assert.equal(say({ on: `the "careful" one's`, how: "a “b” c" }), `Started the "careful" one's in a “b” c`);
     assert.equal(say({ on: undefined }), undefined, "nothing to name");
-    assert.equal(say({ what: "fork" }), undefined, "a word this page doesn't know");
+    assert.equal(say({ what: "brew" }), undefined, "a word this page doesn't know");
   });
 
   test("Last: on the page's row", () => {
