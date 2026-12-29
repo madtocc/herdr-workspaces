@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ANN, BEN, MAC, StandIn, TIMES, home, mac, number, sha, until, wait } from "./phone-start-world.mjs";
+import { endOf, ANN, BEN, MAC, StandIn, TIMES, home, mac, number, sha, until, wait } from "./phone-start-world.mjs";
 import { unsigned } from "../mods/ws-switcher/phone/start.js";
 import { startOf } from "../mods/ws-switcher/phonestartfacts.js";
 import { NEW, fromOf, messageOf, partsOf } from "../mods/ws-switcher/startsigned.js";
@@ -422,7 +422,7 @@ async function killed(point, { how = null, holds = false, when, times = TIMES } 
   ends.push(() => fs.rmSync(h, { recursive: true, force: true }), () => e.close());
   if (holds) fs.writeFileSync(`${h}/hold`, "");
   if (how) { e.answers = how; if (!when) e.once("run", kill); }
-  const gone = new Promise((r) => p.on("exit", (_c, s) => r(s))), late = setTimeout(() => p.kill("SIGTERM"), 20000);
+  const gone = new Promise((r) => p.on("exit", (c, s) => r(endOf(c, s)))), late = setTimeout(() => p.kill("SIGTERM"), 20000);
   if (when) { await until(() => when(h), 15000); kill(); }
   assert.equal(await gone, "SIGKILL");
   clearTimeout(late);

@@ -10,10 +10,10 @@ import { fileURLToPath } from "node:url";
 import { CARD } from "./phone-back-world.mjs";
 import { world as backWorld } from "./phone-card-start-back.mjs";
 import { world as cardWorld } from "./phone-card-start-world.mjs";
-import { number, until, wait } from "./phone-start-world.mjs";
+import { endOf, number, until, wait } from "./phone-start-world.mjs";
 
 const ends = [], own = (f) => fileURLToPath(new URL(f, import.meta.url));
-const child = (f, ...args) => new Promise((done) => spawn(process.execPath, [own(f), ...args], { stdio: ["ignore", "ignore", "inherit"] }).on("exit", (code, signal) => done(signal ?? code)));
+const child = (f, ...args) => new Promise((done) => spawn(process.execPath, [own(f), ...args], { stdio: ["ignore", "ignore", "inherit"] }).on("exit", (code, signal) => done(endOf(code, signal))));
 after(async () => { for (const f of ends.reverse()) await f(); });
 const DONE = "terminal: t50\ntab: tb50\n"; // the agent it had, which is gone
 const withSteps = async (begin = true) => {

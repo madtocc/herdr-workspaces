@@ -6,14 +6,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { until, wait, sha } from "./phone-start-world.mjs";
+import { endOf, until, wait, sha } from "./phone-start-world.mjs";
 import { world as made, part, partsFor, put, textOf } from "./phone-card-start-world.mjs";
 import { thingWords as thingWordsOf } from "../mods/ws-settings/phonelists.js";
 
 const ends = [], CHILD = fileURLToPath(new URL("./phone-card-start-child.mjs", import.meta.url)), ONCE = fileURLToPath(new URL("../mods/ws-switcher/bin/herdr-ws-once", import.meta.url));
 after(async () => { for (const f of ends.reverse()) await f(); });
 const world = async (o, shape = () => {}) => { const w = await made(o); ends.push(() => w.stop()); shape(w); return w.begin(); };
-const child = (w, point, text) => new Promise((done) => { const c = spawn(process.execPath, [CHILD, w.h, point, text], { stdio: ["ignore", "ignore", "inherit"] }); c.on("exit", (code, signal) => done(signal ?? code)); });
+const child = (w, point, text) => new Promise((done) => { const c = spawn(process.execPath, [CHILD, w.h, point, text], { stdio: ["ignore", "ignore", "inherit"] }); c.on("exit", (code, signal) => done(endOf(code, signal))); });
 
 describe("a card started from a phone", { concurrency: 4 }, () => {
 test("a worktree, its script, the agent and the card: each once, in that order", async () => {

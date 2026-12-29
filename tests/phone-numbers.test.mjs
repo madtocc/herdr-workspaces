@@ -89,7 +89,7 @@ test("a file that got shorter, or is another one, is read from its start", () =>
   one(h, x);
   fs.writeFileSync(x.file, text(...l.slice(0, 2)));
   assert.equal(one(h, x).used, 5000);
-  fs.rmSync(x.file);
+  fs.renameSync(x.file, `${x.file}.before`); // kept: Linux gives a new file the inode of one that just went, macOS never does
   conv(h, "c", claude.ask(1), claude.reply(9, 6000), claude.reply(10, 6500), claude.ask(11));
   const h2 = home();
   assert.deepEqual(one(h, x), one(h2, x));
@@ -419,6 +419,7 @@ test("a list asks which workspaces are on no oftener for sixty sessions than for
 });
 test("a repo that git doesn't trust has no branch", async () => {
   const w = await whole(), { h, m } = w, at = repo(`${h}/work/acme`);
+  fs.appendFileSync(`${h}/.gitconfig`, "[safe]\n\tdirectory =\n"); // forgets what the whole machine's settings trust: some trust everything
   try {
     await wait(800);
     const ground = await m.reads.files.fence.ground("acme");

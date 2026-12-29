@@ -6,14 +6,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { until } from "./phone-start-world.mjs";
+import { endOf, until } from "./phone-start-world.mjs";
 import { world as made, put } from "./phone-card-start-world.mjs";
 import { shellArgv } from "../mods/ws-switcher/phone/cardrun.js";
 
 const ends = [], CHILD = fileURLToPath(new URL("./phone-card-start-child.mjs", import.meta.url));
 after(async () => { for (const f of ends.reverse()) await f(); });
 const world = async (shape = () => {}, o = {}) => { const w = await made(o); ends.push(() => w.stop()); shape(w); return w.begin(); };
-const child = (w, point, text) => new Promise((done) => spawn(process.execPath, [CHILD, w.h, point, text], { stdio: ["ignore", "ignore", "inherit"] }).on("exit", (code, signal) => done(signal ?? code)));
+const child = (w, point, text) => new Promise((done) => spawn(process.execPath, [CHILD, w.h, point, text], { stdio: ["ignore", "ignore", "inherit"] }).on("exit", (code, signal) => done(endOf(code, signal))));
 const press = async (w, args) => { const a = await w.asks(args), r = await w.send(a); return { n: a.n, ...(r.is === "running" ? await w.end(a.n) : r) }; };
 const git = (at, ...a) => execFileSync("git", ["-C", at, "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", ...a], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
 const left = (w) => { try { return fs.readdirSync(`${w.h}/.herdr/phone/cardruns`); } catch { return []; } };

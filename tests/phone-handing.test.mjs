@@ -135,7 +135,7 @@ test("a folder with a line break in its name isn't named: the chat shows what wa
     const c = w.conv(conv, { folder: odd, ...(file && { file }) }), t = await w.session(null, { agent: conv.split(":")[0], cwd: odd, drawer: "acme" });
     if (file) put(`${w.h}/.herdr/agents/e/${t.address}.json`, { agent: "pi", pid: t.foreground.pid, status: { session_id: id(4), session_file: file } }); else w.holds(t, c);
     const p = await until(async () => { const p = await w.page(w.of(t, c)); return p.from.endsWith(c) && p; });
-    for (const what of ["hand", "second"]) {
+    for (const what of process.platform === "darwin" ? ["hand", "second"] : ["hand"]) { // a second opinion needs macOS's box
       const r = await w.send(w.text(what, { ...p, hand: p[what] }, { who: "agent claude", task: "Is it right?" })), text = w.message(r.n);
       assert.deepEqual([r.is, typedIn(text), text.includes("two"), text.includes("- Transcript: ")], ["in", "Is it right?", false, named], `${what} ${conv}`);
     }
