@@ -11,7 +11,8 @@
 //   Codex         with nothing set it asks for what its sandbox doesn't allow: "yes", while there is a sandbox and the
 //                 person is the one who's asked. With a profile: from [profiles.x] in config.toml, or x.config.toml beside it.
 //                 A connector's tools, folders it may write to and rules (rules/*.rules beside each config.toml) can let
-//                 through what it would ask about.
+//                 through what it would ask about. A conversation that's gone on with (resume, fork) brings its own approvals
+//                 and its own sandbox back, each of them unless the command line names it.
 //   Antigravity   starts in "auto" too. agentMode "" or "default" asks; toolPermission "strict" asks in every mode, and
 //                 "always-proceed" never does. A project (~/.gemini/config/projects) may hold permissions of its own.
 
@@ -33,7 +34,7 @@ const TAKES = Object.fromEntries(Object.entries(FLAGS).map(([p, s]) => [p, new M
 // Whether a word is the flag with which that program never asks.
 const skips = (program, w) => skipKnown([program]) && skipStart([program, w]) === null;
 // A program's words: { all(...names) → every value given to them (true for one that takes none), sure, known: each flag is one of the above,
-// got: all of them as [name, value, whether it may be no flag, but the value of the one before it, which isn't known here] }.
+// goesOn: it's Codex with resume or fork, got: all of them as [name, value, whether it may be no flag, but the value of the one before it, which isn't known here] }.
 function flagsIn(program, args) {
   const takes = TAKES[program] ?? new Map(), got = [];
   let sure = true, known = true, words = false, odd = false; // words: after a word of Codex's that takes others (its conversation's id). odd: right after a flag that isn't known
@@ -51,7 +52,7 @@ function flagsIn(program, args) {
       if (how === "*") while (i + 1 < args.length && !args[i + 1].startsWith("-")) { if (got[from][1] === true) got[from][1] = args[++i]; else got.push([name, args[++i]]); }
     }
   }
-  return { sure, known, got, all: (...names) => got.filter(([n]) => names.includes(n)).map(([, v]) => v) };
+  return { sure, known, goesOn: words, got, all: (...names) => got.filter(([n]) => names.includes(n)).map(([, v]) => v) };
 }
 
 const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -168,6 +169,7 @@ function codexAsks(flags, texts) {
   const never = (list) => list.length > 0 && list.every((v) => v === "never");
   if (never(policies) || (!flag.length && never(mine))) return "never";
   if (pairs.some(([k]) => k.startsWith("approval_policy."))) sure = false;
+  if (flags.goesOn && !(flag.length && [...flags.all("-s", "--sandbox"), ...of(given, "sandbox_mode")].length)) sure = false; // it may come back with what it had
   return sure && policies.every((v) => v === "on-request" || v === "untrusted") ? "yes" : "unknown";
 }
 
