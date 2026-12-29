@@ -4,7 +4,7 @@
 // copy, scripts/copies.txt): the two differ only in `launch`, where the agent's terminal is made. No imports of Herdr: the host
 // hands over what's its own, so node can test it.
 //
-//   cardStarter(io) -> { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, addWorktree, makeWorktree, adrTitles, specsGate, startCard }
+//   cardStarter(io) -> { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, halfOf, addWorktree, makeWorktree, adrTitles, specsGate, startCard }
 //   io: { home, appHome, exec, readTextFile, writeTextFile, isThere(path), platform(): "windows" or another, launcher(): whether
 //         herdr-ws-agent is there, knownAgents, presetsFor(ws), specInfo(ws, id), and what keeps a second start off a card
 //         (cardhold.js; a host without them starts as if it were alone): hold({ ws, card }), its lock or null (holdBy()'s),
@@ -316,5 +316,5 @@ export function cardStarter({ home, appHome, exec, readTextFile, writeTextFile, 
     return made;
   }
 
-  return { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, addWorktree, makeWorktree, adrTitles, specsGate, startCard };
+  return { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, halfOf, addWorktree, makeWorktree, adrTitles, specsGate, startCard };
 }

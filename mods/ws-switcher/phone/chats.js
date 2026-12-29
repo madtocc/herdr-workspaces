@@ -20,6 +20,7 @@ import { fenceOf } from "./fence.js";
 import { mostOf } from "./smaller.js";
 import { over } from "./chatopen.js";
 import { unpictured } from "../picfacts.js";
+import { typedLine } from "../startwords.js";
 import { stretchesOf } from "./chatheld.js";
 import { Reading, readable } from "./chatread.js";
 
@@ -152,7 +153,7 @@ export class Chats {
   }
   known(c) {
     const held = this.stretches(c.conv);
-    return { by: { who: c.by?.who ?? "unknown", name: c.by?.name ?? null }, folder: c.row?.folder ?? c.folders?.[0] ?? null, ...(held && { held }), hold: this.hold.get(c.conv) ?? [] };
+    return { by: { who: c.by?.who ?? "unknown", name: c.by?.name ? this.wrote(c.by.name) : null },folder: c.row?.folder ?? c.folders?.[0] ?? null, ...(held && { held }), hold: this.hold.get(c.conv) ?? [] };
   }
 
   // The folders whose names a path may be said with, [[full path, name], …]: those the agent worked in and those of the first
@@ -232,7 +233,9 @@ export class Chats {
     return other;
   }
   off(conv) { return !this.history.on() && !this.isHeld(conv); }
-  title(c) { return over(short(unpictured(c.row?.title || c.row?.first || "", this.sentTo), 200)); }
+  title(c) { return over(short(this.wrote(c.row?.title || c.row?.first || ""), 200)); }
+  // What was asked, as History says it (history.js).
+  wrote(t) { const w = unpictured(t, this.sentTo); return typedLine(w) ?? w; }
   get sentTo() { return `${this.home}/.herdr/phone/pictures`; }
   // The rows as they leave. The process left out what's held back already. What it couldn't know is put in here: who wrote from
   // another session, and the names of the conversations before and after.

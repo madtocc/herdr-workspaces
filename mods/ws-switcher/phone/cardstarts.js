@@ -326,21 +326,21 @@ export class CardStarts {
     const { papers } = this.reads;
     return run(papers.node, [papers.bin, "--workspace", ws, ...args], { cwd: this.home, env: { HOME: this.home, PATH: await papers.path() }, timeout: this.times.runs });
   }
-  // What startcard.js and treescripts.js run here, and nothing else.
-  async exec(cmd, args, fresh = false) {
+  // What startcard.js and treescripts.js run here, and nothing else. PATH: the person's, for a Git that needs their programs.
+  async exec(cmd, args, fresh = false, timeout = this.times.runs, PATH = null) {
     if (cmd === this.spec) { const i = args.indexOf("--workspace"); return (await this.says(args[i + 1], args.toSpliced(i, 2), fresh)).out; }
-    const git = await gitPath(), env = { HOME: this.home, LC_ALL: "C", PATH: [git && path.dirname(git), await this.reads.papers.path()].filter(Boolean).join(":") };
-    if (cmd === "git" && git) return run(git, [...GIT, ...args], { cwd: "/", env, timeout: this.times.runs });
+    const git = await gitPath(), env = { HOME: this.home, LC_ALL: "C", PATH: [git && path.dirname(git), PATH, await this.reads.papers.path()].filter(Boolean).join(":") };
+    if (cmd === "git" && git) return run(git, [...GIT, ...args], { cwd: "/", env, timeout });
     if (cmd === "sh") return run("/bin/sh", args, { cwd: "/", env, timeout: this.times.runs });
     return { code: 127, stdout: "", stderr: "" };
   }
-  async git(at, args) { const r = await this.exec("git", ["-C", at, ...args]); if (r.code === null) throw busy(); return r; }
+  async git(at, args, timeout, PATH) { const r = await this.exec("git", ["-C", at, ...args], false, timeout, PATH); if (r.code === null) throw busy(); return r; }
   // What's checked out there, or null.
   async branch(at) { const r = await this.git(at, ["symbolic-ref", "--quiet", "--short", "HEAD"]), b = r.stdout.replace(/\n$/, ""); return r.code === 0 && isBranch(b) ? b : null; }
   // The git folder that all worktrees of its repo share, by its real path.
   async common(at) { const r = await this.git(at, ["rev-parse", "--path-format=absolute", "--git-common-dir"]); return r.code === 0 ? (await told(realOf(r.stdout.replace(/\n$/, "")))) ?? "" : ""; }
 }
 // The same of a folder's git folder, as the fence has it: a worktree's is an entry of its repo's worktrees.
-const commonOf = (git) => (path.basename(path.dirname(git)) === "worktrees" ? path.dirname(path.dirname(git)) : git);
+export const commonOf = (git) => (path.basename(path.dirname(git)) === "worktrees" ? path.dirname(path.dirname(git)) : git);
 // code: null when it didn't end by itself.
 const run = (file, args, { timeout, ...o }) => new Promise((done) => execFile(file, args, { ...o, timeout, killSignal: "SIGKILL", maxBuffer: 64e6 }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : null) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") })));

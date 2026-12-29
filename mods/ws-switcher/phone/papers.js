@@ -31,6 +31,7 @@ const WITHIN = 19500; // and a phone's ask for a whole one, from its turn
 const FIRST = 60000;  // how long a workspace whose command hung twice in a row isn't read by itself
 const PAUSE = 300000; // and after each one more
 const ONCE = 10000;   // after which a worktree that Files didn't open is asked for once more: its list may have been older
+const COMING = 100;   // folders that are looked at for a spec that isn't there yet
 // The groups as Specs heads them (ws-specs/viewfacts.js GROUPS and SPEC_GROUPS: change them together).
 export const TITLES = {
   spec: { unreadable: "Can't be read", waiting: "Waiting for you", shaping: "Being shaped", branch: "Not merged yet", "not-started": "Not started", building: "Building", "in-review": "In review", done: "Done", declined: "Declined" },
@@ -44,12 +45,14 @@ const ms = (s) => { const t = Date.parse(s ?? ""); return Number.isFinite(t) ? t
 const text = (s) => (typeof s === "string" ? s : null);
 const whole = (n) => (Number.isFinite(Number(n)) ? Number(n) : 0);
 const stampOf = (f) => { try { const s = fs.statSync(f, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { return "none"; } };
+// What a folder of specs holds: each name and its spec.md. A spec's folder is there before its file.
+const heldBy = (dir) => { let names; try { names = fs.readdirSync(dir).sort(); } catch { return ""; } return names.map((n) => `${n} ${stampOf(`${dir}/${n}/spec.md`)}`).join("\n"); };
 
 export class Papers {
   // bin: herdr-ws-spec. onChange(ws id): its lists aren't what they were.
   constructor({ home, homes, gate, sessions, engine, bin, node = process.execPath, log = () => {}, onChange = () => {}, longest = ONE, within = WITHIN, first = FIRST, pause = PAUSE }) {
     this.fence = fenceOf(homes, gate);
-    Object.assign(this, { home, homes, gate, sessions, engine, bin, node, log, onChange, longest, within, first, pause, on: false, kept: new Map(), said: new Map(), seen: null, busy: new Map(), own: 0, asked: 0, slow: 0, line: [], wanted: new Map(), hung: new Map(), tools: null, filesAt: 0, children: new Set(), awake: false, watching: null });
+    Object.assign(this, { home, homes, gate, sessions, engine, bin, node, log, onChange, longest, within, first, pause, on: false, kept: new Map(), said: new Map(), seen: null, busy: new Map(), own: 0, asked: 0, slow: 0, line: [], wanted: new Map(), hung: new Map(), tools: null, filesAt: 0, children: new Set(), awake: false, watching: null, coming: new Map() });
   }
   // awake: only alerts are on. What's known stays known when that changes, and what's being read is read on.
   start({ awake = false } = {}) { Object.assign(this, { on: true, awake, tools: null }); this.look(); }
@@ -158,6 +161,34 @@ export class Papers {
       if (this.hungLately(d.id, at)) continue;
       if (!k || Math.abs(at - k.tried) >= (this.awake && !k.failed && !k.missed ? AWAKE : AGAIN)) { if (!this.busy.has(d.id)) this.read(d.id); } // not once more after
       else if (files && [...k.files].some(([f, s]) => stampOf(f) !== s)) this.read(d.id);
+    }
+    if (files) this.lookOut();
+  }
+  // A phone's start asked the agent in this session for a spec in this folder, as <dir>/<name>/spec.md. No list knows that
+  // file yet, so the folder is looked at with the listed files: until the session has ended, or a spec names it as its
+  // agent and the lists were read once more after that.
+  expects(ws, dir, { id, made }) {
+    const key = `${id} ${made}`;
+    this.coming.delete(key);
+    this.coming.set(key, { ws, dir, id, made, print: heldBy(dir), seen: false, named: null });
+    while (this.coming.size > COMING) this.coming.delete(this.coming.keys().next().value);
+    if (this.on && this.kept.has(ws)) this.read(ws); // what was made before the folder was first looked at
+  }
+  lookOut() {
+    for (const [key, c] of this.coming) {
+      const k = this.kept.get(c.ws);
+      if (!k) continue; // its lists are being read anyway
+      const print = heldBy(c.dir);
+      if (print !== c.print) {
+        c.print = print;
+        this.fence.old([...this.fence.repos.keys()]); // it may be in a worktree that was made just now
+        this.read(c.ws);
+      }
+      const t = this.engine.terminals.get(c.id), here = Boolean(t?.live && t.made === c.made);
+      c.seen ||= here;
+      if (c.named) { if (k !== c.named) this.coming.delete(key); }
+      else if (k.specs.some((x) => F.isAgent(x.by) && F.splitBy(x.by).terminal === c.id && !(x.at && c.made > x.at + 1000))) { c.named = k; this.read(c.ws); }
+      else if (this.engine.state === "running" && !here && (t || c.seen)) this.coming.delete(key);
     }
   }
   // The Mac was asleep that long, or its clock was set back: a list that was read isn't older for it.

@@ -48,6 +48,11 @@ import { Writing } from "./writing.js";
 import { Backs } from "./back.js";
 import { Owes } from "./owes.js";
 import { CardRuns } from "./cardrun.js";
+import { SpecStarts } from "./specstart.js";
+import { Handing } from "./handing.js";
+import { Making } from "./making.js";
+import { AgentNumbers } from "./numbers.js";
+import { Compacts } from "./compact.js";
 import { SliceBack } from "./sliceback.js";
 import { signedBy } from "./startsig.js";
 import { Outages, EVERY } from "./around.js";
@@ -144,6 +149,12 @@ export class Worker {
       live: (id) => Boolean(this.reads.engine.terminals.get(id)?.live), borrow: (fn) => this.reads.borrow(fn), now: this.d.now, log: this.d.log, ...d.owes,
     });
     this.cardRuns = new CardRuns({ reads: this.reads, start: this.starting, cards: this.cardStarts, owes: this.owes, shell: d.starting?.shell ?? os.userInfo().shell, home: this.reads.home, log: this.d.log, ...d.cardRuns });
+    const its = { reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, appHome: this.starts.appHome, log: this.d.log };
+    new SpecStarts({ ...its, goesOn: this.goesOn, cards: this.cardStarts, shell: d.starting?.shell ?? os.userInfo().shell, ...d.specStarts });
+    new Handing(its);
+    new Making(its);
+    this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
+    new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });
     this.reads.board.startingOf = (ws, name) => this.cardStarts.starting(ws, name);
     this.reads.board.owed = (ws, name) => this.owes.on(ws, name);
@@ -212,6 +223,7 @@ export class Worker {
     this.starting.stop();
     this.owes.stop();
     this.backs.stop();
+    this.agentNumbers.stop();
     this.reads.stop();
     this.left.stop();
     this.netWatch?.end();
@@ -273,6 +285,7 @@ export class Worker {
     this.owes.look();
     this.pictures.look(list); // a removed phone's go, and what's too old
     this.backs.look(rest);
+    this.agentNumbers.look();
     this.alerts.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.wantsAwake);
     this.writeState();

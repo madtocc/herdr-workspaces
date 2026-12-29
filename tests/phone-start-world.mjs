@@ -28,6 +28,21 @@ export function keys() {
   return { signKey: `ecdsa-sha2-nistp256 ${Buffer.concat([part(Buffer.from("ecdsa-sha2-nistp256")), part(Buffer.from("nistp256")), part(point)]).toString("base64")}`, privateKey };
 }
 
+// A stand-in `trash` first on the PATH of every test, and of the programs it starts: the real one goes past a made-up HOME into the signed-in person's Trash.
+// `gio`, which is asked when that fails, always fails here: Homebrew's reaches the same Trash.
+// It puts each thing into a folder of its own, with where it was beside it. A file `no-trash` in the test's home: it fails there, as if there were none.
+if (!process.env.STAND_IN_TRASH) {
+  const at = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trash-")));
+  fs.mkdirSync(`${at}/bin`); fs.mkdirSync(`${at}/in`);
+  fs.writeFileSync(`${at}/bin/trash`, `#!/bin/sh\ncase $1 in */.herdr/*) [ -e "\${1%%/.herdr/*}/no-trash" ] && exit 1;; esac\nd=$(/usr/bin/mktemp -d "${at}/in/XXXXXXXX") && printf %s "$1" > "$d/from" && /bin/mv "$1" "$d/it"\n`, { mode: 0o755 });
+  fs.writeFileSync(`${at}/bin/gio`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  Object.assign(process.env, { STAND_IN_TRASH: `${at}/in`, PATH: `${at}/bin:${process.env.PATH}` });
+  console.log("the Trash of this test:", process.env.STAND_IN_TRASH);
+  process.on("exit", () => fs.rmSync(at, { recursive: true, force: true }));
+}
+// What of a home lies in there: [{ from, at }].
+export const trashed = (h) => fs.readdirSync(process.env.STAND_IN_TRASH).map((d) => { const at = `${process.env.STAND_IN_TRASH}/${d}`; try { return { from: fs.readFileSync(`${at}/from`, "utf8"), at: `${at}/it` }; } catch { return null; } }).filter((x) => x?.from.startsWith(`${h}/`));
+
 // --- the engine ---
 
 export const frame = (channel, kind, payload) => { const h = Buffer.alloc(9); h.writeUInt32LE(channel, 0); h[4] = kind; h.writeUInt32LE(payload.length, 5); return Buffer.concat([h, payload]); };
@@ -78,6 +93,7 @@ export class StandIn extends EventEmitter {
     if (!t) return no("not_found");
     if (method === "terminal.get") return ok(t);
     if (method === "terminal.read") return ok({ text: t.screen });
+    if (method === "terminal.kill" && this.stays) return this.stays === "cut" ? c.s.destroy() : no("refused"); // the session goes on
     if (method === "terminal.kill") { this.kills(t); return ok(t); }
     if (method === "terminal.rm") { if (t.state === "live") return no("live"); this.terminals.delete(t.address); this.tell("removed", t.address); return ok({}); }
     no("unknown");

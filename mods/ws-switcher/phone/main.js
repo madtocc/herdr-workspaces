@@ -11,7 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { place, Updates, installedHash, install, START, BOARD, AWAY } from "./install.js";
+import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING } from "./install.js";
 import { parseList, read, Book } from "./book.js";
 import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
@@ -26,7 +26,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // The updater of a version from before copied these files by its own shorter list, so the worker can't be loaded. Then this only
 // brings the rest, with the list of its own install.js. When just some of a list are missing it's a broken copy, which mustn't pass, nor
 // may one whose rest can't be brought: that updater then keeps the copy it has, and says why.
-const part = [START, BOARD, AWAY].some((list) => list.every((n) => !fs.existsSync(path.join(here, "..", n))));
+const part = [START, BOARD, AWAY, HANDING].some((list) => list.every((n) => !fs.existsSync(path.join(here, "..", n))));
 const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
 
 // The alerts' key: sealed into a vault of this test's own, taken out again and signed with, as the worker has it done. The
