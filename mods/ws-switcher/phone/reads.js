@@ -35,6 +35,7 @@ import { ChatLives } from "./chatlive.js";
 import { Settings } from "./settings.js";
 import { briefOf } from "./setfacts.js";
 import { parseJsonc } from "../specfacts.js";
+import { mayOpen } from "./neverfacts.js";
 
 const LINGER = 60000;  // after the last line
 const QUIET = 300;     // ms without a change in a workspace's files before it's read again
@@ -46,7 +47,7 @@ export class Reads {
   constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {}, chats = {} }) {
     this.homes = new Homes(home);
     this.gate = new Gate({ options, homes: this.homes, log });
-    this.engine = new Engine({ socket, log, titles: () => this.on, onChange: () => { if (this.guards.same()) return; this.holds.moved(); this.moved(); } });
+    this.engine = new Engine({ socket, home, mayRead: (t) => this.lines > 0 && this.sessions.stands(t.id) === "on", opens: (t, at, above) => mayOpen(this.files.fence, this.sessions.place?.(t.id), at, above), log, titles: () => this.on, onChange: () => { if (this.guards.same()) return; this.holds.moved(); this.moved(); } });
     this.guards = new Guard(this);
     this.awake = new Awake(this);
     this.needs = new Needs({ home, appHome, reads: this });

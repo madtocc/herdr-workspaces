@@ -91,6 +91,7 @@ function didWords(e, whole = false) {
     case "typed": return `Typed in ${on}${e.until && clock(e.until) !== clock(e.at) ? ` until ${clock(e.until)}` : ""}`;
     case "message": return `Sent a message to ${on}`;
     case "interrupted": return `Interrupted ${on}`;
+    case "compacted": return `Compacted ${on}`;
     case "closed": return `Closed ${on}`;
     case "step": {
       const some = n === 1 ? "a step" : `${n} steps`;

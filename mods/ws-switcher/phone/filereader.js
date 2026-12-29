@@ -23,7 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as git from "./git.js";
 import * as secret from "./secret.js";
-import { openIn, isGit, noteOf, read as listsRead, covers, groundAt, straysAtLast } from "./fence.js";
+import { openIn, isGit, noteOf, read as listsRead, covers, groundAt, realOf, straysAtLast } from "./fence.js";
 import { start, folder, forget } from "./filefolder.js";
 import { find } from "./filefind.js";
 import { lead } from "./filelead.js";
@@ -95,6 +95,11 @@ const CALLS = {
     const o = await tools.open(ground, args.place, args.path);
     await o.h?.close();
     return Boolean(o.h) && [args.path, o.path, o.at].some((p) => secret.isSecretName(p));
+  },
+  // The repo a session stands in and its branch, for its record (numbers.js): never a phone's own question.
+  branch: async (ground, { at }, tools) => {
+    const r = await tools.git.repoOf(ground, await realOf(at));
+    return { git: r && !r.why ? r.git : null, branch: r && !r.why ? r.branch : null };
   },
   bytes: async (ground, args, tools) => {
     const w = await whole(ground, args, tools);

@@ -133,6 +133,7 @@ export class Worker {
     this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
     this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
     this.starting.verify = signedBy(this.book);
+    this.reads.engine.signed = (phone, act, ws) => { const x = this.settings.sets.presses.of({ phone, act }); return x?.what === "start" && x.ws === ws && !["no", "void"].includes(x.state) && this.starting.parts(x)?.asks === "never"; };
     this.starting.shut = (id, made) => this.closing.shut(id, made);
     this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
     this.cardStarts = new CardStarts({ reads: this.reads, starts: this.starts, goesOn: this.goesOn, home: this.reads.home, appHome: this.starts.appHome, log: this.d.log });
@@ -158,7 +159,7 @@ export class Worker {
     this.beside = new Beside(its);
     this.newWs = new NewWs({ ...its, beside: this.beside, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now });
     this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
-    new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
+    this.compacts = new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });
     this.reads.board.startingOf = (ws, name) => this.cardStarts.starting(ws, name);
     this.reads.board.owed = (ws, name) => this.owes.on(ws, name);
@@ -230,6 +231,7 @@ export class Worker {
     this.owes.stop();
     this.backs.stop();
     this.agentNumbers.stop();
+    this.compacts.stop();
     this.reads.stop();
     this.left.stop();
     this.netWatch?.end();

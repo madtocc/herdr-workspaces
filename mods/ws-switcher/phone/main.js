@@ -11,7 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING } from "./install.js";
+import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING, AGENTS } from "./install.js";
 import { parseList, read, Book } from "./book.js";
 import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
@@ -26,7 +26,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // The updater of a version from before copied these files by its own shorter list, so the worker can't be loaded. Then this only
 // brings the rest, with the list of its own install.js. When just some of a list are missing it's a broken copy, which mustn't pass, nor
 // may one whose rest can't be brought: that updater then keeps the copy it has, and says why.
-const part = [START, BOARD, AWAY, HANDING].some((list) => list.every((n) => !fs.existsSync(path.join(here, "..", n))));
+const lacks = (list, dir = "") => list.every((n) => !fs.existsSync(path.join(here, "..", dir, n)));
+// The Agents mod's come only where the package has that mod, or they'd be waited for without end.
+const mods = () => { try { return path.dirname(read(path.join(here, "../../../source"))?.toString().trim() || "/none/none"); } catch { return "/none"; } };
+const part = [START, BOARD, AWAY, HANDING].some((list) => lacks(list)) || (lacks(AGENTS, "agents") && fs.existsSync(path.join(mods(), "ws-agents")));
 const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
 
 // The alerts' key: sealed into a vault of this test's own, taken out again and signed with, as the worker has it done. The
@@ -56,6 +59,16 @@ async function restComes() {
   try { await install(mod, dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// The same for what reads the agents' numbers. Without the Agents mod there are none.
+function numbersRun(is) {
+  if (!AGENTS.every((n) => fs.existsSync(path.join(here, "../agents", n)))) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-"));
+  try {
+    const r = spawnSync(process.execPath, [path.join(here, "numread.js"), path.join(dir, "numbers.json")], { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin" }, input: '[{"key":"a","agent":"claude","conv":"b","file":null,"status":null}]', encoding: "utf8", timeout: 15000 });
+    is(r.status === 0 && r.stdout === '{"key":"a"}\n', "what reads the agents' numbers");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 async function selftest() {
   const is = (x, what) => { if (!x) throw new Error(`selftest: ${what}`); };
   const id = newId("p"), { key, seed } = oneTimeKey();
@@ -77,6 +90,7 @@ async function selftest() {
   if (whole) await signs(is); // else the rest of this copy is still to come (alertsend.js)
   // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
   const reader = fileURLToPath(new URL("../history/scan.js", import.meta.url));
+  numbersRun(is);
   if (!fs.existsSync(reader)) return;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-"));
   try {

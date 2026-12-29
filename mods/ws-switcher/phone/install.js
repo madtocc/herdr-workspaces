@@ -23,6 +23,8 @@ export const BOARD = ["boardplan.js", "cardfields.js", "buildfacts.js", "idfacts
 export const AWAY = ["putawayfacts.js"];
 // The words the Mac puts around what was typed when it starts an agent, taken off again. Came later still.
 export const HANDING = ["startwords.js"];
+// What the agents' own records say, from the Agents mod: agents/<name>. Came later still.
+export const AGENTS = ["statfacts.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
@@ -98,8 +100,8 @@ function parts(mod) {
   const own = fs.readdirSync(`${mod}/phone`).filter((n) => n.endsWith(".js") || n === "line" || n === "serve").sort().map((n) => `phone/${n}`);
   const beside = [...BESIDE, ...MAYBE.filter((n) => fs.existsSync(`${mod}/${n}`))];
   const all = [...new Set([...beside.flatMap((n) => (n.endsWith("/") ? fs.readdirSync(`${mod}/${n}`).filter((f) => f.endsWith(".js")).sort().map((f) => n + f) : n)), ...own])];
-  // Without the History or the New menu mod a copy is made too: a phone then gets no history, or can't start anything.
-  const others = [["ws-history", "history", HISTORY], ["ws-new-menu", "menu", MENU]].map(([name, dir, names]) => ({ from: path.join(path.dirname(path.resolve(mod)), name), dir, names }));
+  // Without the History, the New menu or the Agents mod a copy is made too: a phone then gets no history, can't start anything, or no numbers.
+  const others = [["ws-history", "history", HISTORY], ["ws-new-menu", "menu", MENU], ["ws-agents", "agents", AGENTS]].map(([name, dir, names]) => ({ from: path.join(path.dirname(path.resolve(mod)), name), dir, names }));
   return { all, others: others.filter((o) => fs.existsSync(o.from)) };
 }
 // The files a copy is made of: [name in the copy, its text].

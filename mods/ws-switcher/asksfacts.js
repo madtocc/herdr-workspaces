@@ -30,24 +30,28 @@ const FLAGS = {
 };
 const TAKES = Object.fromEntries(Object.entries(FLAGS).map(([p, s]) => [p, new Map(s.split(" ").map((f) => (/[=*]$/.test(f) ? [f.slice(0, -1), f.slice(-1)] : [f, ""])))]));
 
-// A program's words: { all(...names) → every value given to them (true for one that takes none), sure }.
+// Whether a word is the flag with which that program never asks.
+const skips = (program, w) => skipKnown([program]) && skipStart([program, w]) === null;
+// A program's words: { all(...names) → every value given to them (true for one that takes none), sure, known: each flag is one of the above,
+// got: all of them as [name, value, whether it may be no flag, but the value of the one before it, which isn't known here] }.
 function flagsIn(program, args) {
-  const takes = TAKES[program], got = [];
-  let sure = true, words = false; // words: after a word of Codex's that takes others (its conversation's id)
+  const takes = TAKES[program] ?? new Map(), got = [];
+  let sure = true, known = true, words = false, odd = false; // words: after a word of Codex's that takes others (its conversation's id). odd: right after a flag that isn't known
   for (let i = 0; i < args.length && args[i] !== "--"; i++) {
-    const a = args[i], eq = a.startsWith("--") ? a.indexOf("=") : -1, name = eq > 0 ? a.slice(0, eq) : a, how = takes.get(name);
+    const may = odd, a = args[i], eq = a.startsWith("--") ? a.indexOf("=") : -1, name = eq > 0 ? a.slice(0, eq) : a, how = takes.get(name);
+    odd = false;
     if (!a.startsWith("-")) {
       if (program === "codex" && (a === "resume" || a === "fork")) words = true;
       else if (!words) sure = false; // a command of its own, like `exec`, or a flag's value that isn't known
-    } else if (how === undefined) sure = false;
-    else if (eq > 0) got.push([name, a.slice(eq + 1)]);
-    else if (how === "=") { if (i + 1 < args.length) got.push([name, args[++i]]); else sure = false; }
+    } else if (how === undefined) { sure = known = false; odd = eq < 0 && !skips(program, a); got.push([name, eq > 0 ? a.slice(eq + 1) : true, may]); }
+    else if (eq > 0) got.push([name, a.slice(eq + 1), may]);
+    else if (how === "=") { if (i + 1 < args.length) got.push([name, args[++i], may]); else sure = known = false; }
     else {
-      const from = got.push([name, true]) - 1;
+      const from = got.push([name, true, may]) - 1;
       if (how === "*") while (i + 1 < args.length && !args[i + 1].startsWith("-")) { if (got[from][1] === true) got[from][1] = args[++i]; else got.push([name, args[++i]]); }
     }
   }
-  return { sure, all: (...names) => got.filter(([n]) => names.includes(n)).map(([, v]) => v) };
+  return { sure, known, got, all: (...names) => got.filter(([n]) => names.includes(n)).map(([, v]) => v) };
 }
 
 const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -195,6 +199,15 @@ export function asksOf(argv, files = {}) {
   return LOOKS[program](flags, [files[program] ?? null].flat());
 }
 
+// Whether every flag of a command is known here, and none names settings in a file of its own, which isn't read. asksOf() says "never" by a setting without
+// that, which is right before a start; who says it of an agent that runs (phone/neverfacts.js) has to know that no flag said otherwise.
+export function flagsKnown(argv) {
+  const ws = (argv ?? []).map(String), at = programAt(ws), program = base(ws[at]);
+  if (!Object.hasOwn(LOOKS, program)) return false;
+  const flags = flagsIn(program, ws.slice(at + 1));
+  return flags.known && flags.all("--settings").every((v) => /^\s*\{/.test(v));
+}
+
 // folder and each one above it, up to the home folder and without that one (its settings are the person's own).
 function above(folder, home) {
   const out = [];
@@ -228,12 +241,116 @@ export function settingsFor(program, { home, folder, config, checkout, profile }
   return [];
 }
 
+// ---- One that runs already: was it started to never ask?
+//
+// Here a wrong "never" is the mistake that counts, so this leans the other way than asksOf(): what's in doubt isn't said (phone/neverfacts.js).
+
+// The only ones that may be said to never ask, because what else could have them ask is read here (FORBIDS) and Pi has nothing like it. Any other
+// program may have rules of its own that nobody reads here (Gemini drops its flag in a folder it doesn't trust), so it's a list of those that may,
+// not of those that may not.
+const MARKED = new Set(["claude", "codex", "agy", "pi"]);
+// Rules for what's asked about all the same: Claude Code and Antigravity follow them in every mode.
+const rules = (s) => s.permissions?.ask !== undefined && !(Array.isArray(s.permissions.ask) && !s.permissions.ask.length);
+// Whether one of these texts forbids to never ask, or can't be read. Claude Code: that key, in any of its settings files, undoes the flag too, and
+// with the other one it asks before it reads outside its folders in every mode.
+// Codex: what its managed files say, which count before the command line, and what the Mac's rules allow.
+const FORBIDS = {
+  claude: (texts) => texts.map(json).some((s) => s === null || !object(s.permissions ?? {}) || s.permissions?.disableBypassPermissionsMode !== undefined || ![undefined, false].includes(s.permissions?.blockReadsOutsideWorkingDirectories) || rules(s)),
+  codex: (texts) => texts.some((t) => typeof t !== "string" || policiesIn(toml(t)).some((v) => v !== "never") || (/allowed_approval_policies/.test(t) && !/^\s*allowed_approval_policies\s*=\s*\[[^\]]*["']never["']/m.test(t))),
+  agy: (texts) => texts.map(json).some((s) => s === null || !object(s.permissions ?? {}) || rules(s)),
+};
+export const canForbid = (program) => Object.hasOwn(FORBIDS, program);
+const policiesIn = ({ top, own, odd }) => [...top, ...own].filter(([k]) => /^approval_policy(\.|$)/.test(k)).map(([k, v]) => (k === "approval_policy" ? v : "some")).concat(odd ? ["odd"] : []);
+const inlineIn = (flags) => flags.all("--settings").map((v) => (/^\s*\{/.test(v) ? v : null));
+
+// The program, when the words of its command say so by themselves; else null. A word behind -- is the first message.
+export function neverSaid(argv) {
+  const ws = (argv ?? []).map(String), at = programAt(ws), program = base(ws[at]);
+  if (program === "pi") return program;
+  if (!MARKED.has(program)) return null;
+  const args = ws.slice(at + 1), flags = flagsIn(program, args), of = (...names) => flags.got.filter(([n]) => names.includes(n));
+  if (program !== "codex" && FORBIDS[program](inlineIn(flags))) return null;
+  // The launcher's own word for it. Each of its other options has a value.
+  for (let i = ws.slice(0, at).findIndex((w) => base(w) === "herdr-ws-agent") + 1; i > 0 && i < at; i += 2) if (ws[i] === "--skip-permissions") return program;
+  let said = flags.got.filter(([n]) => skips(program, n));
+  if (program === "claude") {
+    const mode = of("--permission-mode").slice(-1);
+    if (mode.length) said = NEVER.includes(mode[0][1]) ? mode : [];
+  } else if (program === "codex") {
+    const given = of("-c", "--config").map(([n, v, may]) => [n, /^\s*approval_policy\s*=(.*)$/s.exec(v)?.[1] ?? (/^\s*approval_policy\b/.test(v) ? "" : null), may]).filter(([, v]) => v !== null).map(([n, v, may]) => [n, bare(v), may]);
+    const all = [...of("-a", "--ask-for-approval"), ...given];
+    if (all.some(([, v]) => v !== "never") || of("--approve-for-me").length) return null;
+    said = [...said, ...all];
+  } else { // a flag that says the opposite
+    const end = args.indexOf("--"), rest = (end < 0 ? args : args.slice(0, end)).filter((w) => !skips(program, w));
+    if (skipStart([program, ...rest]).argv.length !== rest.length + 2) return null;
+  }
+  return said.length && !said.some(([, , may]) => may) ? program : null;
+}
+
+// By its settings: files: [{ path, text, own }]. own: the person's or a managed one. Only those may say it, and none may say otherwise:
+// Claude Code doesn't take that mode from a project, and nobody looks here whether Codex trusts one.
+const BY_SETTINGS = {
+  claude(flags, files) {
+    const inline = inlineIn(flags), all = [...files, ...inline.map((text) => ({ text, own: true }))].map(({ text, own }) => ({ s: json(text), own }));
+    if (FORBIDS.claude([...files.map((f) => f.text), ...inline]) || flags.all("--permission-mode").length) return false;
+    if (all.some(({ s }) => s.agent !== undefined)) return false; // that agent may have a mode of its own
+    const modes = all.map(({ s, own }) => [s.permissions?.defaultMode, own]).filter(([m]) => m !== undefined);
+    return modes.some(([, own]) => own) && modes.every(([m]) => NEVER.includes(m));
+  },
+  codex(flags, files) {
+    const read = files.filter((f) => f.path.endsWith(".toml")); // its rules may let something through, but none makes it ask
+    if (read.some((f) => typeof f.text !== "string") || flags.all("-a", "--ask-for-approval").length || flags.all("-c", "--config").some((v) => /^\s*(approval_policy|profile)\b/.test(v))) return false;
+    const all = read.map((f) => ({ own: f.own, t: toml(f.text, flags.all("-p", "--profile").pop()) }));
+    // [profiles.x] counts in older ones only, and which file a profile that's named in a file has isn't looked up.
+    return !all.some(({ t }) => t.top.some(([k]) => k === "profile") || policiesIn(t).some((v) => v !== "never")) && all.some(({ own, t }) => own && t.top.some(([k]) => k === "approval_policy"));
+  },
+  agy(flags, files) {
+    const inline = inlineIn(flags).map(json), all = [...files.map((f) => json(f.text)), ...inline], tools = (list) => list.map((s) => s.toolPermission).filter((v) => v !== undefined);
+    if (all.includes(null) || all.some(rules)) return false;
+    const said = tools(inline).length ? tools(inline) : tools(files.filter((f) => f.own).map((f) => json(f.text)));
+    return said.length > 0 && said.every((v) => v === "always-proceed");
+  },
+};
+// read and list as for asksRead(). The words themselves are neverSaid()'s.
+export async function neverRead(argv, where, read, list) {
+  const ws = (argv ?? []).map(String), at = programAt(ws), program = base(ws[at]);
+  if (!Object.hasOwn(BY_SETTINGS, program) || !flagsKnown(ws)) return false;
+  return BY_SETTINGS[program](flagsIn(program, ws.slice(at + 1)), await settingsRead(ws, where, read, list));
+}
+// Whether something forbids it for that program in that folder, or it can't be told. configs: the folders of its other accounts, because
+// nobody can tell which one it runs on. prefs: where a company's settings for this Mac lie, and user: whose there. read and list as for asksRead().
+export async function forbidRead(program, { home, folder, configs = [], prefs, user }, read, list) {
+  if (!canForbid(program)) return false;
+  const each = [undefined, ...configs], one = async (path) => { try { return (await read(path)) ?? ""; } catch { return null; } };
+  if (program === "agy") { // its own settings, and a project's, which may hold permissions too: which one a start takes isn't told
+    const its = async (config) => {
+      const own = `${config || home}/.gemini`, projects = `${own}/config/projects`;
+      try { return await Promise.all([`${own}/antigravity-cli/settings.json`, ...((await list(projects)) ?? []).filter((n) => n.endsWith(".json")).map((n) => `${projects}/${n}`)].map(one)); } catch { return [null]; }
+    };
+    return FORBIDS.agy((await Promise.all(each.map(its))).flat());
+  }
+  if (program === "codex") { // a company's rules: from the Mac's management, where it's enough that they're there, and what Codex keeps of those from the cloud
+    const there = async (path) => { try { return (await read(path)) !== null; } catch { return true; } };
+    if (!prefs || !user || (await Promise.all([prefs, `${prefs}/${user}`].map((d) => there(`${d}/com.openai.codex.plist`)))).includes(true)) return true;
+    if ((await Promise.all(each.map((config) => one(`${config || `${home}/.codex`}/cloud-config-bundle-cache.json`)))).some((t) => t === null || t.includes("allowed_approval_policies"))) return true;
+  }
+  const texts = program === "claude" ? (await Promise.all(each.map((config) => settingsRead([program], { home, folder, config }, read)))).flat().map((f) => f.text)
+    : await Promise.all([...each.map((config) => `${config || `${home}/.codex`}/managed_config.toml`), "/etc/codex/managed_config.toml", "/etc/codex/requirements.toml"].map(one));
+  return FORBIDS[program](texts);
+}
+
 // asksOf with the files read. read(path): the text, null when there's no such file, and it throws when there is one that
 // can't be read. list(path), for Antigravity's projects and Codex's rules: the names in a folder, null when there's no such
 // folder, and it throws likewise; without it, a folder of them that's there makes it "unknown".
-export async function asksRead(argv, { home, folder, config }, read, list) {
-  const ws = (argv ?? []).map(String), at = programAt(ws), program = base(ws[at]);
+export async function asksRead(argv, where, read, list) {
+  const ws = (argv ?? []).map(String), program = base(ws[programAt(ws)]);
   if (!Object.hasOwn(LOOKS, program)) return asksOf(ws);
+  return asksOf(ws, { [program]: (await settingsRead(ws, where, read, list)).map((f) => f.text) });
+}
+// The files behind that: [{ path, text: "" when it isn't there, null when it can't be told, own: it's the person's or a managed one }].
+async function settingsRead(ws, { home, folder, config }, read, list) {
+  const at = programAt(ws), program = base(ws[at]);
   const text = async (path) => { try { return (await read(path)) ?? ""; } catch { return null; } };
   // A project may hold permissions of its own, and which one a start takes isn't told: each has to be no more than a name.
   const plain = async (path) => { const p = json(await text(path)); return p !== null && Object.keys(p).every((k) => k === "id" || k === "name"); };
@@ -254,6 +371,6 @@ export async function asksRead(argv, { home, folder, config }, read, list) {
     const named = flagsIn("codex", ws.slice(at + 1)).all("-p", "--profile").pop();
     if (named && !/[\\/]/.test(named)) profile = named;
   }
-  const texts = await Promise.all(settingsFor(program, { home, folder, config, checkout, profile }).map((path) => (folderOf(path) ?? text)(path)));
-  return asksOf(ws, { [program]: texts });
+  const own = new Set(settingsFor(program, { home, config, profile }));
+  return Promise.all(settingsFor(program, { home, folder, config, checkout, profile }).map(async (path) => ({ path, text: await (folderOf(path) ?? text)(path), own: own.has(path) })));
 }
