@@ -39,6 +39,10 @@ test("Several repos, together: a branch, a review and a done per repo, and --cha
   const apart = how(planOf([row("S1", "api"), row("S2", "web")]), "together");
   assert.match(apart, /The repos don't wait for each other: build them side by side\./);
   assert.doesNotMatch(apart, /--chain/);
+  // One that waits for a slice another agent is on, in another repo, still has a contract to settle.
+  const beside = (code) => how(planOf([row("S2", "web", ["S1"]), row("S3", "web")], { out: [{ slice: "S1", repo: "api", code, why: "w" }, { slice: "S4", repo: "app", code: "agent", why: "w" }] }), "together");
+  assert.match(how(planOf([row("S2", "web", ["S1"]), row("S3", "app")], { out: [{ slice: "S1", repo: "api", code: "agent", why: "w" }] }), "together"), /before S2 starts: .*--chain/);
+  assert.doesNotMatch(beside("finished"), /--chain/);
   // The spec not read: the rows kept by hand, no command named that would refuse.
   const hand = how({ ...TWO, fromSpec: false }, "together");
   assert.doesNotMatch(hand, /--chain|spec done|--batch/);

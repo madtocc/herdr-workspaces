@@ -5785,7 +5785,7 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                branch over from a live one). In another repo it may wait for one in those columns
                                only with --chain: the contract the two repos share is settled, so this slice is
                                built beside it on its own repo's branch (run it from there), and the other's row
-                               stays as it is. --chain never starts a slice before one that hasn't started. Several
+                               stays as it is; each repo's slices take a start of their own. --chain never starts a slice before one that hasn't started. Several
                                slices are decided in order, each seeing the ones before it started, and written in
                                one write, or none when any is refused. --json says chained: [the slices built on]
   spec done <id> <slice>... | --all [--branch NAME]

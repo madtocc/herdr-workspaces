@@ -87,7 +87,7 @@ export const MASTER_OFF = "Specs is off: it's experimental. Turn it on in Settin
 export const DEFAULT_FOLDER = "docs/adr";
 export const ACCEPT_MODES = ["you", "agent"];
 export const KEEP_MODES = ["in", "out"];
-// How a spec whose slices are all in one repo is built (the gear's Build style row, "buildStyle" in the block):
+// How a spec of two slices or more is built (the gear's Build style row, "buildStyle" in the block):
 // one slice at a time, each reviewed before the ones that wait for it (the default), or together on one branch.
 export const BUILD_STYLES = ["slices", "together"];
 
@@ -2830,7 +2830,7 @@ function sliceFirst(ctx, start) {
   if (start && row && at === cols.length - 1 && cols.indexOf(board.start) !== at) return { ok: false, error: "done", card: card.id, slice: sl.id, status: cols[at], message: `${card.id} (${sl.id}) is in ${columnLabel(cols[at])}: the slice is done. Nothing was written.` };
   if (start) {
     const fin = cols.indexOf(board.finish), st = cols.indexOf(board.start);
-    const waiting = [], chained = [], across = []; // across: the chained ones in another repo
+    const waiting = [], chained = [], across = [], over = []; // across: the chained ones in another repo; over: the ones a live agent still builds
     for (const a of sl.after ?? []) {
       const r = rowOf(a);
       const ra = r ? columnAt(cols, r.status) : -1;
@@ -2842,7 +2842,10 @@ function sliceFirst(ctx, start) {
         const why = chainProblem(ctx, sl, row, dep, r);
         if (!why) {
           chained.push(String(a).toUpperCase());
-          if (repoKey(row, sl) !== repoKey(r, dep)) across.push(String(a).toUpperCase());
+          const key = String(a).toUpperCase(), term = String(r.terminal ?? "").trim(), on = ctx.agents?.[key];
+          if (repoKey(row, sl) !== repoKey(r, dep)) across.push(key);
+          // The same --chain takes a branch in this repo over from a live agent: said, since it may have been given for the other repo.
+          else if (on?.live && term && term !== ctx.who?.terminal) over.push({ slice: key, name: on.name, terminal: term });
           continue;
         }
         waiting.push({ slice: String(a), card: card.id, status: cols[ra], ...why });
@@ -2858,7 +2861,7 @@ function sliceFirst(ctx, start) {
       if (told.length) L.push("Nothing was written.");
       return { ok: false, error: "waits", slice: sl.id, waiting: waiting.map(({ words: _x, ...w }) => w), ...(told.length && !plain.length ? { why: told[0].why } : {}), message: L.join(" ") };
     }
-    return { ok: true, slice: sl, row, chained, across };
+    return { ok: true, slice: sl, row, chained, across, over };
   }
   return { ok: true, slice: sl, row };
 }
@@ -2880,8 +2883,12 @@ function chainProblem(ctx, sl, row, dep, depRow) {
   const id = String(dep.id).toUpperCase();
   const at = columnLabel(board.columns[columnAt(board.columns, depRow.status)]);
   const mine = repoKey(row, sl), theirs = repoKey(depRow, dep);
-  if (mine !== theirs && chain) return null;
-  if (mine !== theirs) return { why: "repo", repo: theirs || null, words: `${sl.id} waits for ${id}, in ${at} in ${theirs || "another repo"}: ${sl.id} is in ${mine || "another repo"}, so it can't be built on ${id}'s branch. Finish and review ${id} first, or pass --chain once the shared contract is settled.` };
+  // A row that names no repo beside one that does: nobody can say whether they share a branch, --chain or not.
+  if (mine !== theirs && (!mine || !theirs)) return { why: "repo", repo: theirs || null, words: `${sl.id} waits for ${id}, in ${at}, and ${mine ? id : sl.id}'s row names no repo, so it can't tell whether the two share a branch. Set its Repo, or finish and review ${id} first.` };
+  // Started from this terminal already: run again (for its branch, say), there's nothing new to affirm.
+  const mineAlready = Boolean(who.terminal) && String(row?.terminal ?? "").trim() === who.terminal && columnAt(board.columns, row.status) >= board.columns.indexOf(board.start);
+  if (mine !== theirs && (chain || mineAlready)) return null;
+  if (mine !== theirs) return { why: "repo", repo: theirs || null, words: `${sl.id} waits for ${id}, in ${at} in ${theirs}: ${sl.id} is in ${mine}, so it can't be built on ${id}'s branch. Finish and review ${id} first, or pass --chain once the shared contract is settled.` };
   const depBranch = String(depRow.branch ?? "").trim() || null;
   const myBranch = branch.name ?? (String(row?.branch ?? "").trim() || null);
   if (!depBranch) return { why: "branch", branch: null, words: `${sl.id} waits for ${id}, in ${at} with no branch on its row, so it can't tell it's building on the same branch. Finish and review ${id} first, or run spec start ${id} again from its branch.` };
@@ -2966,7 +2973,7 @@ export function sliceStart(ctx) {
   const after = rowsAfter(ctx.rows, { [sl.id]: { ...set, ...(rowBranch ? { branch: rowBranch } : {}) } });
   const fields = cardFieldsAfter("start", { card, rows: after, slices: ctx.slices, board, branch: rowBranch });
   return {
-    ok: true, card: card.id, slice: sl.id, chained: first.chained ?? [], across: first.across ?? [], from: row.status || null, status: already ? cols[at] : board.start, set: Object.keys(set).length ? { [sl.id]: set } : {}, fields, already,
+    ok: true, card: card.id, slice: sl.id, chained: first.chained ?? [], across: first.across ?? [], over: first.over ?? [], from: row.status || null, status: already ? cols[at] : board.start, set: Object.keys(set).length ? { [sl.id]: set } : {}, fields, already,
     back: !already && at >= fin, branch: rowBranch, branchWritten: "branch" in set, branchWas: "branch" in set && was ? was : null,
     branchWhy: rowBranch ? null : branch.why ?? null, branchBase: branch.base ?? null,
     terminal: who.terminal ?? null, program: who.terminal ? who.program ?? "agent" : null, cardMoved: fields.status ?? null,
@@ -3046,7 +3053,18 @@ function slicesFold(ctx, one) {
   }
   return { ok: true, card: ctx.card?.id ?? null, set, fields, cardMoved: fields.status ?? null, results };
 }
-export const slicesStart = (ctx) => slicesFold(ctx, sliceStart);
+// One start has one branch (this folder's, or --branch), so a slice and one it waits for in another repo aren't started
+// by the same call: the second repo's row would name the first one's branch.
+export function slicesStart(ctx) {
+  const r = slicesFold(ctx, sliceStart);
+  if (!r.ok || r.make) return r;
+  const ids = r.results.map((x) => x.slice);
+  const x = r.results.find((y) => (y.across ?? []).some((a) => ids.includes(a)));
+  if (!x) return r;
+  const on = x.across.filter((a) => ids.includes(a));
+  return { ok: false, error: "repos", card: r.card ?? ctx.card?.id ?? null, slice: x.slice, across: on,
+    message: `${x.slice} and ${andWords(on)} are in different repos, and one start writes one branch. Start each repo's slices on their own, from that repo's worktree. Nothing was written.` };
+}
 // spec done for slices: as each one's, and the done that finishes the spec, decided as the card's move is
 // (cardFieldsAfter: every one of the spec's slices has a row in the finish column or later after it, a row of a slice
 // the spec no longer has not counting), with a row moved now or the card moving now, also waits for the spec's failure cases (ctx.failures: [{ n, text }],
@@ -3106,6 +3124,7 @@ export function startWords(r) {
     ? `${r.card} (${r.slice}) is started already: in ${columnLabel(r.status)}${on}${agent}.${r.branchWritten ? ` Its branch is ${r.branch} now${r.branchWas ? ` (it was ${r.branchWas})` : ""}.` : ""}`
     : `${r.card} (${r.slice}) is ${r.back ? "back " : ""}in ${columnLabel(r.status)}${on}${agent}.`;
   if (r.branchWas && !r.already) line += ` Its branch was ${r.branchWas}.`;
+  for (const o of r.over ?? []) line += ` It builds on ${o.slice}, which ${o.name} in ${o.terminal} is still on: two agents are on that branch now.`;
   if (!r.terminal) line += " This wasn't run in a Herdr terminal, so the board shows no agent on its row.";
   line += noBranchWords(r);
   const L = [line];

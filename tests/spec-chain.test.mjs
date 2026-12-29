@@ -136,7 +136,38 @@ test("In the same repo --chain takes over a branch, never another one", { skip: 
   assert.match(r.err, /S3 waits for S1, in Doing on feat\/gift: S3 would be on feat\/other/);
   assert.match(run(c, ["start", ID, "S3", "--branch", "feat/gift"], "t2b").err, /which claude in t2a is building on feat\/gift/);
   assert.equal(card(c), was);
-  ok(run(c, ["start", ID, "S3", "--branch", "feat/gift", "--chain"], "t2b"));
+  assert.match(ok(run(c, ["start", ID, "S3", "--branch", "feat/gift", "--chain"], "t2b")).out, /It builds on S1, which claude in t2a is still on: two agents are on that branch now\./);
+});
+
+test("One start is one branch: a slice and the one it waits for in another repo aren't started together", { skip: windows }, () => {
+  const c = acme(), was = card(c);
+  const r = run(c, ["start", ID, "S1", "S2", "--branch", "feat/gift", "--chain"]);
+  assert.equal(r.code, 2);
+  assert.equal(r.err, "herdr-ws-spec: S2 and S1 are in different repos, and one start writes one branch. Start each repo's slices on their own, from that repo's worktree. Nothing was written.");
+  assert.equal(card(c), was);
+});
+
+test("A chained slice's own agent runs its start again without --chain; another agent doesn't", { skip: windows }, () => {
+  const c = acme();
+  ok(run(c, ["start", ID, "S1", "--branch", "feat/gift"]));
+  ok(run(c, ["start", ID, "S2", "--chain"], "t2b"));
+  assert.equal(cells(c, "S2").branch, "");
+  assert.equal(run(c, ["start", ID, "S2", "--branch", "feat/x"]).code, 2);
+  ok(run(c, ["start", ID, "S2", "--branch", "feat/gift-web"], "t2b"));
+  assert.equal(cells(c, "S2").branch, "feat/gift-web");
+});
+
+test("A row that names no repo beside one that does is refused, --chain or not", { skip: windows }, () => {
+  const c = acme();
+  ok(run(c, ["start", ID, "S1", "--branch", "feat/gift"]));
+  for (const f of [`${c.ws}/specs/gift/spec.md`, path.join(c.ws, "tasks", fs.readdirSync(`${c.ws}/tasks`).find((x) => x.endsWith(".md")))]) write(f, fs.readFileSync(f, "utf8").replace(/^(\| S2 \|[^|]*\|) web \|/m, "$1 |"));
+  const was = card(c);
+  for (const more of [[], ["--chain"]]) {
+    const r = run(c, ["start", ID, "S2", "--branch", "feat/x", ...more], "t2b");
+    assert.equal(r.code, 2);
+    assert.match(r.err, /S2's row names no repo.*Set its Repo/);
+  }
+  assert.equal(card(c), was);
 });
 
 test("One repo's done doesn't wait for the failure cases; the one that finishes the spec does", { skip: windows }, () => {

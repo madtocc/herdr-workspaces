@@ -883,7 +883,8 @@ function reposHow(plan, { id, withSpec, specsOn, finish, workspace }) {
   const by = new Map();
   for (const r of plan.build) { const k = r.repo || "the workspace's folder"; by.set(k, [...(by.get(k) ?? []), r]); }
   const repos = [...by.entries()];
-  const repoOf = (s) => plan.build.find((x) => low(x.slice) === low(s))?.repo ?? null;
+  // Also one that isn't in this build and isn't reviewed yet (another agent is on it): it's waited for all the same.
+  const repoOf = (s) => (plan.build.find((x) => low(x.slice) === low(s)) ?? (plan.known ?? plan.out ?? []).find((x) => low(x.slice) === low(s) && !["done", "finished"].includes(x.code)))?.repo ?? null;
   const across = plan.build.filter((r) => r.after.some((a) => repoOf(a) && repoOf(a) !== r.repo));
   const start = withSpec
     ? `Before a slice's first change, run herdr-ws-spec spec start ${id} <slice> in its repo's worktree: it ${plan.rows ? "moves the slice's row and writes its branch, agent and start" : "moves the card and writes its branch, agent and start"}. A slice can start while the ones it waits for in the same repo are still in Doing on this branch.`
