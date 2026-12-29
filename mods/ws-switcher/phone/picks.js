@@ -32,7 +32,7 @@ export class Picks {
     }
     const look = new Look(), presets = await this.starts.presets(ws, look);
     let agents = [];
-    try { agents = await this.starts.agents(this.starts.window(), look); } catch {} // without the New menu mod there are only presets
+    try { agents = await this.starts.agents(this.starts.window(), look); } catch (e) { if (e?.word === "busy") throw e; } // without the New menu mod there are only presets
     for (const [name, label] of agentChips(presets, agents)) if (name) runs.push({ runs: name, name: label });
     const all = { col: columns, folder: folders, runs };
     return { first: b.columns[0], columns, folders, runs, has: (field, value, own) => value === (own ?? undefined) || (field === "priority" ? value === null || PRIORITIES.includes(value) : all[field].some((x) => x[field] === value)) };
