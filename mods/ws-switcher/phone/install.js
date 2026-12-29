@@ -37,7 +37,7 @@ const BESIDE = [
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.
 const MAYBE = ["filesfacts.js"];
 // What reads the agents' conversations, from the package's other mod beside this one: history/<name> in the copy.
-const HISTORY = ["scan.js", "forget.js", "histfacts.js", "treefacts.js", "totalfacts.js", "numfacts.js"];
+const HISTORY = ["scan.js", "forget.js", "histfacts.js", "treefacts.js", "totalfacts.js", "numfacts.js", "menufacts.js"];
 // The + menu's rules for what a phone may start, from the New menu mod: menu/<name>.
 const MENU = ["hidefacts.js", "modelfacts.js", "knobs.js"];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

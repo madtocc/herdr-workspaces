@@ -504,6 +504,7 @@ export function secondOpinionPrompt(source, task) {
   if (addr) {
     lines.push("", `When you're done, send your opinion straight back to it, once, in a few short lines (write longer findings to a new file under /tmp and put its path in the message):`,
       `hc send ${addr} '<your second opinion>'`,
+      `If that's refused because it asks the person something, nothing was sent: never --force it, run \`sleep 30\` and send it again, until it goes through.`,
       "Then stop: don't wait for an answer.");
   }
   return lines.join("\n");

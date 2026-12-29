@@ -11,6 +11,7 @@ import { ANN, BEN, trashed, until, wait } from "./phone-start-world.mjs";
 import { PRESET, git, inWindow, part, put, world } from "./phone-spec-start-world.mjs";
 import { Worker } from "../mods/ws-switcher/phone/worker.js";
 import { startOf } from "../mods/ws-switcher/phonestartfacts.js";
+import { NEW } from "../mods/ws-switcher/startsigned.js";
 import { specTask } from "../mods/ws-specs/pickfacts.js";
 
 if (process.argv[2] === "child") {
@@ -786,9 +787,12 @@ for (const link of [false, true]) test(`the disk of the worktrees is away${link 
   bare(w);
 });
 
-test("the worker makes it, and the four that have no call yet", async () => {
+test("the worker makes it and the others that start something new: each brings its call, and no kind is there without one", async () => {
   const w = await made(), dir = `${w.h}/.herdr/phone`, x = new Worker({ dir, keysFile: `${w.h}/.ssh/authorized_keys`, settingsFile: `${w.h}/.herdr/settings.jsonc`, user: "ann", hostKey: async () => null, around: async () => ({}), home: w.h, appHome: `${w.h}/.config/herdr-app`, socket: () => null }), names = x.gate.names();
-  assert.deepEqual([names.includes("spec_starts"), x.starting.more.has("spec"), names.filter((n) => /^(hand_|terminal|space|scratch|workspace_|compact|numbers)/.test(n)), ["hand", "second", "fork", "terminal", "space", "scratch"].filter((k) => x.starting.more.has(k))], [true, true, [], []]);
+  const CALLS = { spec_starts: ["spec"], hand_starts: ["hand", "second", "fork"], make_starts: ["terminal", "space", "scratch"] }, kinds = [...x.starting.more.keys()];
+  for (const [call, its] of Object.entries(CALLS)) assert.ok(names.includes(call) && kinds.some((k) => its.includes(k)), call);
+  // The app offers a kind by its call alone, so one of the new words that none of them stands for would never be seen.
+  assert.deepEqual([Object.values(CALLS).flat().sort(), kinds.filter((k) => !["start", "continue", "card", "build"].includes(k) && !NEW.includes(k))], [[...NEW].sort(), []]);
   x.agentNumbers.look(); x.agentNumbers.stop();
   x.reads.stop();
 });

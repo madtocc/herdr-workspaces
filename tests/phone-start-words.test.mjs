@@ -11,6 +11,7 @@ import { Rows } from "../mods/ws-switcher/phone/chatrows.js";
 import { came } from "../mods/ws-switcher/phone/chatend.js";
 import { writtenOf } from "../mods/ws-switcher/phone/chatopen.js";
 import { clean } from "../mods/ws-history/histfacts.js";
+import { handoffPrompt, secondOpinionPrompt } from "../mods/ws-history/menufacts.js";
 
 const repo = { kind: "repo", repo: "shop", path: "/srv/ann/.herdr/worktrees/shop/spec-gift-cards", branch: "spec/gift-cards", base: "main", fresh: true };
 const out = { kind: "out", dir: "~/work/acme/.herdr/specs" };
@@ -164,6 +165,49 @@ test("a title, cut at every length: the idea, or its beginning, and nothing of w
   assert.equal(typedLine(clean(framed("Add a Documents: section to the help, please"), 2000)), "Add a Documents: section to the help, please");
 });
 
+// --- another agent's work, handed on ---
+
+const FIRST = { name: "Kitchen (Claude Code): the list", program: "Claude Code", address: "t1b", file: "/srv/ann/My Projects/x/1.jsonl", cwd: "/srv/ann/My Projects/shop" };
+const FRAMES = { "a hand-off": handoffPrompt, "a second opinion": secondOpinionPrompt };
+const NOTHING = {
+  "a hand-off": "Inspect the referenced session above as context, summarize where things stand, and wait for my next instruction.",
+  "a second opinion": "What to double-check: its recent work. Find what it changed or decided and why, and check that against the code.",
+};
+for (const [name, frame] of Object.entries(FRAMES)) {
+  test(`${name} to another agent gives back what was typed, whatever's known of the first one, and the Mac's one sentence where nothing was`, () => {
+    const typed = [...IDEAS.filter((t) => !t.includes("\r")), "- Working folder: mine\n\n- Transcript: too", "What to double-check:\nall\n\nChallenge its assumptions. Then stop.", handoffPrompt(FIRST, "one"), secondOpinionPrompt(FIRST, "two"), framed(IDEA)];
+    for (const drop of [[], ["address"], ["file"], ["cwd"], ["address", "file"], ["file", "cwd"], ["address", "file", "cwd"]]) {
+      const of = Object.fromEntries(Object.entries(FIRST).filter(([k]) => !drop.includes(k)));
+      for (const t of typed) {
+        assert.equal(typedIn(frame(of, `  ${t}\n`)), t, `${drop}: ${t.slice(0, 50)}`);
+        assert.equal(typedIn(frame(of, t).replace(/\n/g, "\r\n")).replace(/\r/g, ""), t, "CRLF");
+      }
+      assert.equal(typedIn(frame(of, " \n")), NOTHING[name]);
+    }
+  });
+  test(`${name}: only from its very start, and a message that isn't the whole frame keeps its words`, () => {
+    const whole = frame(FIRST, "Look at it");
+    for (const t of [`Look: ${whole}`, `\n${whole}`, whole.replace("- Agent: ", "- Agents: "), whole.split("\n")[0], whole.split("\n").slice(0, 3).join("\n")]) assert.equal(typedIn(t), null, t.slice(0, 60));
+  });
+  test(`${name}: a title shows no path, wherever it's cut, and nothing of the first agent`, () => {
+    const whole = frame(FIRST, "Look at it");
+    for (let max = 120; max <= 1600; max += 7) assert.ok(/^(Context from another agent in Herdr|You're giving a second opinion on another agent's work in Herdr)…$/.test(typedLine(clean(whole, max))), `${max}`);
+    assert.equal(typedLine(clean(`Look: ${whole}`, 240)), null);
+  });
+}
+test("a second opinion: what to do when its report is refused, and one from before that sentence reads as it did", () => {
+  const whole = secondOpinionPrompt(FIRST, "Look at it"), lines = whole.split("\n"), at = lines.findIndex((l) => l.startsWith("hc send t1b "));
+  assert.match(lines[at + 1], /refused.*nothing was sent.*never --force.*send it again/);
+  assert.equal(lines[at + 2], "Then stop: don't wait for an answer.");
+  const old = lines.filter((_, i) => i !== at + 1).join("\n");
+  assert.deepEqual([typedIn(whole), typedIn(old)], ["Look at it", "Look at it"]);
+  assert.ok(!secondOpinionPrompt({ ...FIRST, address: null }, "x").includes("--force"), "nobody to send to");
+});
+test("a second opinion with a person's words behind the Mac's: all of it is shown", () => {
+  const whole = secondOpinionPrompt(FIRST, "Look at it");
+  for (const t of [`${whole}\n\nNot now.`, `${whole} Not now.`, whole.replace("\n\nWhen you're done", "\n\nBe quick.\n\nWhen you're done")]) assert.equal(typedIn(t), null, t.slice(-60));
+});
+
 // --- the four agents' own files ---
 
 const AT = Date.parse("2026-12-29T10:00:00.000Z"), T = new Date(AT).toISOString();
@@ -199,6 +243,19 @@ for (const app of Object.keys(SAVED)) {
     assert.equal(other.text, own, "a person's own message keeps the words");
     const behind = `${framed(IDEA)}\n\nThis is what I sent yesterday. Do NOT start it.`, all = (await read(app, behind)).rows.rows[0];
     assert.equal(all.text, behind, "also with words of their own behind a pasted task");
+  });
+}
+
+for (const [name, frame] of Object.entries(FRAMES)) for (const app of Object.keys(SAVED)) {
+  test(`${app}, ${name}: its own file shows what was typed, the unread message finds its row, and no path is in a row`, async () => {
+    for (const typed of [IDEA, "Gift cards\n\n- one\n- two", ""]) {
+      const { rows } = await read(app, frame(FIRST, typed)), [me, ...rest] = rows.rows;
+      assert.deepEqual([me.k, me.text, me.more, rest], ["me", typed || NOTHING[name], 0, []]);
+      assert.ok(!/srv|My Projects|hc read|t1b/.test(JSON.stringify(rows.rows)));
+      if (typed) assert.deepEqual(came(rows, [{ n: "p.1", text: ` ${typed}\n`, more: 0, at: AT }]), { "p.1": me.id });
+    }
+    const long = "gift ".repeat(12000).trim(), { rows, c } = await read(app, frame(FIRST, long)), me = rows.rows[0];
+    assert.equal(await writtenOf(c, rows.found(me.id)), long, "the whole of a long one too");
   });
 }
 

@@ -96,9 +96,9 @@ export class Start {
     //     Each is on the disk before it's done: step(run, found, name, note)
     //   undo(press)           takes back what those made, by press.note, the last one's. When it throws it's asked again at the next look,
     //     and with `away` on what it throws (what it needs isn't there now) nobody can tell until it is. { left: true }: something of it stays
-    //   goes(found, run)      { labels?, parent?, box?, name? }, at once. labels: for one that isn't a tab in its folder's space. run.tab: for herdr.tab.
+    //   goes(found, run)      { labels?, parent?, box?, name?, keep? }, at once. labels: for one that isn't a tab in its folder's space. run.tab: for herdr.tab.
     //     box: words that stand in front of its whole command, launcher and all. name: what its tab is called, in place of the agent's name: it's in
-    //     the label alone
+    //     the label alone. keep: false: the engine doesn't bring its terminal back when it was lost, and it ends with its agent, without a shell that stays
     //   look(seen, parts, session), after(parts, session, phone)
     //   runsOn(press), lets(press), keeps(press, more), kept(press), tidy()   for what outlives a program
     // One with a lock (cardrun.js) has lock(run), holds(run, def, found), owe(run, found, tab) and card(press, card) besides.
@@ -291,7 +291,7 @@ export class Start {
       run.since = Date.now();
       run.shell = shell;
       // A shell is the engine's own, with its settings. In agentArgv() it would read as an agent that has ended.
-      const params = { ...(!shell && { argv: agentArgv([...(goes?.box ?? []), ...cmd], { shell: this.shell ?? os.userInfo().shell, login: true, exit: true }) }), cwd: place.at, keep: true, ...(goes?.parent ? { parent: goes.parent } : { no_parent: true }), labels };
+      const params = { ...(!shell && { argv: agentArgv([...(goes?.box ?? []), ...cmd], { shell: this.shell ?? os.userInfo().shell, login: true, exit: true, stays: goes?.keep !== false }) }), cwd: place.at, keep: goes?.keep !== false, ...(goes?.parent ? { parent: goes.parent } : { no_parent: true }), labels };
       const asked = run.wire.call("terminal.run", params, (r) => { run.pid = Number.isInteger(r?.pid) ? r.pid : null; return typeof r?.address === "string" && Number.isFinite(r.created_ms) ? { id: r.address, made: r.created_ms } : null; });
       let it = null;
       try { it = await asked; } catch (e) {
