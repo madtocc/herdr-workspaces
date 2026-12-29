@@ -84,9 +84,19 @@ test("an agent asks only when everything that could say otherwise says nothing",
     claude([], manual), claude([], J({ permissions: { defaultMode: "default", allow: ["Bash(git log *)"] } }), ""), claude(["--permission-mode", "manual"], ""), claude(["--model", "opus", "--effort", "high", "--name", "a b"], manual, "{}"),
     claude([], J({ disableAutoMode: "disable" })), claude(["--allowedTools", "Bash(git log *)", "Edit(src/a.js)"], manual), claude(["--resume", "1-2", "--permission-mode", "default"], ""),
     asksOf(["env", "A=1", "herdr-ws-agent", "--account", "work", "--instructions", "/p.md", "claude"], { claude: manual }),
-    codex([], ""), asksOf(["codex", "--no-daemon"], { codex: "" }), codex(["-a", "on-request"], 'approval_policy = "never"'), codex(["resume", "1-2"], 'approval_policy = "on-request"\nsandbox_mode = "read-only"\n[tui]\napproval_policy = "odd"\n'),
+    codex([], ""), asksOf(["codex", "--no-daemon"], { codex: "" }), codex(["-a", "on-request"], 'approval_policy = "never"'), codex(["resume", "1-2", "-a", "on-request", "-s", "read-only"], 'approval_policy = "on-request"\nsandbox_mode = "read-only"\n[tui]\napproval_policy = "odd"\n'),
     codex(["-p", "x"], '[profiles.x]\nmodel = "y"\n'), codex([], 'developer_instructions = """\napproval_policy = "never"\n"""\n'),
     agy([], J({ agentMode: "" })), agy(["--model", "x"], J({ agentMode: "default", toolPermission: "request-review", permissions: { allow: ["command(git status)"] } })), agy([], J({ toolPermission: "strict" })));
+});
+
+test("a Codex that goes on with a conversation asks only when its approvals and its sandbox are both named", () => {
+  const on = 'approval_policy = "on-request"\nsandbox_mode = "read-only"\n', A = [["-a", "on-request"], ["--ask-for-approval=untrusted"], ["-c", "approval_policy=on-request"]], S = [["-s", "read-only"], ["--sandbox=workspace-write"], ["-c", 'sandbox_mode="read-only"']];
+  for (const go of [["resume"], ["resume", "1-2"], ["resume", "--last"], ["fork", "1-2"], ["fork", "--last"], ["--model", "x", "resume", "1-2"]]) {
+    all("unknown", ...["", on].flatMap((f) => [[], ...A, ...S, ["-p", "x"], ["--search"]].map((w) => codex([...go, ...w], f + (w[0] === "-p" ? '[profiles.x]\napproval_policy = "on-request"\nsandbox_mode = "read-only"\n' : "")))));
+    all("yes", ...A.flatMap((a) => S.flatMap((s) => [codex([...go, ...a, ...s], ""), codex([...a, ...s, ...go], on)])));
+    all("never", codex([...go, "--yolo"], ""), codex([...go, "-a", "never"], on));
+  }
+  all("yes", ...[...A, ...S].map((w) => codex(w, "")), codex(["--", "resume"], "")); // a first message of that name
 });
 
 test("what can't be told is unknown", () => {
