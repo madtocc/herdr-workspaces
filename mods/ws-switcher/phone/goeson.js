@@ -21,7 +21,7 @@ import { exitOf } from "../agentargv.js";
 import { Look } from "./starts.js";
 
 const facts = ["../history/", "../../ws-history/"].map((d) => fileURLToPath(new URL(`${d}histfacts.js`, import.meta.url))).find((f) => fs.existsSync(f));
-const { PROVIDERS, resumeArgv, presetOf, shellWords } = facts ? await import(pathToFileURL(facts).href) : {};
+const { PROVIDERS, resumeArgv, shellWords } = facts ? await import(pathToFileURL(facts).href) : {};
 
 const PROVIDER = { claude: "claude", codex: "codex", agy: "antigravity", pi: "pi" }; // those a phone can go on with
 export const programName = (agent) => PROVIDERS?.[PROVIDER[agent]]?.name ?? null;
@@ -166,19 +166,22 @@ export class GoesOn {
   // beside: the command of one that goes on beside it, by these words. The launcher doesn't ask who has the conversation then.
   async what(c, entry, at, look, beside = null) {
     const session = { provider: PROVIDER[c.agent], id: c.id, file: c.row.file ?? c.file, words: this.noted(c) };
-    const words = beside ? beside(session) : resumeArgv(session, entry.run), argv = beside ? words : ["env", "HERDR_WS_ONCE=1", ...words.slice(words[0] === "env" ? 1 : 0)];
-    // Its preset, while the file is there: without it the launcher goes on all the same. One of a workspace that's off has no name here.
+    // The words of a preset of a workspace that's off go: no name of it, and none of its text for the agent, which would tell of it in its chat.
+    const hides = (f) => { const now = this.reads.gate.look(); return now.all.some((d) => now.isOff(d.id) && under(f, d.dir)); }, given = beside ? beside(session) : resumeArgv(session, entry.run);
+    const of = given.slice(0, programAt(given)), presets = of.flatMap((w, i) => (w === "--instructions" ? [{ i, hidden: hides(of[i + 1]) }] : [])), words = given.filter((_, i) => !presets.some((p) => p.hidden && (i === p.i || i === p.i + 1)));
+    const argv = beside ? words : ["env", "HERDR_WS_ONCE=1", ...words.slice(words[0] === "env" ? 1 : 0)];
+    // Its preset, while the file is there: without it the launcher goes on all the same.
     const own = argv.slice(0, programAt(argv)), i = own.lastIndexOf("--instructions"), file = i > 0 && shellWords(session.words) ? own[i + 1] : null, body = file ? await look.text(file) : null;
-    const now = this.reads.gate.look(), hidden = file && now.all.some((d) => now.isOff(d.id) && under(file, d.dir)), name = typeof body === "string" && !hidden ? presetOf(session) : "";
+    const name = typeof body === "string" ? base(file).replace(/\.md$/, "") : "";
     const files = new Map(), read = async (f) => { if (!files.has(f)) files.set(f, look.text(f)); const t = await files.get(f); if (t === undefined) throw new Error("it can't be read"); return t; };
-    const account = typeof body === "string" ? parsePreset(presetOf(session), file, body, "every").account : undefined;
+    const account = typeof body === "string" ? parsePreset(name, file, body, "every").account : undefined;
     const today = await this.starts.asks(argv, at, account, read, () => this.starts.env.said(), look);
     // Codex goes on with the approvals that conversation had last (never asking, with full access, too), whatever its settings say today.
     const asks = c.agent === "codex" && today === "yes" ? "unknown" : today;
     const { model, effort } = this.starts.knobs(argv.slice(programAt(argv)), await this.starts.lists(this.starts.window(), look));
     return {
       row: { name: name || entry.name, kind: name ? "preset" : "agent", app: c.agent, sum: sha(`${JSON.stringify(argv)}\n${typeof body === "string" ? sha(body) : "-"}`), asks, sign: asks !== "yes", model, effort, models: [], efforts: [], task: "first" },
-      still: () => look.same() && this.noted(c) === session.words, // the words and not their file: every start on this Mac writes in it
+      still: () => look.same() && this.noted(c) === session.words && presets.every((p) => hides(of[p.i + 1]) === p.hidden), // the words and not their file: every start on this Mac writes in it
       // The preset's text that `sum` is of, for the launcher to read: it takes that of one file.
       launch: () => ({ argv, task: "", ...(typeof body === "string" && own.filter((w) => w === "--instructions").length === 1 && { checked: body }) }),
     };
