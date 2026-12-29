@@ -17,7 +17,22 @@ export const ANN = { id: "p0123456789", name: "Ann's phone", confirmed: true, si
 // answer: as long as the product's, or a busy Mac is heard as "running". A test about a slow engine takes a shorter one.
 export const TIMES = { answer: 2000, early: 300, looks: 1500, each: 50 };
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-export async function until(fn, ms = 5000) { for (const end = Date.now() + ms; ; await wait(10)) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`waited for ${fn}`); } }
+// ms: of this program's own time. The tests of one file share it with their stand-in engines and the Mac's parts, and Git, asked at once by one of them,
+// holds them all up, for seconds on a busy Mac: nothing that's waited for can come meanwhile, so that doesn't count.
+export async function until(fn, ms = 5000) {
+  let held = 0, was = performance.now();
+  const beat = setInterval(() => { const now = performance.now(); held += Math.max(0, now - was - 100); was = now; }, 20), began = was;
+  try { for (;; await wait(10)) { const v = await fn(); if (v) return v; if (performance.now() - began - held > ms) throw new Error(`waited for ${fn}`); } } finally { clearInterval(beat); }
+}
+// macOS tells nothing of what's saved in the first moments after a watch began (50 ms, more on a busy Mac), and the Mac's part only finds that at its look each
+// minute. So a test whose first save comes right after its phone saves this first, until it's heard. Nobody else hears of it.
+export async function heard(reads) {
+  const { touch } = reads, name = ".heard", at = `${reads.homes.root}/${name}`;
+  let is = false;
+  reads.touch = function (f) { if (f === name) is = true; else touch.call(this, f); };
+  await until(() => { if (!is) fs.writeFileSync(at, ""); return is; }, 20000);
+  fs.rmSync(at);
+}
 export const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 export const number = () => crypto.randomBytes(8).toString("hex");
 // A phone's key as phones.json has it, and as the phone holds it.

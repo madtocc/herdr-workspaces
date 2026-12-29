@@ -29,9 +29,10 @@ if (process.argv[2] === "child") {
     else m.specs.bin = async (...a) => { if (what === "goes") end(); const r = await bin(...a); if (what === "went") end(); return r; };
   }
   if (when === "in") setInterval(() => { if (fs.existsSync(`${h}/begun`)) end(); }, 10);
-  await until(() => m.reads.engine.state === "running");
-  await m.ask(l, "start", { text, task: idea });
-  setTimeout(() => process.exit(9), 20000);
+  // The stand-in engine is in the program that waits for this one's end, and that one says when it took too long.
+  while (m.reads.engine.state !== "running") await wait(10);
+  const said = await m.ask(l, "start", { text, task: idea });
+  setTimeout(() => { console.error(`${point} never came: ${JSON.stringify(said)}`, m.logs); process.exit(9); }, 20000);
 } else {
 
 const IDEA = "A kitchen list for guests", SLUG = "kitchen-list-guests", ends = [];
@@ -267,7 +268,7 @@ test("switched off, or the engine gone, while Git makes the worktree: no agent, 
     const w = await ready((w) => w.hook(HOLD)), a = await w.asks(IDEA);
     put(`${w.h}/hold`, "");
     const going = w.send(a);
-    await until(() => fs.existsSync(`${w.h}/begun`), 15000);
+    await until(() => fs.existsSync(`${w.h}/begun`), 60000); // the person's shell and Git come first, and only their files say how far they are
     assert.deepEqual([(await w.m.start.runs.values().next().value.says).step, w.left().trees.length], ["tree", 1]);
     await change(w);
     fs.rmSync(`${w.h}/hold`);
@@ -288,7 +289,7 @@ test("the phone goes away while Git makes the worktree: it starts all the same",
   const w = await ready((w) => w.hook(HOLD)), a = await w.asks(IDEA);
   put(`${w.h}/hold`, "");
   w.send(a).catch(() => {});
-  await until(() => fs.existsSync(`${w.h}/begun`), 15000);
+  await until(() => fs.existsSync(`${w.h}/begun`), 60000); // the person's shell and Git come first, and only their files say how far they are
   w.l.end();
   await until(() => !w.m.reads.on);
   fs.rmSync(`${w.h}/hold`);
@@ -631,10 +632,13 @@ async function killed(point, before = () => {}, idea = IDEA) {
   // A page of a part that ends right after: the child is the one that starts.
   w.m = m; w.l = l;
   await until(() => m.reads.engine.state === "running");
-  const a = await w.asks(idea);
+  const a = await w.asks(idea, { is: (r) => r.who?.asks === "yes" }); // a settings file that isn't read in time makes it "unknown", and that needs a signature
   await m.ends();
   const p = spawn(process.execPath, [fileURLToPath(import.meta.url), "child", w.h, point, a.text, idea], { stdio: ["ignore", "ignore", "inherit"] });
-  assert.equal(await new Promise((r) => p.on("exit", (c, s) => r(s ?? c))), "SIGKILL");
+  let end = null;
+  p.on("exit", (c, s) => { end = s ?? c; });
+  try { await until(() => end !== null, 60000); } catch (e) { p.kill("SIGTERM"); throw e; }
+  assert.equal(end, "SIGKILL");
   return { w, n: a.n };
 }
 test("killed while Git makes it: it runs for as long as Git does, and then it's never, with all of it gone", async () => {

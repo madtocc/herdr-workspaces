@@ -30,7 +30,10 @@ describe("when the lists were written", { skip: process.platform === "win32" }, 
     // What it wrote itself (its first beat has a rev; what was there before has none).
     const read = () => { try { const s = JSON.parse(fs.readFileSync(`${h}/.herdr/runner/state.json`, "utf8")); return s.rev ? s : null; } catch { return null; } };
     const listed = (check) => until(() => read()?.automations?.acme?.[0]?.check === check && read(), 30000);
-    return { listed, edit: (check) => put(`${ws}/automations/nightly.md`, nightly(check)) };
+    // A check is changed, until it's listed. macOS tells the runner nothing of what's saved right after its watch began, and then only its look each minute
+    // (poll.js) finds it: so it's saved again each second.
+    const edited = async (check) => { const save = () => put(`${ws}/automations/nightly.md`, nightly(check)), again = setInterval(save, 1000); save(); try { return await listed(check); } finally { clearInterval(again); } };
+    return { listed, edited };
   };
 
   test("the background runner says it when it starts, and again for a check that changed", async (t) => {
@@ -39,8 +42,7 @@ describe("when the lists were written", { skip: process.platform === "win32" }, 
     assert.ok(first.automationsAt >= began && first.prsAt >= began, `${first.automationsAt} ${first.prsAt}`);
     await wait(50);
     const edited = Date.now();
-    r.edit("test -f y");
-    const next = await r.listed("test -f y");
+    const next = await r.edited("test -f y");
     assert.ok(next.automationsAt >= edited);
     assert.equal(next.prsAt, first.prsAt, "a list that didn't change gets no new time");
   });
@@ -54,8 +56,7 @@ describe("when the lists were written", { skip: process.platform === "win32" }, 
       assert.ok(first[at] > ahead && first[at] < ahead + 100, `${at} ${first[at] - ahead}`);
       assert.ok(first[other] >= began && first[other] < ahead, `${other} ${first[other]}`);
       if (at !== "automationsAt") continue;
-      r.edit("test -f y");
-      const next = await r.listed("test -f y");
+      const next = await r.edited("test -f y");
       assert.ok(next.automationsAt > first.automationsAt && next.automationsAt < ahead + 100, String(next.automationsAt - ahead));
     }
   });

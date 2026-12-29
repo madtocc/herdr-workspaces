@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { StandIn, home, mac, until, wait } from "./phone-start-world.mjs";
+import { StandIn, heard, home, mac, until, wait } from "./phone-start-world.mjs";
 import * as B from "../mods/ws-switcher/phone/boardrows.js";
 import { entryOf, TEXT } from "../mods/ws-switcher/phone/cards.js";
 import { reviewItem, finishOf, toTryOf, wholeTryOf } from "../mods/ws-switcher/inboxfacts.js";
@@ -25,8 +25,10 @@ after(async () => { for (const f of over.reverse()) await f(); });
 // A home with demo workspaces, the Mac's part on it and, unless engine is false, a stand-in engine with one space per workspace.
 async function world({ engine = true, shape = () => {} } = {}) {
   const h = home(), W = {
-    h, tasks: (ws = "acme") => `${h}/.herdr/workspaces/${ws}/tasks`, put: (name, text, ws = "acme") => put(`${W.tasks(ws)}/${name}.md`, text),
-    settings: (ws, o) => put(`${h}/.herdr/workspaces/${ws}/workspace.jsonc`, typeof o === "string" ? o : { name: ws, root: `${h}/work/${ws}`, ...o }), off: (...ids) => put(`${h}/off.json`, ids),
+    // What's saved is told here at once. macOS tells it too, but seconds later on a busy Mac, or never; that its word comes through at all, heard() sees.
+    tells: (name) => { if (W.up) W.m.reads.touch(name); }, saves: (file, what, name) => { put(file, what); W.tells(name); },
+    h, tasks: (ws = "acme") => `${h}/.herdr/workspaces/${ws}/tasks`, put: (name, text, ws = "acme") => { put(`${W.tasks(ws)}/${name}.md`, text); W.tells(`${ws}/tasks/${name}.md`); },
+    settings: (ws, o) => W.saves(`${h}/.herdr/workspaces/${ws}/workspace.jsonc`, typeof o === "string" ? o : { name: ws, root: `${h}/work/${ws}`, ...o }, `${ws}/workspace.jsonc`), off: (...ids) => put(`${h}/off.json`, ids),
     prs: (items) => put(`${h}/.herdr/runner/prs.json`, typeof items === "string" ? items : { items }), file: (name, ws = "acme") => `${W.tasks(ws)}/${name}.md`,
   };
   await shape(W);
@@ -39,6 +41,8 @@ async function world({ engine = true, shape = () => {} } = {}) {
   }
   W.m = mac(h);
   W.line = W.m.line();
+  await heard(W.m.reads);
+  W.up = true;
   W.ask = (call, args = {}, l = W.line) => W.m.ask(l, call, args);
   W.nudges = (l, what = "board") => l.said.filter((o) => o.event === "changed" && o.what === what).length;
   W.look = () => W.m.reads.look();

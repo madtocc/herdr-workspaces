@@ -323,9 +323,10 @@ test("cut off while its script runs: held as long as that, then free, and never 
   off = true;
   await assert.rejects(press(), (e) => e instanceof Held && e.step === "setup");
   for (let i = 0; i < 100 && existsSync(join(home, "busy")); i++) await new Promise((r) => setTimeout(r, 50));
-  await new Promise((r) => setTimeout(r, 400));
   // From the script's end it's the window's for a minute, and no longer: nobody goes on with it.
-  const at = join(home, ".herdr/starting/acme/ACM-1"), [pids, , until] = readFileSync(at, "utf8").split("\n");
+  const at = join(home, ".herdr/starting/acme/ACM-1");
+  for (let i = 0; i < 400 && readFileSync(at, "utf8").split("\n")[0].includes(","); i++) await new Promise((r) => setTimeout(r, 50)); // until the script's own number is off it
+  const [pids, , until] = readFileSync(at, "utf8").split("\n");
   assert.equal(pids, String(process.pid)); assert.ok(Number(until) - Date.now() / 1000 <= 60);
   writeFileSync(at, readFileSync(at, "utf8").replace(until, "1000"));
   await press();

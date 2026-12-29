@@ -82,7 +82,11 @@ export async function phone(d, { engine = false } = {}) {
     put(`${d.h}/.config/herdr-app/shared.json`, { "workspaces.assigned": { "s-acme": "acme" } });
   }
   const line = m.line();
-  const beat = setInterval(() => { put(`${d.h}/.herdr/runner/alive`, { at: Date.now() }); m.reads.look(); }, 200);
+  // What's saved is told by this too: macOS tells it seconds later on a busy Mac, or never, and then it's only found within a minute.
+  const root = `${d.h}/.herdr/workspaces`, files = () => new Map(fs.readdirSync(root, { recursive: true }).flatMap((n) => { try { const s = fs.statSync(`${root}/${n}`); return s.isFile() ? [[n, `${s.ino} ${s.mtimeMs} ${s.size}`]] : []; } catch { return []; } }));
+  let were = files();
+  const tells = () => { const now = files(); for (const n of new Set([...were.keys(), ...now.keys()])) if (were.get(n) !== now.get(n)) m.reads.touch(n); were = now; };
+  const beat = setInterval(() => { tells(); put(`${d.h}/.herdr/runner/alive`, { at: Date.now() }); m.reads.look(); }, 200);
   const ask = (call, args = {}) => m.ask(line, call, args);
   const needs = async () => { const r = await ask("needs"); return r; };
   // Until every list is read: then what's there is what the Mac has.
