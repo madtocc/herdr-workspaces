@@ -11,7 +11,7 @@ import { GoesOn } from "../mods/ws-switcher/phone/goeson.js";
 import { CardStarts } from "../mods/ws-switcher/phone/cardstarts.js";
 import { SpecStarts } from "../mods/ws-switcher/phone/specstart.js";
 import { parsePreset } from "../mods/ws-switcher/presetfacts.js";
-import { messageOf } from "../mods/ws-switcher/startsigned.js";
+import { messageOf, partsOf } from "../mods/ws-switcher/startsigned.js";
 
 const MODS = fileURLToPath(new URL("../mods", import.meta.url)), SHELL = ["/bin/zsh", "/bin/bash"].find((f) => fs.existsSync(f));
 export const put = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof t === "string" ? t : JSON.stringify(t)); };
@@ -49,8 +49,16 @@ export async function world({ before = () => {}, ...o } = {}) {
     // is(page): what it has to say before it's gone by, where a busy Mac may say less for a moment.
     async asks(idea, { place, sig, phone = ANN, is = () => true, ...more } = {}) { const p = partsFor(await until(async () => { const r = await w.page(place ? { place } : {}, w.l, phone); return is(r) && r; }, 60000), idea, { phone: phone.id, ...more }); return { n: p.n, text: messageOf(p).toString("base64"), task: idea, ...(sig && { sig }) }; },
     send: ({ n: _n, ...a }, line = w.l, phone = ANN) => w.m.ask(line, "start", a, phone),
-    // "busy" is a file that wasn't read within two seconds, and nothing was begun: the person presses again.
-    async starts(idea, more) { for (let i = 0; ; i++) { const a = await w.asks(idea, more), r = await w.send(a, w.l, more?.phone); if (r.why !== "busy" || i === 5) return { n: a.n, r }; } },
+    // "busy" is a file that wasn't read within two seconds, as when this program stood still, and nothing was begun: the person presses again on the same page.
+    async presses(a, line = w.l, phone = ANN) {
+      for (let i = 0; ; i++) {
+        const r = await w.send(a, line, phone);
+        if (r.why !== "busy" || i === 5) return { n: a.n, r };
+        const n = number();
+        a = { ...a, n, text: messageOf({ ...partsOf(Buffer.from(a.text, "base64")), n, at: Date.now() }).toString("base64") };
+      }
+    },
+    starts: async (idea, more) => w.presses(await w.asks(idea, more), w.l, more?.phone),
     did: (n) => w.m.ask(w.m.line(), "start_did", { act: n }),
     end: (n, on = ["running"]) => until(async () => { const r = await w.did(n); return !on.includes(r.is) && r; }, 20000),
     // What the agent of a start got: its command as the window would have it, the launcher's own flags for the task and the preset's text taken out.
