@@ -59,7 +59,7 @@ export async function world({ engine = true, ...o } = {}) {
     async asks(args, more) { const p = partsFor(await w.page(args), more); return { n: p.n, text: textOf(p) }; },
     send: ({ n: _n, ...a }, l = w.l) => w.m.ask(l, "start", a),
     did: (n) => w.m.ask(w.m.line(), "start_did", { act: n }),
-    end: async (n) => until(async () => { const r = await w.did(n); return r.is !== "running" && r; }, 15000),
+    end: async (n) => until(async () => { const r = await w.did(n); return r.is !== "running" && r; }, 60000), // a script has its own time (runs.long)
     async stop() { await w.m?.ends(); await w.e?.close(); fs.rmSync(h, { recursive: true, force: true }); },
   };
   w.card();

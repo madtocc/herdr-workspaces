@@ -23,7 +23,7 @@ export function part(h, { now, times, runs = {}, chat } = {}) {
   const m = mac(h, { ...(now && { now }), ...(chat && { chat }), times: { answer: 20000, early: 200, looks: 700, each: 50, ...times } }), log = (...a) => m.logs.push(a.join(" ")), appHome = `${h}/.config/herdr-app`;
   m.reads.papers.bin = `${MODS}/ws-switcher/bin/herdr-ws-spec`;
   m.start.verify = (_p, _b, sig) => (sig === "good" ? null : "signature");
-  const goesOn = new GoesOn({ reads: m.reads, starts: m.starts, start: m.start, home: h }), cards = new CardStarts({ reads: m.reads, starts: m.starts, goesOn, home: h, appHome, log });
+  const goesOn = new GoesOn({ reads: m.reads, starts: m.starts, start: m.start, home: h }), cards = new CardStarts({ reads: m.reads, starts: m.starts, goesOn, home: h, appHome, log, times: { runs: 60000 } }); // herdr-ws-spec and Git take more than their ten seconds on a busy Mac, and nothing here is about that
   const specs = new SpecStarts({ reads: m.reads, starts: m.starts, start: m.start, goesOn, cards, shell: SHELL, home: h, appHome, log, times: { answer: 20000, tick: 60, ends: 400, ...runs } });
   const timer = setInterval(() => m.start.look(), 50);
   return Object.assign(m, { goesOn, cards, specs, async ends() { clearInterval(timer); await m.stop(); } });
@@ -45,10 +45,12 @@ export async function world({ before = () => {}, ...o } = {}) {
     // All that a start could leave in a repo: its branches with their commits, its worktrees, and what stands in their folder.
     left: (at = w.app) => ({ branches: git(at, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").split("\n"), trees: git(at, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)).slice(1), entries: ls(`${at}/.git/worktrees`), folders: ls(`${w.trees}/${path.basename(at)}`) }),
     async begin(more = {}) { w.m = part(h, { ...o, ...more }); w.l = w.m.line(); await until(() => w.m.reads.engine.state === "running"); return w; },
-    page: (args = {}, line = w.l, phone = ANN) => until(async () => { const r = await w.m.ask(line, "spec_starts", args, phone); return r.state !== "reading" && r; }, 20000),
-    async asks(idea, { place, sig, phone = ANN, ...more } = {}) { const p = partsFor(await w.page(place ? { place } : {}, w.l, phone), idea, { phone: phone.id, ...more }); return { n: p.n, text: messageOf(p).toString("base64"), task: idea, ...(sig && { sig }) }; },
+    page: (args = {}, line = w.l, phone = ANN) => until(async () => { const r = await w.m.ask(line, "spec_starts", args, phone); return r.state !== "reading" && r; }, 60000),
+    // is(page): what it has to say before it's gone by, where a busy Mac may say less for a moment.
+    async asks(idea, { place, sig, phone = ANN, is = () => true, ...more } = {}) { const p = partsFor(await until(async () => { const r = await w.page(place ? { place } : {}, w.l, phone); return is(r) && r; }, 60000), idea, { phone: phone.id, ...more }); return { n: p.n, text: messageOf(p).toString("base64"), task: idea, ...(sig && { sig }) }; },
     send: ({ n: _n, ...a }, line = w.l, phone = ANN) => w.m.ask(line, "start", a, phone),
-    async starts(idea, more) { const a = await w.asks(idea, more), r = await w.send(a, w.l, more?.phone); return { n: a.n, r }; },
+    // "busy" is a file that wasn't read within two seconds, and nothing was begun: the person presses again.
+    async starts(idea, more) { for (let i = 0; ; i++) { const a = await w.asks(idea, more), r = await w.send(a, w.l, more?.phone); if (r.why !== "busy" || i === 5) return { n: a.n, r }; } },
     did: (n) => w.m.ask(w.m.line(), "start_did", { act: n }),
     end: (n, on = ["running"]) => until(async () => { const r = await w.did(n); return !on.includes(r.is) && r; }, 20000),
     // What the agent of a start got: its command as the window would have it, the launcher's own flags for the task and the preset's text taken out.

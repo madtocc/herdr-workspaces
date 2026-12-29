@@ -57,7 +57,7 @@ export async function world({ spaces = [SPACE], assigned = { "s-acme": "acme" },
       let out = "";
       p.stdout.on("data", (b) => { out += b; });
       if (how) { w.e.answers = how; w.e.once("run", () => p.kill("SIGKILL")); }
-      const signal = await new Promise((r) => p.on("exit", (_c, s) => r(s)));
+      const signal = await new Promise((r) => p.on("close", (_c, s) => r(s))); // "exit" may come before its line is read
       clearTimeout(late);
       w.e.answers = "ok";
       if (signal !== "SIGKILL") throw new Error(`it ended by itself: ${signal}`);

@@ -137,7 +137,7 @@ for (const [what, change, want] of [
   const skewed = () => Date.now() + (w?.skew ?? 0);
   w = await world({ now: skewed }, (w) => { w.card({ spec: "acme/x" }); w.script(`touch "$HOME/begun"; echo shown >> "$HOME/script.log"; sleep 0.8`); });
   const a = await w.asks(), sent = w.send(a);
-  await until(() => fs.existsSync(`${w.h}/begun`), 9000);
+  await until(() => fs.existsSync(`${w.h}/begun`), 60000); // the person's shell and Git come first, and only their files say how far they are
   change(w);
   await sent;
   await until(() => !w.m.start.runs.size, 9000);
@@ -184,7 +184,7 @@ test("an agent that moved its card on isn't moved back, one that's named meanwhi
 });
 
 test("one that ended at once is taken off the card again", async () => {
-  const w = await world({ times: { looks: 4000 } }), was = w.text(), a = await w.asks({ way: "folder" });
+  const w = await world({ times: { looks: 60000 } }), was = w.text(), a = await w.asks({ way: "folder" }); // it's looked at until it ended here, however late that is
   const r = await w.send(a);
   assert.deepEqual([r.is, r.card, Boolean(w.field("terminal"))], ["in", "in", true]);
   w.e.ends([...w.e.terminals.values()][0], 1, "it broke");
@@ -216,7 +216,7 @@ for (const [point, never, ran] of [["before tree", null, 1], ["after tree", "tre
   await w.send(b);
   assert.equal((await w.end(b.n)).is, "in");
   assert.deepEqual([w.e.runs.length, w.ran()], [1, Array(ran).fill("ran")]);
-  assert.ok(w.field("terminal"));
+  await until(() => w.field("terminal")); // it's written behind the answer
 });
 
 test("a window that starts the same card within the same 100 ms: one agent, 40 times", { timeout: 100000 }, async () => {

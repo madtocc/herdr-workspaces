@@ -105,7 +105,8 @@ test("what a failed script said is there for the next program, in no log and onl
 
 for (const [how, point, want] of [["is killed", "in script", "SIGKILL"], ["is stopped in order", "off in script", 0]]) test(`the Mac's part ${how} while a script talks: it runs to its end, and the next one says so`, async () => {
   const w = await made(); ends.push(() => w.stop());
-  w.script(`echo begun; touch "$HOME/begun"; for i in 1 2 3 4 5 6 7 8; do echo "line $i"; sleep 0.2; done; echo ran >> "$HOME/script.log"`);
+  // It talks on until the test has seen that it runs without the program that began it.
+  w.script(`echo begun; touch "$HOME/begun"; i=0; while [ ! -e "$HOME/go" ] && [ $i -lt 600 ]; do echo "line $i"; sleep 0.2; i=$((i + 1)); done; echo ran >> "$HOME/script.log"`);
   await w.begin();
   const a = await w.asks();
   await w.m.ends();
@@ -116,6 +117,7 @@ for (const [how, point, want] of [["is killed", "in script", "SIGKILL"], ["is st
   assert.deepEqual([now.is, now.step, typeof now.since], ["running", "setup", "number"]);
   const line = w.m.line();
   await w.m.ask(line, "start_did", { act: a.n });
+  put(`${w.h}/go`, "");
   await until(() => w.ran().length === 1, 9000);
   await until(() => line.said.some((s) => s.event === "start" && s.is === "never" && s.step === "setup"));
   assert.deepEqual([await w.did(a.n), w.e.runs.length], [{ is: "never", step: "setup" }, 0]);

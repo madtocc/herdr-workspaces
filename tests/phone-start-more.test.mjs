@@ -311,12 +311,14 @@ test("no answer at all: nobody can tell, and nothing is undone, then or later", 
 });
 
 test("it can't be signed in, and the engine doesn't take it away: no no and no undo, it's asked again, and then nobody can tell", async () => {
-  const w = await world({ look: () => ({ why: "signin" }), times: { ...TIMES, answer: 200, looks: 1500 } }), { m, e, l } = w, had = makes(m, "spec");
+  const w = await world({ look: () => ({ why: "signin" }), times: { ...TIMES, answer: 200 } }), { m, e, l } = w, had = makes(m, "spec");
   looks(m);
   for (const how of ["cut", "no"]) {
     e.stays = how;
+    m.start.times.looks = 60000; // its seconds are over when the test says so
+    const kills = () => e.calls.filter(([c]) => c === "terminal.kill").length, killed = kills();
     const { n } = await does(w, "spec"), did = () => m.ask(l, "start_did", { act: n }), before = had.undone().length;
-    await until(() => e.calls.filter(([c]) => c === "terminal.kill").length > 1);
+    await until(() => kills() > killed + 1, 20000); // asked again: with a no each time that's after two seconds of trying (start.js clear())
     assert.deepEqual([(await did()).is, had.undone().length, had.there(n)], ["running", before, true], how);
     if (how === "cut") { // the line is there again
       e.stays = null;
@@ -324,7 +326,8 @@ test("it can't be signed in, and the engine doesn't take it away: no no and no u
       assert.deepEqual([(await did()).why, had.there(n), e.terminals.size], ["signin", false, 0]);
       continue;
     }
-    await until(async () => (await did()).is !== "running");
+    m.start.times.looks = 0;
+    await until(() => m.events(l).at(-1)?.is === "unsure", 20000); // the try that's under way has two seconds of its own
     await over(m);
     await wait(200);
     assert.deepEqual([await did(), had.there(n), had.undone().length], [{ is: "unsure" }, true, before]);
@@ -458,7 +461,7 @@ test("killed from the run on: in by its label, else unsure, and nothing is undon
   }
 });
 test("killed while what the engine refused was being undone: it's still a no, so the next program goes on with it", async () => {
-  const { h, m, act, had, did, e } = await killed("", { how: "refuse", holds: true, when: (h) => fs.existsSync(path.join(h, "undone")) });
+  const { h, m, act, had, did, e } = await killed("", { how: "refuse", holds: true, when: (h) => fs.existsSync(`${h}/undone`) && fs.readFileSync(`${h}/undone`, "utf8").endsWith("\n") }); // the file is there a moment before its line
   assert.deepEqual([(await did()).is, had.there(act)], ["running", true]);
   fs.rmSync(`${h}/hold`);
   looks(m);

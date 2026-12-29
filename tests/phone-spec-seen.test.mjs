@@ -128,7 +128,8 @@ test("a session that ended is let go; with no phone, or the workspace off, nothi
   await until(async () => (await w.ids()).includes("acme/off"), 8000);
   // No phone.
   w.leaves();
-  await until(() => !w.papers.on, 8000);
+  // And the look that was under way is over: its next command is refused before it runs, but it's asked for here.
+  await until(() => !w.papers.on && !w.papers.busy.size, 8000);
   asked = 0;
   fs.writeFileSync(`${tree}/docs/specs/off/spec.md`, spec(s.id).replace("Later", "Later still"));
   await wait(3000);

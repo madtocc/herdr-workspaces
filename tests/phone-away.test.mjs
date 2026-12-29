@@ -177,9 +177,7 @@ describe("what a phone is told when it can't be done", posix, () => {
     const { d, p } = await setup(t);
     fs.rmSync(`${d.ws("blog")}/tasks/BLG-1.md`);
     macPut(d, P.workspaceLines(P.emptyState(), {}, "blog", "archive"));
-    await wait(500);
-    const n = await until(async () => { const r = await p.needs(); return r.away.some && r; });
-    assert.equal(n.away.n, 0);
+    await until(async () => { const { away } = await p.needs(); return away.some && away.n === 0; });
     assert.deepEqual((await p.ask("needs_hidden")).workspaces.map((w) => [w.ws, w.count, w.things]), [["blog", 0, []]]);
   });
 
