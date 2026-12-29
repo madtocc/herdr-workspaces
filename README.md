@@ -1218,8 +1218,9 @@ task files in `~/.herdr/workspaces/<id>/tasks/` and automation files in
 `~/.herdr/workspaces/<id>/automations/` and `~/.herdr/automations/` (the
 ones for every workspace; from the Automations screen, a ready-made one
 included, from
-`herdr-ws-run --add`, `--off` and `--on`, and `enabled: false` after a one-time
-one runs). Following a card's pull request writes `pr:` into its task (a spec card's
+`herdr-ws-run --add`, `--off` and `--on`, and `enabled: false`, or a workspace's name in
+`off:`, when a one-time one or one that turns itself off after its first run
+runs). Following a card's pull request writes `pr:` into its task (a spec card's
 link into its slice rows' PR cells too) and, when
 it opens on a card still before the start column or merges, its `status:`, and types a message into the card's agent with
 `hc send` when a check fails, a review arrives or it conflicts. Hand to agent on

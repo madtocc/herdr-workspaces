@@ -8,13 +8,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { fail, remember } from "./base.js";
+import { fail, remember, BROKER_OFF } from "./base.js";
 import { caller } from "./caller.js";
 import { lookup, standardValues, noteUse, noteAttempt } from "./use.js";
 import { request as brokerRequest } from "./broker.js";
 import { findPlaceholders, commandAllowed, makeRedactor, redact, envNameProblem, askedName } from "../vaultfacts.js";
 
 export const RUN_FAILED = 125;
+
+// A file from whoever starts this (an automation that runs once) that gets the word "refused" when the command surely
+// never began. The printed line can't say that for sure: the command may end with the same one. Not handed on to it.
+const REFUSED = process.env.HERDR_WS_SECRET_REFUSED;
+delete process.env.HERDR_WS_SECRET_REFUSED;
+function neverBegan() {
+  if (REFUSED) try { fs.writeFileSync(REFUSED, "refused"); } catch { /* then it isn't known */ }
+}
 
 function pairArg(text, flag) {
   const i = text.indexOf("=");
@@ -122,6 +130,7 @@ function runLocal(o, env, secrets, tidy) {
       });
     } catch (err) {
       tidy();
+      neverBegan();
       process.stderr.write(`herdr-ws-secret: failed: couldn't start ${o.command[0]}\n`);
       return resolve(RUN_FAILED);
     }
@@ -161,6 +170,7 @@ function runLocal(o, env, secrets, tidy) {
       if (timer) clearTimeout(timer);
       for (const s of SIGNALS) process.off(s, onSignal);
       tidy();
+      neverBegan();
       process.stderr.write(`herdr-ws-secret: failed: couldn't start ${o.command[0]} (not found, or not executable)\n`);
       resolve(RUN_FAILED);
     });
@@ -185,6 +195,7 @@ function runLocal(o, env, secrets, tidy) {
 export async function runCommand(argv) {
   let o;
   let tidy = () => {};
+  let asked = null; // who was asked to start it, from then on: "here" or "broker"
   try {
     o = parseRunArgs(argv);
     if (o.command.some((w) => findPlaceholders(w).length)) {
@@ -219,6 +230,7 @@ export async function runCommand(argv) {
     }
 
     if (!prot.length) {
+      asked = "here";
       const code = await runLocal(o, env, secrets, tidy);
       if (code !== RUN_FAILED) await noteUse(found, { via: "run", target, who });
       else noteAttempt(found, { ...use, why: "failed" });
@@ -230,6 +242,7 @@ export async function runCommand(argv) {
     for (const s of SIGNALS) process.on(s, onSignal);
     const stdin = readStdinIfPiped();
     let ans;
+    asked = "broker";
     try {
       ans = await brokerRequest("run", {
         caller: who,
@@ -258,6 +271,9 @@ export async function runCommand(argv) {
     return typeof ans.code === "number" ? ans.code : 1;
   } catch (err) {
     tidy();
+    // The broker says these before it starts anything. "failed", or no answer, may come after: then it isn't known.
+    const no = ["bad_request", "not_found", "expired", "refused", "denied", "keychain"].includes(err.kind) || (err.kind === "broker_down" && err.message === BROKER_OFF);
+    if (!asked || (asked === "broker" && no)) neverBegan();
     if (!err.kind) throw err;
     const kind = ["not_found", "expired", "refused", "denied", "broker_down"].includes(err.kind) ? err.kind : "failed";
     process.stderr.write(`herdr-ws-secret: ${kind}: ${err.message}\n`);
