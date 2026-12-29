@@ -350,6 +350,7 @@ import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
 import { startOf } from "./phonestartfacts.js";
 import { asked, phoneNamed, renames } from "./phone/namefacts.js";
 import { spaceNames, SPACE_IN } from "./phone/spacefacts.js";
+import { idFor, freeColor, configText, indexText } from "./phone/newwsfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 import { LOG_FILE, LIST_AT, readState, write, forgetLines, hasWorkspace } from "./putawayfacts.js";
@@ -471,23 +472,6 @@ function realOf(def, path) {
   return root && path.startsWith(def.root + "/") ? root + path.slice(def.root.length) : null;
 }
 const inFolder = (def, at, folder) => under(at, folder) || under(at, realOf(def, folder));
-
-// What bin/herdr-ws-agent reads (a shell script can't read JSONC): one line per
-// fact, tab-separated. ws: id, root, instructions file. dir: id, a root or folder (a root's line
-// ends in "root": on a tie with another workspace's listed folder, the root wins).
-// repo: id, a repo name a herdr worktree can be named after.
-function indexText(defs) {
-  const ok = (s) => !/[\t\n]/.test(s);
-  const lines = ["# Written by the ws-switcher mod for herdr-ws-agent. Don't edit: it's rewritten."];
-  for (const d of defs) {
-    if (d.error || !d.root || !ok(d.root) || !ok(d.instructions)) continue;
-    lines.push(["ws", d.id, d.root, d.instructions].join("\t"));
-    for (const f of [d.root, ...d.folders]) if (ok(f)) lines.push(["dir", d.id, f, ...(f === d.root ? ["root"] : [])].join("\t"));
-    for (const r of new Set([...d.children, ...d.folders.map(base)])) if (ok(r)) lines.push(["repo", d.id, r].join("\t"));
-  }
-  return lines.join("\n") + "\n";
-}
-
 
 // The person's shell here ($SHELL), read once when this block starts: a preset started into a split
 // runs in it (splitfacts.js), as Herdr's tab.new runs an agent.
@@ -707,34 +691,6 @@ async function forgetPutAway(id) {
   } catch (e) { console.log(`ws-switcher: couldn't forget what was put away in ${id}: ${e?.message ?? e}`); }
 }
 
-function configText(name, color, root, folders) {
-  return `// A Herdr workspace. The switcher above the spaces list reads this file;
-// edits apply at once. Comments and trailing commas are fine.
-{
-  // Shown in the switcher.
-  "name": ${JSON.stringify(name)},
-  // Its mark: ansi1..ansi6 (theme colors) or "#rrggbb".
-  "color": ${JSON.stringify(color)},
-  // The folder the work lives in. A space whose terminal is under it joins
-  // this workspace, and so does a space made while this workspace is shown.
-  "root": ${JSON.stringify(root)},
-  // The repos and folders used here: relative to root, or absolute (~ works)
-  // for one that lives elsewhere. The switcher lists them to open as spaces.
-  // Empty: the root itself when it's a project (a git repo, or files of its own
-  // and no repo inside), else the folders in root, read as the menu opens.
-  "folders": [
-${folders.map((f) => `    ${JSON.stringify(f)},`).join("\n")}
-  ],
-  // What every agent started here is told (Claude, Codex, Antigravity, Pi), on top of each
-  // repo's own CLAUDE.md / AGENTS.md. Default: AGENTS.md next to this file.
-  // "instructions": "AGENTS.md",
-  // The task board (ws-board). All optional; these are the defaults.
-  // "board": { "columns": ["backlog", "todo", "doing", "review", "done"],
-  //            "agent": "claude", "start": "doing", "finish": "review" },
-}
-`;
-}
-
 // Our Settings window (ws-settings: Herdr's, with Features, Agents and Experimental), as a dialog 880 wide
 // (its mod.json), which mod.open toggles. Asking for a section opens it there: mod.open passes
 // no props, so the section goes through shared state and the window clears it as it opens.
@@ -747,9 +703,6 @@ function openSettings(section, cx) {
   }
   run("mod.open", { name: "ws-settings" });
 }
-
-// A new workspace's AGENTS.md: the comment rulesfacts.js keeps (the menu's Instructions writes it too).
-const instructionsText = instructionsStarter;
 
 export default class Workspaces extends View {
   init(_props, cx) {
@@ -1920,18 +1873,27 @@ export default class Workspaces extends View {
   async create() {
     const root = await pickFolder({ prompt: "Use as workspace" });
     if (!root) return;
-    const defs = shared("workspaces.defs") ?? [];
-    // A folder a workspace already has as its root: that workspace, not a second one with its name.
-    const had = defs.find((d) => !d.error && !d.scratch && d.root && d.root === expand(root));
-    if (had) { notify({ title: `${had.name} already uses that folder`, body: `${tilde(had.root)} is ${had.name}'s: it's shown now.`, level: "info" }); choose(had.id); return; }
-    const slug = base(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "workspace";
-    let id = slug;
-    for (let n = 2; defs.some((d) => d.id === id) || (await fs.exists(`${dir()}/${id}`)); n++) id = `${slug}-${n}`;
-    const used = new Set(defs.map((d) => d.color));
-    const color = PALETTE.find((c) => !used.has(c)) ?? PALETTE[defs.length % PALETTE.length];
+    // A folder a workspace already has as its root: that workspace, not a second one with its name. Asked of the files, because a phone
+    // may have made one just now.
+    const theirs = (defs) => {
+      const had = defs.find((d) => !d.error && !d.scratch && d.root && d.root === expand(root));
+      if (!had) return false;
+      if (!(shared("workspaces.defs") ?? []).some((d) => d.id === had.id)) setShared("workspaces.defs", defs);
+      notify({ title: `${had.name} already uses that folder`, body: `${tilde(had.root)} is ${had.name}'s: it's shown now.`, level: "info" });
+      choose(had.id);
+      return true;
+    };
+    const defs = await loadDefs();
+    if (theirs(defs)) return;
+    // An id no workspace has and no folder is under (one without a workspace.jsonc counts).
+    const there = new Set(defs.map((d) => d.id)), free = () => idFor(base(root), (i) => there.has(i));
+    let id = free();
+    while (await fs.exists(`${dir()}/${id}`)) { there.add(id); id = free(); }
+    const color = freeColor(defs.map((d) => d.color), defs.length);
     await forgetPutAway(id);
+    if (theirs(await loadDefs())) return;
     await writeTextFile(`${dir()}/${id}/workspace.jsonc`, configText(base(root), color, tilde(root), []), null);
-    await writeTextFile(`${dir()}/${id}/AGENTS.md`, instructionsText(base(root)), null);
+    await writeTextFile(`${dir()}/${id}/AGENTS.md`, instructionsStarter(base(root)), null);
     setShared("workspaces.defs", await loadDefs());
     choose(id);
   }

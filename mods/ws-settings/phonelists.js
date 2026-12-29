@@ -187,7 +187,9 @@ const STARTED = {
   space: (on, how) => `Made a space with ${on}, in ${folder(how)}`,
   scratch: (on) => `Started ${on} in Scratch`,
 };
-const otherWords = ({ what, on, how }) => (text(on) ? of(STARTED, what)?.(on, how) ?? null : null);
+// A workspace that was made. how: its folder's name; the workspace's own isn't there.
+const madeWords = ({ how }) => (text(how) ? `Made a workspace, in ${how}` : null);
+const otherWords = ({ what, on, how }) => (what === "workspace" ? madeWords({ how }) : text(on) ? of(STARTED, what)?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };
