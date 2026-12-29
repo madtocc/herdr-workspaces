@@ -31,6 +31,9 @@ const lacks = (list, dir = "") => list.every((n) => !fs.existsSync(path.join(her
 const mods = () => { try { return path.dirname(read(path.join(here, "../../../source"))?.toString().trim() || "/none/none"); } catch { return "/none"; } };
 const part = [START, BOARD, AWAY, HANDING].some((list) => lacks(list)) || (lacks(AGENTS, "agents") && fs.existsSync(path.join(mods(), "ws-agents")));
 const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
+// Node's threads are there with the first look at the disk, and disk.js has read how many: what's started from here doesn't get that number (serve).
+await fs.promises.stat(here);
+delete process.env.UV_THREADPOOL_SIZE;
 
 // The alerts' key: sealed into a vault of this test's own, taken out again and signed with, as the worker has it done. The
 // vault's own key is a file there, so macOS's Keychain isn't asked.
@@ -141,6 +144,16 @@ async function bringRest({ dir, standin }) {
   return 0;
 }
 
+// The end, once all is said and written. exit() waits for node's threads, so with a file that never answers it never came, nor an update or a restart: then
+// this ends itself hard. launchd starts it again after that, also when it was turned off, and that one sees it's off and ends well.
+async function leave(code) {
+  const reads = () => process.getActiveResourcesInfo().some((r) => r.startsWith("FSReq"));
+  for (let i = 0; i < 20 && reads(); i++) await new Promise((r) => setTimeout(r, 50)); // most are through in a moment
+  // SIGKILL asks nobody, so those that wait for the end are told before it: the last look at authorized_keys (keysfile.js), the programs that read files.
+  if (reads()) try { process.emit("exit", code); } finally { process.kill(process.pid, "SIGKILL"); }
+  process.exit(code);
+}
+
 async function main() {
   process.umask(0o077);
   const p = place(), s = p.standin ?? null; // s: only in a home that isn't the account's own
@@ -149,7 +162,7 @@ async function main() {
     if (i >= 20) { log("another one is running"); process.exit(3); }
     await new Promise((r) => setTimeout(r, 500));
   }
-  if (part) process.exit(await bringRest(p));
+  if (part) return leave(await bringRest(p));
   // The stand-in is read again at each look, so a test can switch Tailscale off in it.
   const now = () => place().standin ?? {};
   const w = new Worker({
@@ -170,12 +183,12 @@ async function main() {
   // Every fitted size is given back first, for which the engine gets 2 seconds. Then the last words go out.
   const end = (code) => {
     const late = new Promise((r) => setTimeout(r, 2000));
-    Promise.race([w.stop(code === 0 ? "off" : null), late]).catch(() => {}).then(() => setTimeout(() => process.exit(code), Math.max(150, settling())));
+    Promise.race([w.stop(code === 0 ? "off" : null), late]).catch(() => {}).then(() => setTimeout(() => leave(code), Math.max(150, settling())));
   };
   const ended = () => { if (w.quit !== null) { const c = w.quit; w.quit = null; end(c); } };
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => end(w.book.on() ? 3 : 0));
   process.on("unhandledRejection", (e) => log("unhandled:", String(e?.stack ?? e)));
-  if (!w.book.on()) { log("it's off"); w.stop("off"); process.exit(0); }
+  if (!w.book.on()) { log("it's off"); w.stop("off"); return leave(0); }
   await w.start();
   log(`running (pid ${process.pid}, ${w.d.build ?? "no copy"})`);
   if (!whole) log("alerts can't go yet: the rest of this update comes in a few minutes");
@@ -188,4 +201,4 @@ async function main() {
 
 if (process.argv[2] === "--selftest") {
   try { await selftest(); console.log("ok"); } catch (e) { console.error(String(e?.stack ?? e)); process.exit(1); }
-} else main().catch((e) => { log("couldn't start:", String(e?.stack ?? e)); process.exit(1); });
+} else main().catch((e) => { log("couldn't start:", String(e?.stack ?? e)); leave(1); });

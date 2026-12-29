@@ -17,12 +17,12 @@ import { fromOf } from "../startsigned.js";
 import { programAt } from "../skipfacts.js";
 import { typedLine } from "../startwords.js";
 import { no as stop } from "./homes.js";
-import { realOf } from "./fence.js";
 import { parsePreset } from "../presetfacts.js";
 import { cleaned } from "./namefacts.js";
 import { PROFILE, boxFor, boxesItself, inBox, shutsFor, works } from "./boxed.js";
-import { atShell, kindOf, programName, told } from "./goeson.js";
+import { atShell, kindOf, programName } from "./goeson.js";
 import { Look } from "./starts.js";
+import { ask, needed, told } from "./disk.js";
 
 const facts = ["../history/", "../../ws-history/"].map((d) => fileURLToPath(new URL(`${d}menufacts.js`, import.meta.url))).find((f) => fs.existsSync(f));
 const { forkArgv, handoffPrompt, modePick, secondOpinionPrompt } = facts ? await import(pathToFileURL(facts).href) : {};
@@ -38,7 +38,7 @@ const ANYONE = { name: "Agent", program: "Agent", address: "t1", file: "/file", 
 
 const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const busy = () => stop("busy", "it isn't read yet");
-const isThere = (f) => told(fs.promises.stat(f));
+const isThere = (f) => told(ask("stat", f));
 const lineOf = (name) => [...cleaned(name)].slice(0, NAME).join("");
 const named = (p) => (p && !/\p{Cc}/u.test(p) ? p : null); // a path as it can stand in a line of the message: the chat finds what was typed by those
 const launched = (argv) => argv.slice(0, programAt(argv)).some((w) => w.split("/").at(-1) === "herdr-ws-agent");
@@ -180,9 +180,9 @@ export class Handing {
     const known = this.reads.files.fence.known(def.id), said = await this.starts.env.said();
     if (!known) throw busy();
     if (said && !(await this.starts.isHome(said.HOME))) return null;
-    const accounts = `${this.home}/.herdr/accounts`, ls = async (d) => ((await told(fs.promises.readdir(d))) ?? []).map((n) => `${d}/${n}`);
+    const accounts = `${this.home}/.herdr/accounts`, ls = async (d) => ((await needed(ask("names", d))) ?? []).map((n) => `${d}/${n}`);
     const own = [...OWN.map((d) => `${this.home}/${d}`), ...(await Promise.all((await ls(accounts)).map(ls))).flat(), ...[said?.CLAUDE_CONFIG_DIR, said?.CODEX_HOME].filter((d) => d?.startsWith("/"))];
-    const shuts = await told(shutsFor({ home: this.home, places: known.places.map((p) => p.at), at, own })), box = shuts && boxFor(shuts);
+    const shuts = await told(ask("shuts", at, { home: this.home, places: known.places.map((p) => p.at), own })), box = shuts && boxFor(shuts);
     return box && (await works(box, anew)) ? box : null;
   }
   // Not a tab of its own, as on the Mac: it stands under the first one, and ends when that one's terminal does, or its own agent. Nor is it kept:
@@ -219,7 +219,7 @@ export class Handing {
     const titled = c?.row?.title || c?.row?.first || "";
     return {
       t, c, file, ended, agent, at, from: `${session ?? "-"} ${made} ${(ended ? conv : c?.conv) ?? "-"}`,
-      source: { name: lineOf(rec?.name || (typedLine(titled) ?? titled)), program: programName(agent) ?? lineOf(rec?.app ?? ""), ...(!ended && { address: t.id }), ...(named(file) && { file }), cwd: named(at && ((await told(realOf(at))) || at)) },
+      source: { name: lineOf(rec?.name || (typedLine(titled) ?? titled)), program: programName(agent) ?? lineOf(rec?.app ?? ""), ...(!ended && { address: t.id }), ...(named(file) && { file }), cwd: named(at && ((await told(ask("real", at))) || at)) },
     };
   }
   // No agent works in it: it ended, its shell is in front again, or it's a plain terminal.
@@ -235,7 +235,7 @@ export class Handing {
   }
   // Its folder as goeson.js place() has it, or null: it isn't there, or isn't one of this workspace's.
   async place(def, folder) {
-    const at = folder ? await told(realOf(folder)) : null, there = at && await isThere(at);
+    const at = folder ? await told(ask("real", folder)) : null, there = at && await isThere(at);
     if (at === undefined || there === undefined) throw busy();
     if (!there?.isDirectory()) return null;
     const place = await this.goesOn.place([def.id], at);

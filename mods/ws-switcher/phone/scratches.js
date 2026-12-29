@@ -38,9 +38,11 @@ export class Scratches {
   async list(def, want, phone) {
     const { gate, settings } = this.reads, { reading } = await this.starts.folders(def), place = reading ? null : await this.place(def);
     const it = place && (want === undefined || want === null || want === place.key) ? place : null;
-    const who = it || reading ? (await this.starts.all(def, it?.at ?? null)).map((x) => x.row) : [], before = this.starts.last(phone, def.id);
+    let who = [], late = false;
+    if (it || reading) try { who = (await this.starts.all(def, it?.at ?? null)).map((x) => x.row); } catch (e) { if (e?.word !== "busy") throw e; late = true; }
+    const before = this.starts.last(phone, def.id);
     return {
-      state: reading ? "reading" : !it ? "no-folder" : gate.running() ? "ready" : "not-running", place: it?.key ?? null, who,
+      state: reading || late ? "reading" : !it ? "no-folder" : gate.running() ? "ready" : "not-running", place: late ? null : it?.key ?? null, who,
       places: { root: place && { place: place.key, name: place.name }, projects: [] }, last: who.some((r) => r.who === before) ? { who: before } : null, face: settings.face(phone) !== false,
     };
   }

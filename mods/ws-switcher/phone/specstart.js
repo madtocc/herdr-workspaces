@@ -29,10 +29,10 @@ import { programAt } from "../skipfacts.js";
 import { tildeOf } from "../buildfacts.js";
 import { REPO_SPECS } from "../specfacts.js";
 import { no as stop, short } from "./homes.js";
-import { placeKey, realOf, same } from "./fence.js";
+import { placeKey, same } from "./fence.js";
 import { gitPath } from "./git.js";
 import { Look } from "./starts.js";
-import { told } from "./goeson.js";
+import { ask, needed, told } from "./disk.js";
 import { commonOf } from "./cardstarts.js";
 import { saidOf } from "./startlook.js";
 import { mask } from "./secret.js";
@@ -147,7 +147,7 @@ export class SpecStarts {
   }
   // Where an agent that was begun in that folder makes its spec, or null: a phone may not look there.
   async specsAt(def, p, began) {
-    const at = began ? await told(realOf(began)) : null, its = at && await this.place(def, at);
+    const at = began ? await told(ask("real", began)) : null, its = at && await this.place(def, at);
     if (at === undefined) throw busy();
     if (!its) return null;
     return its.key === p.place ? (await this.status(def, false, new Look())).specsDir ?? null : `${at}/${REPO_SPECS}`;
@@ -183,14 +183,14 @@ export class SpecStarts {
   // Where a spec can be kept: [{ key, at, name, own, … }], a repo with ok, repo (as its worktrees' folder is called), start (null: none) and taken besides.
   async spots(def, st) {
     if (whereStart({ repos: st.repos, keep: st.keep }) === "out") {
-      const at = st.root ? await told(realOf(st.root)) : null, p = at && await this.place(def, at);
+      const at = st.root ? await told(ask("real", st.root)) : null, p = at && await this.place(def, at);
       if (at === undefined) throw busy();
       return p ? [p] : [];
     }
     const { places, reading } = await this.starts.folders(def);
     if (reading) throw busy();
     const all = await Promise.all(whereChips(st.repos).slice(0, -1).map(async (name) => {
-      const at = await told(realOf(st.repos.find((r) => r.name === name && usableRepo(r)).path));
+      const at = await told(ask("real", st.repos.find((r) => r.name === name && usableRepo(r)).path));
       if (at === undefined) throw busy();
       const p = at && await this.place(def, at), its = p && await this.repo(at, places);
       return its && { ...p, ...its, name, ok: true };
@@ -199,7 +199,7 @@ export class SpecStarts {
   }
   // A folder as goeson.js place() has it, or null: it isn't one of this workspace's, or isn't there.
   async place(def, at) {
-    const is = await told(fs.promises.stat(at)), p = await this.goesOn.place([def.id], at);
+    const is = await told(ask("stat", at)), p = await this.goesOn.place([def.id], at);
     if (is === undefined || p.why === "reading") throw busy();
     return p.key && is?.isDirectory() ? p : null;
   }
@@ -211,7 +211,7 @@ export class SpecStarts {
       git("rev-parse", "--path-format=absolute", "--git-common-dir"), git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"), git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"),
       git("config", "--get", "init.defaultBranch"), git("rev-parse", "--abbrev-ref", "HEAD"),
     ]);
-    const real = dir.code === 0 ? await told(realOf(dir.stdout.replace(/\n$/, ""))) : null, names = refs.stdout.split("\n").filter(Boolean);
+    const real = dir.code === 0 ? await needed(ask("real", dir.stdout.replace(/\n$/, ""))) : null, names = refs.stdout.split("\n").filter(Boolean);
     if (!real || !places.some((p) => p.git && same(commonOf(p.git), real))) return null;
     const start = defaultBranch({ originHead: head.code === 0 ? head.stdout : "", refs: new Set(names), initDefault: init.stdout, current: cur.stdout });
     return { repo: this.cards.starter.repoOf(dir.stdout).name, start: names.length ? start : null, taken: takenBranches(refs.stdout) };
@@ -219,10 +219,12 @@ export class SpecStarts {
   // Whether a key is that of a folder of the workspace's that's there.
   async isOne(def, key) {
     const at = await this.folderOf(def, key);
-    return Boolean(at && (await told(fs.promises.stat(at)))?.isDirectory());
+    return Boolean(at && (await needed(ask("stat", at)))?.isDirectory());
   }
   async folderOf(def, key) {
-    for (const p of [def.root, ...def.listed]) { const at = p ? await told(realOf(p)) : null; if (at && placeKey(def.id, at) === key) return at; }
+    let late = null;
+    for (const p of [def.root, ...def.listed]) { const at = p ? await needed(ask("real", p)).catch((e) => { late = e; }) : null; if (at && placeKey(def.id, at) === key) return at; }
+    if (late) throw late; // it may be that one
     return null;
   }
   // The place of a phone's last spec in a workspace, or null.
@@ -240,11 +242,11 @@ export class SpecStarts {
     await look.mark(`${this.appHome}/shared.json`);
     const window = this.starts.window(), launcher = window["workspaces.launcher"] === true, file = `${this.appHome}/mods/ws-specs/spec.md`;
     let preset = (await this.starts.presets(def, look)).find((p) => p.name === "spec");
-    if (!preset) { const text = await look.text(file); if (typeof text === "string") preset = { ...parsePreset("spec", file, text, "every"), text }; }
+    if (!preset) { const text = await look.needs(file); if (typeof text === "string") preset = { ...parsePreset("spec", file, text, "every"), text }; }
     if (!preset || preset.error) return { named: "spec" };
     const here = new Map();
     for (const k of PICK_ORDER) { const e = await this.goesOn.entry(k, look); if (e) here.set(k, e); }
-    const { start: pick } = pickFrom({ pick: parsePrSetting(await look.text(`${this.home}/.herdr/settings.jsonc`), "spec"), status: st, installed: [...here.keys()] });
+    const { start: pick } = pickFrom({ pick: parsePrSetting(await look.needs(`${this.home}/.herdr/settings.jsonc`), "spec"), status: st, installed: [...here.keys()] });
     const plan = (task) => split(launchPlan({ preset, pick, run: here.get(pick.agent)?.run ?? null, launcher, task }, K), launcher), bare = plan("");
     if (!bare) return { named: "spec" };
     const { argv, system } = bare, its = argv.slice(programAt(argv)), app = base(its[0]);
@@ -337,7 +339,7 @@ export class SpecStarts {
   async repoOf(x) {
     const def = this.reads.gate.look().all.find((d) => d.id === x.ws);
     for (const at of [this.repos.get(nameOf(x)), def && await this.folderOf(def, this.start.parts(x)?.place)]) if (at && await this.isRepo(at)) return at;
-    const root = await this.cards.starter.worktreeRoot(), ls = (d) => fs.promises.readdir(d).catch(() => []), seen = new Set();
+    const root = await this.cards.starter.worktreeRoot(), ls = async (d) => (await needed(ask("names", d))) ?? [], seen = new Set();
     for (const r of await ls(root)) for (const t of await ls(`${root}/${r}`)) {
       const common = t.startsWith("spec-") ? commonAt(entryOf(`${root}/${r}/${t}`)) : null;
       if (!common || seen.has(common)) continue;

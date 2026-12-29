@@ -14,11 +14,12 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { no, under } from "./homes.js";
-import { inside, placeKey, realOf, same } from "./fence.js";
+import { inside, placeKey, same } from "./fence.js";
 import { parsePreset } from "../presetfacts.js";
 import { programAt } from "../skipfacts.js";
 import { exitOf } from "../agentargv.js";
 import { Look } from "./starts.js";
+import { ask as disk, told } from "./disk.js";
 
 const facts = ["../history/", "../../ws-history/"].map((d) => fileURLToPath(new URL(`${d}histfacts.js`, import.meta.url))).find((f) => fs.existsSync(f));
 const { PROVIDERS, resumeArgv, shellWords } = facts ? await import(pathToFileURL(facts).href) : {};
@@ -28,7 +29,6 @@ export const programName = (agent) => PROVIDERS?.[PROVIDER[agent]]?.name ?? null
 const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "pi", antigravity: "agy", agy: "agy" };
 const SHELL = /^-?(?:ba|z|fi|da|k|tc|c|nu)?sh$|^nu$|^login$/;
 const ID = /^[0-9A-Za-z][\w.-]*$/;
-const SLOW = 2000;    // ms for a folder or a file to answer
 const LISTED = 3000;  // how long the session that was faster may take to be in the list
 const AGAIN = 1000;   // when a phone may ask again about what only the disk still has to say
 const MOMENT = 200;
@@ -45,14 +45,6 @@ export const atShell = (t) => !t.coder && SHELL.test(t.program);
 const forks = (args) => args.some((w) => /^--fork(?:-session|=.*)?$/.test(w));
 const names = (word, id) => word.split(/[^0-9A-Za-z-]+/).includes(id);
 const programIn = (argv) => base(argv[programAt(argv)]);
-// What's asked of the disk: null when it isn't there, undefined when it can't be told, or not in time.
-export async function told(ask) {
-  let t;
-  const late = new Promise((r) => { t = setTimeout(r, SLOW); });
-  try { return await Promise.race([ask, late]); }
-  catch (e) { return e?.code === "ENOENT" || e?.code === "ENOTDIR" ? null : undefined; }
-  finally { clearTimeout(t); }
-}
 const run = (file, args, env) => new Promise((done) => execFile(file, args, { timeout: 5000, maxBuffer: 32e6, env }, (e, out) => done({ code: e ? (typeof e.code === "number" ? e.code : null) : 0, out: String(out ?? "") })));
 
 export class GoesOn {
@@ -69,7 +61,7 @@ export class GoesOn {
   async answer(conv, line) {
     const c = await this.may(conv);
     if (!c) throw no("not_there");
-    const f = await this.can(c, c.ws);
+    const f = await this.can(c, c.ws).catch((e) => { if (e?.word === "busy") return { why: "reading" }; throw e; });
     if (f.why === "reading") this.later(line);
     if (f.why) return { can: false, why: f.why, ...(f.open !== undefined && { open: f.open }) };
     const { sum, name, kind: who, asks, sign, model, effort } = f.row;
@@ -118,7 +110,7 @@ export class GoesOn {
     await look.mark(`${this.starts.appHome}/shared.json`);
     const entry = await this.entry(c.agent, look);
     if (!entry || !ID.test(c.id)) return { why: "agent" };
-    const at = row.folder ? await told(realOf(row.folder)) : null, there = at && await told(fs.promises.stat(at));
+    const at = row.folder ? await told(disk("real", row.folder)) : null, there = at && await told(disk("stat", at));
     if (at === undefined || there === undefined) return { why: "reading" };
     if (!there?.isDirectory()) return { why: "gone" };
     const place = await this.place(wss, at);
@@ -171,7 +163,7 @@ export class GoesOn {
     const of = given.slice(0, programAt(given)), presets = of.flatMap((w, i) => (w === "--instructions" ? [{ i, hidden: hides(of[i + 1]) }] : [])), words = given.filter((_, i) => !presets.some((p) => p.hidden && (i === p.i || i === p.i + 1)));
     const argv = beside ? words : ["env", "HERDR_WS_ONCE=1", ...words.slice(words[0] === "env" ? 1 : 0)];
     // Its preset, while the file is there: without it the launcher goes on all the same.
-    const own = argv.slice(0, programAt(argv)), i = own.lastIndexOf("--instructions"), file = i > 0 && shellWords(session.words) ? own[i + 1] : null, body = file ? await look.text(file) : null;
+    const own = argv.slice(0, programAt(argv)), i = own.lastIndexOf("--instructions"), file = i > 0 && shellWords(session.words) ? own[i + 1] : null, body = file ? await look.needs(file) : null;
     const name = typeof body === "string" ? base(file).replace(/\.md$/, "") : "";
     const files = new Map(), read = async (f) => { if (!files.has(f)) files.set(f, look.text(f)); const t = await files.get(f); if (t === undefined) throw new Error("it can't be read"); return t; };
     const account = typeof body === "string" ? parsePreset(name, file, body, "every").account : undefined;
@@ -208,7 +200,7 @@ export class GoesOn {
       else if (several.length) return; // others, and which those are is known
       // Before the first message an agent may say nothing of the one it was started with.
       else if ((had?.id === t.id && had.made === t.made) || (is !== "unknown" && named)) has.push(t);
-      else if (is === "unknown" && (named || (at && same((await told(realOf(t.folder))) ?? t.folder, at)))) may.push(t);
+      else if (is === "unknown" && (named || (at && same((await told(disk("real", t.folder))) ?? t.folder, at)))) may.push(t);
     }));
     if (has.length) return { why: "held", open: await this.open(has) };
     return may.length || guard?.unsure ? { why: "maybe", open: await this.open(may) } : null;

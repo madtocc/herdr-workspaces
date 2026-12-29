@@ -73,7 +73,10 @@ export async function shutsFor({ home, places, at, own = [] }) {
   }
   if ([...all].some((x) => covers(x, h))) return null;
   const left = [...all].filter((x) => !fixed(h, x)), shut = left.filter((x) => !left.some((y) => y !== x && x.startsWith(`${y}/`)));
-  for (const o of await Promise.all(own.map(wouldBe))) if (fixed(h, o) || [...all].some((x) => covers(x, o))) return null;
+  for (const p of own) { // one after another, so that a disk that doesn't answer holds one thread
+    const o = await wouldBe(p);
+    if (fixed(h, o) || [...all].some((x) => covers(x, o))) return null;
+  }
   return shut.length > MOST ? null : { home: h, shut };
 }
 

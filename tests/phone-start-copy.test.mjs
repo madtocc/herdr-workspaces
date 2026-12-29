@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { AGENTS, BOARD, START, Updates, install } from "../mods/ws-switcher/phone/install.js";
 import { phoneView } from "../mods/ws-settings/phonefacts.js";
@@ -151,4 +151,29 @@ test("a rest that others on this Mac can change leaves the old copy running, and
   assert.match(r.why, /others on this Mac can change .*\/ws-new-menu$/);
   assert.equal(r.page, "Your phones get in as before. Other accounts on this Mac can change the folder it comes from: ~/pack/ws-new-menu. Allow only yourself to write there.");
   assert.equal(selftest(w).stdout.trim(), "ok");
+});
+
+// Six pipes that nobody writes into, asked for in the Mac's part itself: opening one holds a thread of node's for good, and there were four.
+for (const hung of [6, 0]) test(hung ? "files that never answer: the disk is still read, and the end comes all the same" : "without one it ends as it always did", { timeout: 60000 }, async () => {
+  const w = await made(), said = `${w.home}/said`, last = `${w.home}/last`, hangs = `${w.home}/hangs.mjs`;
+  fs.writeFileSync(`${w.dir}/switch`, "on\n");
+  for (let i = 0; i < hung; i++) execFileSync("mkfifo", [`${w.home}/pipe${i}`]);
+  fs.writeFileSync(hangs, `import fs from "node:fs";
+if (process.argv[1]?.endsWith("/phone/main.js") && process.argv.length === 2) setTimeout(async () => { // it runs by then
+  for (let i = 0; i < ${hung}; i++) fs.promises.readFile(\`${w.home}/pipe\${i}\`);
+  await new Promise((r) => setTimeout(r, 300));
+  await fs.promises.stat("/");
+  process.on("exit", (code) => fs.appendFileSync(${JSON.stringify(last)}, String(code)));
+  fs.writeFileSync(${JSON.stringify(said)}, String(process.env.UV_THREADPOOL_SIZE));
+}, 1500);
+`);
+  const env = { HOME: w.home, USER: os.userInfo().username, TMPDIR: w.home, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, NODE_OPTIONS: `--import ${hangs}` };
+  const p = spawn("/bin/sh", [`${w.dir}/serve`], { env, stdio: "ignore" }), ended = new Promise((r) => p.on("exit", (code, signal) => r([code, signal]))), in10 = () => new Promise((r) => { setTimeout(r, 10000, "not in 10 s").unref(); });
+  try {
+    for (let i = 0; i < 200 && !fs.existsSync(said); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(fs.readFileSync(said, "utf8"), "undefined", "and what it starts doesn't get that many threads");
+    p.kill("SIGTERM");
+    assert.deepEqual(await Promise.race([ended, in10()]), hung ? [null, "SIGKILL"] : [3, null]); // launchd starts it again after both
+    assert.equal(fs.readFileSync(last, "utf8"), "3", "what waits for the end is told, once");
+  } finally { p.kill("SIGKILL"); }
 });
