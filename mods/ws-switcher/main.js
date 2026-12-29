@@ -349,6 +349,7 @@ import { splitArgv } from "./splitfacts.js";
 import { holderTabIds, realTabs, holderOnly } from "./holderfacts.js";
 import { startOf } from "./phonestartfacts.js";
 import { asked, phoneNamed, renames } from "./phone/namefacts.js";
+import { spaceNames, SPACE_IN } from "./phone/spacefacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
 import { LOG_FILE, LIST_AT, readState, write, forgetLines, hasWorkspace } from "./putawayfacts.js";
@@ -828,7 +829,7 @@ export default class Workspaces extends View {
     this.startedAt = Date.now(); // an open mark older than this copy is from before a restart
     this.known = new Set(spaces().map((s) => s.id)); // decided: no "made while shown" fallback
     this.born = {};
-    this.naming = new Map(); // names a phone gave, being put on: "<address> <at>" -> { tries, at }
+    this.naming = new Map(); // names a phone gave, being put on: "<address> <at>", of a space "space <address> <act>" -> { tries, at }
     this.shown = spaces().find((s) => s.active)?.id ?? null;
     this.loaded = false;
     this.asked = shared("workspaces.create") ?? null;
@@ -890,7 +891,7 @@ export default class Workspaces extends View {
     this.gh = new GhWatcher();
     this.tell = new SpecsTell(); // Specs' answers to a waiting agent (specstell.js), ticked like prs.js
     this.scratch = new Scratch({
-      home, exec, spaces, panes, run, notify, shared, setShared, readTextFile, writeTextFile, wsDir: dir, platform: () => window()?.platform,
+      home, exec, spaces, panes, terminals, run, notify, shared, setShared, readTextFile, writeTextFile, wsDir: dir, platform: () => window()?.platform,
       trash: async (path) => (await exec("sh", ["-c", TRASH, "sh", path, `${home()}/.herdr/scratch/.trash`, `${base(path)}-${Date.now()}`])).stdout.trim(),
     });
     // Commands for this copy: "ws-switcher.scratch-new" (bind it to a key) asks for a scratch
@@ -1659,24 +1660,35 @@ export default class Workspaces extends View {
 
   // The names a phone gave sessions of this Mac, put on their tabs and panes (namefacts.js): the rename at the first look
   // that has the session's pane, and at a later one, when the window has written its layout, the word that it's there
-  // (ws.name.in), at most three times. Until then the phones read the name from the labels.
+  // (ws.name.in), at most three times. Until then the phones read the name from the labels. The same for the name a phone
+  // gave a new space (spacefacts.js): put on a space that has none of its own, and the word (ws.phone.space.in) either way.
   names(list, now) {
-    if (this.win?.leads() === false || machines().find((m) => m.name == null)?.layout !== "ready") return;
+    // Not "isn't false": until a window has read what other windows there are, it can't tell whether it leads.
+    if (this.win?.leads() !== true || machines().find((m) => m.name == null)?.layout !== "ready") return;
+    // Whether this one is being put on: then only the word is left to say.
+    const putting = (key, terminal, word) => {
+      const put = this.naming.get(key);
+      if (put && put.tries < 3 && now - put.at >= 400) { put.tries++; put.at = now; exec("hc", ["label", terminal, word]).catch(() => {}); }
+      return Boolean(put);
+    };
     let ps = null, tabs = null;
     for (const t of list) {
       const a = t.address?.includes("/") ? null : asked(t.labels);
       if (!a) continue;
-      const key = `${t.address} ${a.at}`, put = this.naming.get(key);
-      if (put) {
-        if (put.tries < 3 && now - put.at >= 400) { put.tries++; put.at = now; exec("hc", ["label", t.address, `ws.name.in=${a.at}`]).catch(() => {}); }
-        continue;
-      }
+      const key = `${t.address} ${a.at}`;
+      if (putting(key, t.address, `ws.name.in=${a.at}`)) continue;
       ps ??= panes();
       tabs ??= new Map(spaces().flatMap((s) => (s.machine ? [] : s.tabs ?? [])).map((c) => [c.id, c]));
       const pane = ps.find((p) => p.terminal === t.address), tab = tabs.get(pane?.tab);
       if (!tab) continue; // no pane: it stays asked, and counts on the phones all the same
       this.naming.set(key, { tries: 0, at: now });
       for (const [command, args] of renames(a.name, pane, Number(tab.panes ?? 1), a.off)) run(command, args);
+    }
+    for (const s of spaceNames(list, spaces())) {
+      const key = `space ${s.terminal} ${s.act}`;
+      if (putting(key, s.terminal, `${SPACE_IN}=${s.act}`)) continue;
+      this.naming.set(key, { tries: 0, at: now });
+      if (s.name) run("space.rename", { id: s.id, name: s.name });
     }
   }
 

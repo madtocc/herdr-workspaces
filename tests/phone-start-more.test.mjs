@@ -165,6 +165,22 @@ test("words in front of the whole command: the launcher is found all the same, t
   assert.equal((await m.ask(l, "start", { ...b, text: Buffer.concat([Buffer.from(b.text, "base64"), Buffer.from("box box-it\n")]).toString("base64") })).why, "text");
 });
 
+test("no room for the task or the preset's text: that's said, and what its step made is taken back first", async () => {
+  const w = await world(), { m, e, l } = w, { keep } = m.start, launch = (task) => ({ argv: ["herdr-ws-agent", "codex"], task, checked: "Read it.\n" });
+  const full = (end) => { m.start.keep = function (file, text) { if (file.endsWith(".preset") === (end === ".preset")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", syscall: "write" }); return keep.call(this, file, text); }; };
+  const had = makes(m, "spec", { found: { launch } });
+  plugs(m, "second", { found: { launch } }); // one without a step
+  for (const what of ["spec", "second"]) for (const end of [".preset", ""]) {
+    full(end);
+    const { n, r } = await does(w, what, { task: "Is the cart right?" });
+    assert.deepEqual([r, had.there(n), m.tasks()], [{ is: "no", why: "write" }, false, []], `${what} ${end}`);
+    await over(m);
+    assert.deepEqual(await m.ask(l, "start_did", { act: n }), { is: "no", why: "write" });
+  }
+  assert.deepEqual([had.undone().length, e.runs.length], [2, 0]);
+  m.start.keep = keep;
+});
+
 test("the session it was to belong to is gone: that's said as such, and undone; without one it's the engine's own no", async () => {
   const w = await world(), { m, e } = w, { run } = e;
   e.run = function (c, params, ok, no) { this.runs.push(params); no("not_found"); };
