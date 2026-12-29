@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ANN, BEN, trashed, until, wait } from "./phone-start-world.mjs";
+import { endOf, ANN, BEN, trashed, until, wait } from "./phone-start-world.mjs";
 import { PRESET, git, inWindow, part, put, world } from "./phone-spec-start-world.mjs";
 import { Worker } from "../mods/ws-switcher/phone/worker.js";
 import { startOf } from "../mods/ws-switcher/phonestartfacts.js";
@@ -436,7 +436,7 @@ test("no Trash here: beside the workspaces when that's its disk, else it stays, 
   put(`${w.h}/no-trash`, "");
   w.e.answers = "refuse";
   w.e.once("run", (r) => put(`${r.cwd}/mine.txt`, "mine"));
-  assert.equal((await w.starts(IDEA)).r.why, "engine");
+  assert.deepEqual((await w.starts(IDEA)).r, { is: "no", why: "engine" });
   bare(w);
   const [one] = fs.readdirSync(bin);
   assert.equal(fs.readFileSync(`${bin}/${one}/mine.txt`, "utf8"), "mine");
@@ -642,7 +642,7 @@ async function killed(point, before = () => {}, idea = IDEA) {
   await m.ends();
   const p = spawn(process.execPath, [fileURLToPath(import.meta.url), "child", w.h, point, a.text, idea], { stdio: ["ignore", "ignore", "inherit"] });
   let end = null;
-  p.on("exit", (c, s) => { end = s ?? c; });
+  p.on("exit", (c, s) => { end = endOf(c, s); });
   try { await until(() => end !== null, 60000); } catch (e) { p.kill("SIGTERM"); throw e; }
   assert.equal(end, "SIGKILL");
   return { w, n: a.n };

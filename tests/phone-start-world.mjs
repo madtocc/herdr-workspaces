@@ -36,6 +36,8 @@ export async function heard(reads) {
 // The Mac's part leaves its watch open (reads.js shut()). A test's program ends because nothing is left to do, and then Node closes each of them and waits
 // for macOS every time. So it ends as the Mac's part does, once all is said: this comes last of those that hear of the end.
 process.once("beforeExit", () => process.on("exit", (code) => process.reallyExit(process.exitCode ?? code)));
+// How a program ended, from its "exit". Linux now and then gives one that killed itself the code 9 and no signal.
+export const endOf = (code, signal) => signal ?? (code === 9 && process.platform === "linux" ? "SIGKILL" : code);
 export const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 export const number = () => crypto.randomBytes(8).toString("hex");
 // A phone's key as phones.json has it, and as the phone holds it.
