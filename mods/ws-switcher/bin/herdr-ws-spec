@@ -911,7 +911,7 @@ function cmdStatus(w, flags) {
   const json = {
     on: s.on, ...(s.on ? {} : { why: s.why === "workspace" && w.parseError ? "jsonc" : s.why }), ...(s.broken ? { broken: true } : {}), master, workspace: w.id, name: w.name, root: w.root,
     accept: b.accept, keep: b.keep, dir: b.dir,
-    // How a spec's slices in one repo are built here: the workspace's own ("buildStyle" in its block, "slices" unless it
+    // How a spec's slices are built here: the workspace's own ("buildStyle" in its block, "slices" unless it
     // says "together"), else every workspace's (~/.herdr/settings.jsonc's "specs", "slices" when it has none, an unknown
     // value or doesn't parse: buildStyleEveryError says why). buildStyleSet and buildStyleOdd are about the own value.
     // buildStyleFrom is null while workspace.jsonc doesn't parse and its text holds a "buildStyle": its own can't be read.
@@ -5695,9 +5695,10 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   set accept you|agent         who accepts: you, or an agent too for a decision it proposed itself
                                from its own Herdr terminal (anyone else's proposal, proposed paths,
                                a replacement, spec accept, decline and reopen still wait for you)
-  set style slices|together    how a spec whose slices are all in one repo is built in this workspace only:
+  set style slices|together    how a spec of two slices or more is built in this workspace only:
                                one slice at a time, each reviewed before the ones that wait for it
-                               (slices), or together on one branch, reviewed once ("buildStyle" in the block)
+                               (slices), or together: each repo's in order on one branch, reviewed
+                               once ("buildStyle" in the block)
   set style same               this workspace's own style taken out: it follows every workspace's again
   set style slices|together --every
                                every workspace's style, for each workspace without its own ("specs":
