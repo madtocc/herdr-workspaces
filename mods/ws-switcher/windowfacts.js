@@ -31,7 +31,9 @@ export const ASSIGNED_FILE = ".assigned.json";
 export const STATE_FILE = ".state.json";
 // The runner's state a window that runs it publishes: shared key -> the field in .state.json.
 export const STATE_KEYS = [["workspaces.automations", "automations"], ["workspaces.automations.global", "global"],
-  ["workspaces.automation.runs", "runs"], ["workspaces.prs", "prs"], ["workspaces.github", "github"]];
+  ["workspaces.automation.runs", "runs"], ["workspaces.prs", "prs"], ["workspaces.github", "github"],
+  // When the lists were written (putawayfacts.js LIST_AT): after them.
+  ["workspaces.automations.at", "automationsAt"], ["workspaces.prs.at", "prsAt"]];
 
 // FNV-1a, 32 bits, as 8 hex digits: a short stable name for a path or an id.
 export function hash(text) {

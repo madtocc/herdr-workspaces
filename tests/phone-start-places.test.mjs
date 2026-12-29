@@ -194,7 +194,7 @@ test("each agent that asks to trust its folder: in sessions and in Needs you, al
   assert.equal((await W.one("blog", "t5")).kind, "terminal", "its words scrolled by");
   const needs = (await W.call("needs")).waits.filter((x) => x.kind === "agent"), t1 = needs.find((x) => x.id === "t1");
   assert.deepEqual(needs.map((x) => x.id).sort(), ["t1", "t2", "t3", "t4"]);
-  assert.deepEqual(Object.keys(t1).sort(), ["ask", "id", "kind", "made", "since", "title", "ws"]); same(t1, { ask: "trust", title: "reviewer", ws: "blog" });
+  assert.deepEqual(Object.keys(t1).sort(), ["ask", "how", "id", "key", "kind", "made", "since", "title", "was", "ws"]); same(t1, { ask: "trust", title: "reviewer", ws: "blog" });
   // Answered: each says so in its own way.
   W.report("t1", { state: "working", app: "claude-code", kind: null, msg: "" }); W.report("t3", null, {}); W.screens.set("t4", "pi is up");
   assert.ok(await until(async () => !(await W.call("needs")).waits.some((x) => ["t1", "t3", "t4"].includes(x.id)), 9000));

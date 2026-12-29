@@ -40,6 +40,7 @@ import { terminalOf } from "../runfacts.js";
 import { AssistWork } from "../assistwork.js";
 import { agentArgv as inShell } from "../agentargv.js";
 import { PrWatcher } from "../prs.js";
+import { LIST_AT } from "../putawayfacts.js";
 import { GhWatcher } from "../ghboard.js";
 import { SpecsTell } from "../specstell.js";
 import { AlwaysRunner } from "../alwaysrun.js";
@@ -138,7 +139,7 @@ async function closeSpace(id) {
 // --- what the window shows: state.json, and alive ---
 
 let rev = 0, dirty = false, noted = false;
-const published = ["workspaces.automations", "workspaces.automations.global", "workspaces.automation.runs", "workspaces.prs", "workspaces.github"];
+const published = ["workspaces.automations", "workspaces.automations.global", "workspaces.automation.runs", "workspaces.prs", "workspaces.github", LIST_AT.allow, LIST_AT.prs];
 onShared((key) => { if (key === "notes") noted = true; else if (published.includes(key)) dirty = true; });
 
 async function beat() {
@@ -148,6 +149,7 @@ async function beat() {
     rev++;
     await writeTextFile(`${runnerDir()}/state.json`, JSON.stringify({
       rev, automations: shared("workspaces.automations") ?? {}, global: shared("workspaces.automations.global") ?? [], runs: shared("workspaces.automation.runs") ?? [], prs: shared("workspaces.prs") ?? {}, github: shared("workspaces.github") ?? {},
+      automationsAt: shared(LIST_AT.allow) ?? null, prsAt: shared(LIST_AT.prs) ?? null,
     }));
   }
   if (noted) { noted = false; rev++; }
@@ -222,6 +224,11 @@ async function main() {
   work = new AssistWork({ home, exec, files: always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, log: (m) => log(m), always: () => always, accountLook: (p, id) => always.accountLook(p, id),
     conversation: (t, app) => runner.conversation(t, app), shell: () => process.env.SHELL || null, platform: () => (process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux") });
   dirty = true;
+  // The lists' times go on from the last ones written (../putawayfacts.js nextListTime): this process starts with none.
+  let last = null;
+  try { last = JSON.parse((await readTextFile(`${runnerDir()}/state.json`)) ?? "null"); } catch {}
+  setShared(LIST_AT.allow, last?.automationsAt ?? null);
+  setShared(LIST_AT.prs, last?.prsAt ?? null);
   // Beside the watches, a look at the automation and workspace files once a minute (poll.js): a watch can
   // miss a save. Every reload goes through it, so it knows what the last one read.
   const poller = new Poller(() => filesNow(dir(), globalDir()));

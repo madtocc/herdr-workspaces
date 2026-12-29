@@ -32,6 +32,7 @@ import { Fits } from "./fit.js";
 import { Trial, isTrial } from "./trial.js";
 import { Decides } from "./decide.js";
 import { Hands } from "./hands.js";
+import { AwayCalls } from "./away.js";
 import { Did } from "./did.js";
 import { Looked } from "./looked.js";
 import { openNow } from "./opennow.js";
@@ -120,6 +121,7 @@ export class Worker {
     this.gate.looked = this.looked = new Looked({ file: this.book.file("looked.json"), homes: this.reads.homes, now: this.d.now, log: this.d.log });
     this.decides = new Decides({ reads: this.reads, home: this.reads.papers.home, bin: this.reads.papers.bin, node: this.reads.papers.node, pathFile: this.book.file("path"), refuses: (id) => this.refuse(id), did: (x) => this.did.counted(x), log: this.d.log, ...(d.decideWait ? { wait: d.decideWait } : {}) });
     new Hands({ reads: this.reads });
+    new AwayCalls({ reads: this.reads, did: (x) => this.did.away(x) });
     this.settings = new SetCalls({ reads: this.reads, dir: d.dir, node: this.reads.papers.node, book: this.book, phones: () => this.book.phones(), refuses: (id) => this.refuse(id), now: this.d.now, log: this.d.log, ...d.settings });
     this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
     this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });

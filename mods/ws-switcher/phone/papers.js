@@ -201,6 +201,7 @@ export class Papers {
     return mine.done;
   }
   async make(ws) {
+    const began = Date.now();
     const list = await this.ask(ws, ["list"], null, () => this.watching?.begins(ws)), more = list.on === false ? list : await this.ask(ws, ["spec", "list"]), files = new Map();
     // Specs may be switched off between the two. "On, and there are none" would make a phone throw away what's half written.
     if (more.on === false) return { on: false, why: ["master", "workspace", "jsonc"].includes(more.why) ? more.why : null, specs: [], decisions: [], files, tried: Date.now() };
@@ -208,9 +209,9 @@ export class Papers {
     const specs = more.specs, decisions = list.decisions, told = this.told(ws);
     for (const x of [...specs, ...decisions]) if (typeof x.file === "string") files.set(x.file, stampOf(x.file));
     const k = {
-      on: true, why: null, files, tried: Date.now(),
-      specs: specs.filter((s) => text(s.id)).map((s) => ({ file: s.file, tree: s.worktree ?? null, by: s.proposed_by, at: ms(s.proposed_at), hand: whole(s.criteria?.handChecks), names: arr(s.decisions).map((d) => ({ id: String(d?.id ?? ""), own: d?.own === true })), r: specRecord(s, told) })),
-      decisions: decisions.filter((d) => text(d.id)).map((d) => ({ file: d.file, tree: d.worktree ?? null, by: d.proposed_by, at: ms(d.proposed_at), r: decisionRecord(d) })),
+      on: true, why: null, files, tried: Date.now(), began,
+      specs: specs.filter((s) => text(s.id)).map((s) => ({ raw: rawSpec(s), file: s.file, tree: s.worktree ?? null, by: s.proposed_by, at: ms(s.proposed_at), hand: whole(s.criteria?.handChecks), names: arr(s.decisions).map((d) => ({ id: String(d?.id ?? ""), own: d?.own === true })), r: specRecord(s, told) })),
+      decisions: decisions.filter((d) => text(d.id)).map((d) => ({ raw: rawDecision(d), file: d.file, tree: d.worktree ?? null, by: d.proposed_by, at: ms(d.proposed_at), r: decisionRecord(d) })),
     };
     return k;
   }
@@ -392,6 +393,9 @@ function specRecord(s, told) {
     criteria: { total: whole(s.criteria?.total), met: whole(s.criteria?.met), differs: whole(s.criteria?.differs) }, ...specFacts(s), agent: null,
   };
 }
+// What the Mac's Needs you makes its row of (inboxfacts.js specItems), so what's put away on one side is on the other.
+const rawSpec = (s) => ({ of: "spec", id: s.id, file: s.file, title: s.title, status: s.status, open: s.open, criteria: { handChecks: s.criteria?.handChecks }, ...(Array.isArray(s.questions) && { questions: s.questions }), error: s.error });
+const rawDecision = (d) => ({ of: "decision", id: d.id, file: d.file, title: d.title, status: d.status, settle: d.settle && { waits: d.settle.waits, check: d.settle.check && { agent: d.settle.check.agent, say: d.settle.check.say, phase: d.settle.check.phase } }, error: d.error });
 // asked: changes were asked for, so it's with its agent (specfacts.js changesAsked, which the command goes by).
 const decisionRecord = (d) => ({ ...common(d, "decision"), asked: d.asked === true, agent: null });
 const review = (r) => ({ verdict: VERDICTS.includes(r.verdict) ? r.verdict : null, said: text(r.said), by: short(F.answerWho(r), 80) || null, at: ms(r.at), pr: Number.isInteger(Number(r.pr)) && r.pr ? Number(r.pr) : null });

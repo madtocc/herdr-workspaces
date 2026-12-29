@@ -73,9 +73,9 @@ export class Board {
     this.heard(id);
     return r.instead ?? this.stamped(boardAnswer(r.s, r.ctx, args));
   }
-  async boards() {
+  async boards({ away } = {}) {
     if (this.on()) await this.ready();
-    const said = this.motion();
+    const said = this.motion(away === true);
     if (!this.said.has("")) this.said.set("", said.n ?? "off");
     return said.off ? said : this.stamped(said);
   }
@@ -109,10 +109,21 @@ export class Board {
   stamped({ state, n, ...rest }) { return { ...(state && { state }), n, at: Date.now(), ...rest }; }
 
   // Every board's cards in motion, in the order in which the workspaces stand.
-  motion() {
+  motion(away = false) {
     if (!this.on()) return { off: "board" };
-    const { gate, homes } = this.reads, now = gate.look(), by = new Map(now.on.map((d) => [d.id, d])), ctx = this.context(), order = homes.listed(now.on).map((w) => by.get(w.id)).filter(Boolean);
-    return boardsAnswer(order.filter((w) => !w.error).map((w) => ({ s: this.shelf(w, now), ctx })), order.filter((w) => w.error).map((w) => w.id));
+    const { gate, homes, needs } = this.reads, now = gate.look(), by = new Map(now.on.map((d) => [d.id, d])), ctx = this.context(), order = homes.listed(now.on).map((w) => by.get(w.id)).filter(Boolean);
+    const open = order.filter((w) => !w.error), marks = this.marks(open, now, needs);
+    return boardsAnswer(open.map((w) => ({ s: { ...this.shelf(w, now), marks: marks.get(w.id) }, ctx })), order.filter((w) => w.error).map((w) => w.id), { away });
+  }
+  // By workspace and card name, what a finish column's card can be asked (away.js), and whether it's hidden now.
+  marks(on, now, needs) {
+    const rows = on.flatMap((w) => needs.cardRows(w, now)), v = needs.away.view({ review: rows }, on), shown = new Set(v.shown.review), out = new Map();
+    for (const item of rows) {
+      const t = needs.mark("review", item), name = path.basename(item.file, ".md");
+      if (!out.has(item.workspace)) out.set(item.workspace, new Map());
+      out.get(item.workspace).set(name, { ...t, away: !shown.has(item) });
+    }
+    return out;
   }
 
   // The folder is there: true, false, or null when a disk doesn't answer.

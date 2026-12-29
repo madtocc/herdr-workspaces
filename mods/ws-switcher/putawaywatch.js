@@ -5,7 +5,7 @@
 
 import {
   LOG_FILE, BELL_KEY, CHANGED_KEY, emptyState, readState, write, withLines, bellMarks, laterMarks,
-  lookAtCards, lookAtSpecs, overAllow, overPrs,
+  lookAtCards, lookAtSpecs, overAllow, overPrs, listTimes, writtenSince,
 } from "./putawayfacts.js";
 import { specItems, cardNow, cardKey, cardFiles, CARDS_SH, finishOf } from "./inboxfacts.js";
 
@@ -59,8 +59,10 @@ export class PutAway {
     if (now - this.lookAt >= LOOK_MS) {
       this.lookAt = now;
       lines.push(...await this.cards(now));
-      lines.push(...overAllow(this.state, this.shared("workspaces.automations") ?? {}, this.shared("workspaces.automations.global") ?? [], now));
-      lines.push(...overPrs(this.state, this.shared("workspaces.prs") ?? {}, NEEDS, now));
+      // A window starts with the lists kept from when Herdr was last open: only ones newer than what was put away count.
+      const times = listTimes(this.shared), since = (section) => (m) => writtenSince(times, section, m);
+      lines.push(...overAllow(this.state, this.shared("workspaces.automations") ?? {}, this.shared("workspaces.automations.global") ?? [], now, since("allow")));
+      lines.push(...overPrs(this.state, this.shared("workspaces.prs") ?? {}, NEEDS, now, since("prs")));
     }
     const specs = this.shared("workspaces.specs.changed")?.at ?? null;
     if (specs !== this.specsSeen || now - this.specsAt >= SPECS_MS) {

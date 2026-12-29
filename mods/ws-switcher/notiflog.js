@@ -41,7 +41,7 @@ import { home, readTextFile, writeTextFile, shared, setShared, agents, terminals
 import { exec } from "./posix.js";
 import {
   NOTIF_FILE, ACT_KEY, PUSH_KEY, STORE_KEY, BADGE_KEY, emptyStore, parseStore, pruneStore, mergeStore, markRead, markAllRead,
-  dismissItem, clearRead, appendEvent, forgetEpisodes, classifyToast, buildItems, badgeOf, hasMultiWs, panelHeight, drainQueue,
+  dismissItem, clearRead, takeCloses, appendEvent, forgetEpisodes, classifyToast, buildItems, badgeOf, hasMultiWs, panelHeight, drainQueue,
   newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY, HANDS_KEY,
 } from "./notif.js";
 import { parseUsage, usageNote } from "./vaultfacts.js";
@@ -51,7 +51,7 @@ import {
   QUOTE_LOOK_MS, FULL_MS, QUOTES_KEY, fingerprint, underHome, cksumMark, watchedSpecs, goneQuotesOf, watchFilesOf, syncQuoteEvents, quotesShared,
 } from "./tellfacts.js";
 import { PutAway } from "./putawaywatch.js";
-import { bellShown } from "./putawayfacts.js";
+import { bellShown, closes } from "./putawayfacts.js";
 
 // A workspace whose specs couldn't be read (herdr-ws-spec failed) is asked again after this long.
 export const QUOTE_FAIL_MS = 3 * 60e3;
@@ -332,6 +332,9 @@ export class NotifLog {
     if (this.role().multi) this.reread(now);
     if (!checking()) this.away.tick(now, this.leads());
     const off = !on();
+    // What a phone closed (an agent's question, a run) is closed here as well while it's still asked. In every window:
+    // one that doesn't lead keeps a mark of its own that was taken, which merging never takes away.
+    this.heed(now);
     // What a read or dismissed row was about is over (an agent working again, a run's question
     // answered, a pull request fixed, a waiting agent's tab changed since): its next time is news.
     const fresh = forgetEpisodes(this.store, agents(), {
@@ -353,6 +356,15 @@ export class NotifLog {
       this.save();
     }
     this.publish(items);
+  }
+
+  heed(now) {
+    const closed = closes(this.away.state, now);
+    if (!Object.keys(closed).length) return;
+    const core = new Map(terminals().map((t) => [String(t.address), t]));
+    const terminal = (id) => { const t = core.get(id); return t ? { since: typeof t.status_ms === "number" ? t.status_ms : null, turn: t.turn } : null; };
+    const took = takeCloses(this.store, closed, { terminal, runs: shared("workspaces.automation.runs") ?? [] });
+    if (took !== this.store) { this.store = took; this.save(); }
   }
 
   // This window reads usage, reviews and quotes (no other window open, or it leads).

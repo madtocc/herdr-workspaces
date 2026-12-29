@@ -2,6 +2,8 @@
 // decisions to answer, runs that failed or need the person, and agents that have been done for a minute while nobody looked.
 // One rule with Needs you: it's all taken from needs.js, so what's in a workspace that's off or was closed in the bell isn't here.
 // Only when an agent counts as done is told apart here, because Needs you shows that at once and a phone rings for it later.
+// What's put away in Needs you is apart too (hidden): it's sent to no phone, but what rang for it is kept, so that one the person
+// brings back stands again without ringing. `anew`: when a Not now on it ended because it changed, then it rings once more.
 //
 // It's asked right before each message is sealed, so nothing in it is waited for. The only things remembered are who started whom
 // and which helpers were at work at the last look, because an ended terminal says neither.
@@ -25,28 +27,36 @@ const questionsOf = (text) => F.parseSpec(text).open.filter((q) => !q.answer).sl
 export class AlertItems {
   constructor({ reads }) { Object.assign(this, { reads, up: new Map(), busy: new Map() }); }
 
-  // on: the workspaces that are on, as gate.look() says at this moment; now: ms. Answers { items, unread, again }. unread: the
+  // on: the workspaces that are on, as gate.look() says at this moment; now: ms. Answers { items, hidden, unread, again }. unread: the
   // workspaces whose specs and decisions aren't known now. again: when the next agent will have been done for a minute, or
   // is no longer one that has just started, or null.
   items(on, now) {
-    const { needs, papers, sessions } = this.reads, { waits, finished } = needs.waiting(on), { ran, runs } = needs.bell(on, waits);
+    const { needs, papers, sessions } = this.reads, { waits, finished, off } = needs.waiting(on), { ran, runs, off: offBell } = needs.bell(on, waits);
     const names = new Map(on.map((w) => [w.id, w.name])), records = new Map(on.flatMap((w) => (sessions.by.get(w.id) ?? []).map((r) => [nameOf(r.id, r.made), r])));
     const item = (kind, what, is, x, more) => ({ key: `${what} ${x.ws}/${x.id}`, kind, what, is, ws: x.ws, place: names.get(x.ws), name: x.title, since: x.since ?? null, turn: 0, sign: null, ...more });
-    const items = [];
+    const items = [], hidden = [];
     let early = null;
+    const anew = (ws, key) => { const at = needs.away.anew(ws, key); return at === null ? {} : { anew: at }; };
+    const paper = (x) => {
+      const more = anew(x.ws, `${x.kind === "decision" ? "decision" : "spec"}:${x.id}`);
+      if (x.kind === "questions") return item("specs", "spec", "questions", x, { count: x.n, to: { kind: "round", ws: x.ws, item: x.id }, qs: this.questions(on, x), ...more });
+      return item("specs", x.kind, "accept", x, { to: { kind: "item", of: x.kind, ws: x.ws, item: x.id }, sign: x.since == null ? null : String(x.since), ...more });
+    };
+    const run = (x) => {
+      const is = FAILED.includes(x.status) ? "failed" : ASKS.includes(x.status) ? "asks" : null;
+      return is ? item("runs", "run", is, { ...x, title: x.name }, { ...this.ofRun(x), to: { kind: "needs" }, ...(x.thing && anew(x.ws, x.thing)) }) : null;
+    };
     for (const x of waits) {
       if (x.kind === "agent" && this.isEarly(x, now)) early = Math.min(early ?? Infinity, x.made + EARLY);
       else if (x.kind === "agent") { const r = records.get(nameOf(x.id, x.made)), is = r?.state === "error" ? "failed" : r?.state === "asks" || x.ask ? "asks" : null; if (is && r) items.push(this.agent(item, "asks", is, x, r, is === "failed" ? String(r.since) : null, r.ask === "trust")); }
-      else if (x.kind === "questions") items.push(item("specs", "spec", "questions", x, { count: x.n, to: { kind: "round", ws: x.ws, item: x.id }, qs: this.questions(on, x) }));
-      else items.push(item("specs", x.kind, "accept", x, { to: { kind: "item", of: x.kind, ws: x.ws, item: x.id }, sign: x.since == null ? null : String(x.since) }));
+      else items.push(paper(x));
     }
-    for (const x of ran) {
-      const is = FAILED.includes(x.status) ? "failed" : ASKS.includes(x.status) ? "asks" : null;
-      if (is) items.push(item("runs", "run", is, { ...x, title: x.name }, { ...this.ofRun(x), to: { kind: "needs" } }));
-    }
+    for (const x of off) hidden.push(paper(x));
+    for (const x of ran) { const one = run(x); if (one) items.push(one); }
+    for (const x of offBell.ran) { const one = run(x); if (one) hidden.push(one); }
     const { done, again } = this.done(on, now, finished, ran, runs);
     for (const [x, r] of done) items.push(this.agent(item, "done", "done", x, r, String(r.turn)));
-    return { items, unread: on.filter((w) => !papers.isRead(w.id)).map((w) => w.id), again: early === null ? again : Math.min(early, again ?? Infinity) };
+    return { items, hidden, unread: on.filter((w) => !papers.isRead(w.id)).map((w) => w.id), again: early === null ? again : Math.min(early, again ?? Infinity) };
   }
   isEarly(x, now) { return Boolean(startOf(this.reads.engine.terminals.get(x.id)?.labels)) && now >= x.made && now - x.made < EARLY; }
 

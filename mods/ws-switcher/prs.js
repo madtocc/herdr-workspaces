@@ -31,6 +31,7 @@
 
 import { agents, terminals, shared, setShared, readTextFile, writeTextFile, hc, notify, home } from "herdr";
 import { exec } from "./posix.js";
+import { LIST_AT, nextListTime } from "./putawayfacts.js";
 import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
 import { FIELDS, BRANCH_FIELDS, clean, parsePr, repoOfRemote, facts, chip, staleOf, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent, branchPr, mergedToast } from "./prfacts.js";
@@ -227,6 +228,9 @@ export class PrWatcher {
       out[t.key] = { ...chip(e.f, stale), folder: e.folder ?? null, ...who, waking: Boolean(e.queue?.length) };
     }
     if (JSON.stringify(out) !== JSON.stringify(shared("workspaces.prs") ?? null)) setShared("workspaces.prs", out);
+    // When this one wrote the list (putawayfacts.js listTimes), as automations.js publish().
+    const wrote = JSON.stringify(out);
+    if (this.loaded && wrote !== this.wrote) { this.wrote = wrote; setShared(LIST_AT.prs, nextListTime(shared(LIST_AT.prs))); }
   }
 
   // Every 500ms, from the switcher's timer.

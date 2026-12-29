@@ -13,6 +13,7 @@ import path from "node:path";
 import { masterOn, parseDecision, parseJsonc, parseSpec } from "../specfacts.js";
 import { agentDismissals } from "../inboxfacts.js";
 import { NOTIF_FILE } from "../notif.js";
+import { LOG_FILE } from "../putawayfacts.js";
 
 const QUIET = 300;     // ms without a change in a workspace's files before they're looked at
 const MOST = 1000;     // but no longer than this after the first one
@@ -100,7 +101,7 @@ export class Awake {
     const { home, appHome, needs } = this.reads, alive = needs.alive(), of = (f) => stampOf(f) ?? "none";
     return {
       options: of(`${home}/.herdr/phone/options.json`), settings: of(`${home}/.herdr/settings.jsonc`),
-      rest: [of(`${home}/${NOTIF_FILE}`), of(`${home}/.herdr/runner/state.json`), of(`${home}/.herdr/runner/switch`), alive, alive || of(`${appHome}/shared.json`)].join(),
+      rest: [of(`${home}/${NOTIF_FILE}`), of(`${home}/${LOG_FILE}`), of(`${home}/.herdr/runner/state.json`), of(`${home}/.herdr/runner/switch`), alive, alive || of(`${appHome}/shared.json`)].join(),
     };
   }
   masterNow() { try { return masterOn(fs.readFileSync(`${this.reads.home}/.herdr/settings.jsonc`, "utf8")); } catch { return false; } }
@@ -243,10 +244,10 @@ export class Awake {
     return true;
   }
   // All that waits but the agents, whose word is guard.js': what Needs you says of it, which workspaces are on and read, and
-  // what of the agents was put away in the bell.
+  // what of the agents was put away in the bell, also by a phone.
   word(answer = null) {
     const { gate, needs, papers } = this.reads, { on } = gate.look(), a = answer ?? needs.answer(on);
-    return JSON.stringify([on.map((w) => [w.id, papers.isRead(w.id)]), agentDismissals(needs.store().dismissed), a.waits.filter((x) => x.kind !== "agent").map((x) => [x.kind, x.ws, x.id, x.since, x.n]), a.rest.runs, a.rest.allow]);
+    return JSON.stringify([on.map((w) => [w.id, papers.isRead(w.id)]), agentDismissals(needs.counted().dismissed), a.waits.filter((x) => x.kind !== "agent").map((x) => [x.kind, x.ws, x.id, x.since, x.n]), a.rest.runs, a.rest.allow, a.away?.n]);
   }
   // Something may be different. answer: what needs.js just said, with a phone there.
   compare(answer = null) {

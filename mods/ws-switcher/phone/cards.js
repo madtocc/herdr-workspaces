@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { cardFromText, split } from "../boardplan.js";
-import { cardHead, headField, wholeTryOf } from "../inboxfacts.js";
+import { cardHead, headField, reviewItem, wholeTryOf } from "../inboxfacts.js";
 import { trySum } from "./boardrows.js";
 
 const AGAIN = 60000;             // a folder is listed again this often, whatever the watch said
@@ -16,13 +16,14 @@ export const TEXT = 128 * 1024;  // of a card's text a phone gets at most this m
 
 const AROUND = 2;                // a card's text has a line break before and after it (cardfields.js withFields): they don't count, so what a phone could save it can change
 // A card's file as it's kept: { name (without .md), dot (its name begins with one: no card of the board), card (cardFromText), waits
-// (its status as Needs you reads it), tries (wholeTryOf), text (below the front matter, LF), size (that text's bytes), whole, sum
+// (its status as Needs you reads it), row (its row in Needs you, for whatever status it has; needs.js gives it a workspace), tries (wholeTryOf), text (below the front matter, LF), size (that text's bytes), whole, sum
 // (of the file), utf8 }.
 export function entryOf(name, file, bytes) {
   const raw = bytes.toString("utf8"), all = split(raw).body.replace(/\r\n/g, "\n"), size = Buffer.byteLength(all), whole = size <= TEXT + AROUND;
   const text = !whole ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Buffer.from(all).subarray(0, TEXT), { stream: true }) : all; // no half a sign at the end
+  const waits = String(headField(cardHead(raw).head, "status") ?? "").toLowerCase();
   return {
-    name: name.slice(0, -3), dot: name.startsWith("."), card: cardFromText(raw, name, file), waits: String(headField(cardHead(raw).head, "status") ?? "").toLowerCase(),
+    name: name.slice(0, -3), dot: name.startsWith("."), card: cardFromText(raw, name, file), waits, row: waits ? reviewItem("", name, file, raw, waits) : null,
     tries: whole ? wholeTryOf(all) : cutTry(wholeTryOf(all)), text, size, whole, sum: crypto.createHash("sha256").update(bytes).digest("hex"), utf8: Buffer.from(raw).equals(bytes),
   };
 }

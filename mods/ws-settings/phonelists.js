@@ -102,6 +102,10 @@ function didWords(e, whole = false) {
         default: return null;
       }
     }
+    case "put_away": case "brought_back": {
+      const some = e.all ? "a workspace's items" : quote(on, whole);
+      return e.what === "brought_back" ? `Brought back ${some}` : e.how === "archive" ? `Archived ${some}` : `Put away ${some} for now`;
+    }
     case "card_new": return `Added the card ${card}`;
     case "card_set": return `Changed the card ${card}`;
     case "card_move": return `Moved the card ${card}`;

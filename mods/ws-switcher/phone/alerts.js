@@ -20,6 +20,7 @@ import { onList } from "./book.js";
 import { no } from "./homes.js";
 import { oneLook } from "./onelook.js";
 import { NOTIF_FILE } from "../notif.js";
+import { LOG_FILE } from "../putawayfacts.js";
 
 const GATHER = 2000;       // from the first change until it's planned: what comes meanwhile goes in one message
 const READING = 3000;      // how long one try to read the words of a question may take
@@ -240,9 +241,12 @@ export class Alerts {
     const keys = new Set(found.items.map((x) => x.key));
     for (const [key, w] of this.words) if (!keys.has(key)) { w.end(); this.words.delete(key); }
     const all = found.items.map((x) => { const ask = this.words.get(x.key)?.ask ?? null; return asksOf(x) ? { ...x, sign: ask?.q ?? null, ...(ask && { ask }) } : x; });
+    // What's put away is marked too: brought back it isn't new, and a phone that got it new hasn't rung for it.
+    const put = new Set((found.hidden ?? []).map((x) => x.key));
     // A run's mark is kept for days, but not over its workspace being switched off: on again, what waits there is new.
     const ons = new Set(this.reads.gate.look().on.map((w) => whose(w.id))), known = Object.fromEntries(Object.entries(this.s.marks).filter(([, m]) => m.kind !== "runs" || ons.has(m.w)));
-    const { marks, items, held = [] } = mark(known, all, this.now(), this.answered, this.marked !== this.gaps, found.unread), was = JSON.stringify(this.items.map((x) => [x.k, x.v]));
+    const marked = mark(known, [...all, ...(found.hidden ?? [])], this.now(), this.answered, this.marked !== this.gaps, found.unread), { marks, held = [] } = marked, was = JSON.stringify(this.items.map((x) => [x.k, x.v]));
+    const items = marked.items.filter((x) => !put.has(x.key)), away = marked.items.filter((x) => put.has(x.key));
     if (this.guarded) this.marked = gaps; // else nobody hears what comes after this look
     this.answered = new Set();
     this.items = items;
@@ -252,7 +256,8 @@ export class Alerts {
     const phones = Object.fromEntries(Object.entries(this.s.phones).map(([id, p]) => {
       const { later, ...rest } = tidy(p, marks), left = later === true ? dark : (later ?? []).filter((w) => dark.includes(w)); // turned on while nobody could tell what waits
       const is = later === true ? { ...rungAll(rest, items), c: rest.c ?? 0 } : later ? counted(rest, items.filter((x) => x.kind === "specs" && later.includes(whose(x.ws)) && !left.includes(whose(x.ws)))) : rest;
-      return [id, left.length ? { ...is, later: left } : is];
+      const quiet = counted(is, away);
+      return [id, left.length ? { ...quiet, later: left } : quiet];
     }));
     this.save({ marks, phones }); // before anything is sent (alertfacts.js says why)
     if (was !== JSON.stringify(items.map((x) => [x.k, x.v]))) this.nudge();
@@ -473,9 +478,9 @@ export class Alerts {
     if (this.first && this.over(this.first)) { this.first = null; this.changed(); }
     if (this.over(this.files)) {
       this.files = { at: this.now() + this.times.again, set: this.now() };
-      // What no watch tells of: a workspace was switched, something was closed in the Mac's bell, a phone may have alerts again.
-      let bell = null;
-      try { const s = fs.statSync(`${this.home}/${NOTIF_FILE}`); bell = `${s.ino} ${s.size} ${s.mtimeMs}`; } catch {}
+      // What no watch tells of: a workspace was switched, something was closed in the Mac's bell or put away there, a phone may have alerts again.
+      const stamp = (f) => { try { const s = fs.statSync(`${this.home}/${f}`); return `${s.ino} ${s.size} ${s.mtimeMs}`; } catch { return null; } };
+      const bell = [stamp(NOTIF_FILE), stamp(LOG_FILE)];
       const now = this.reads.gate.look(), text = JSON.stringify([bell, now.on.map((w) => w.id), Object.keys(this.s.phones).filter((id) => this.lets(id))]);
       if (now.sure && text !== this.seen) { this.seen = text; this.changed(); }
     }

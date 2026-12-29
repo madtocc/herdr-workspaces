@@ -115,18 +115,22 @@ export function boardAnswer(s, ctx, { col, words, from, most } = {}) {
   const at = Number.isSafeInteger(from) && from > 0 ? from : 0, cards = all.slice(at, at + (Number.isSafeInteger(most) ? Math.min(Math.max(most, 1), MOST) : PAGE));
   return { state: "here", n: numberOf([s.start, s.finish, columns, said, [...rows]]), start: s.start, finish: s.finish, columns, col: one, words: said, from: at, all: at + cards.length >= all.length, count: all.length, cards };
 }
-// The answer to `boards`, but for `at`. shelves: [{ s, ctx }] in the order of the workspaces; broken: ids.
-export function boardsAnswer(shelves, broken) {
+// The answer to `boards`, but for `at`. shelves: [{ s, ctx }] in the order of the workspaces; broken: ids. A shelf's `marks`
+// (by card name: { key, was, how, away }) are of the finish column's cards, which can be put away in Needs you (away.js).
+// away: the phone asked for them: a hidden card says so and is whole; else it has no steps (`try`), so it's not among what's left to
+// try, and nothing else is told. n counts what's hidden either way, so it changes when something is hidden or brought back.
+export function boardsAnswer(shelves, broken, { away = false } = {}) {
   const boards = [], rows = [];
   for (const { s, ctx } of shelves) {
     const found = foundIn(s, ""), mine = [...new Set([s.finish, s.start])].flatMap((c) => found.get(c) ?? []);
     if (!mine.length) continue;
     const named = (col) => ({ col, name: columnLabel(col), count: found.get(col)?.length ?? 0 });
     boards.push({ ws: s.ws.id, start: named(s.start), finish: named(s.finish) });
-    rows.push(...mine.map((c) => ({ ws: s.ws.id, ...rowOf(s, c, ctx) })));
+    rows.push(...mine.map((c) => ({ ws: s.ws.id, ...rowOf(s, c, ctx), ...s.marks?.get(s.entry(c).name) })));
   }
-  const cards = rows.slice(0, MOST), more = broken.length ? { broken } : {};
-  return { n: numberOf([boards, broken, rows]), boards, ...more, cards, count: rows.length, all: cards.length === rows.length };
+  const more = broken.length ? { broken } : {}, n = numberOf([boards, broken, rows]);
+  const cards = rows.slice(0, MOST).map((r) => (away || !r.how ? r : (({ key, was, how, away: hidden, ...plain }) => (hidden ? { ...plain, try: null } : plain))(r)));
+  return { n, boards, ...more, cards, count: rows.length, all: cards.length === rows.length };
 }
 
 // --- one card ---

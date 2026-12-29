@@ -71,7 +71,7 @@ import { inboxDraw } from "./inboxlistfacts.js";
 // What's put away: the rules and the log, a byte copy of ws-switcher's.
 import {
   LOG_FILE, CHANGED_KEY, BROKEN_WHY, emptyState, readState, write as writeLog, withLines, view as putView,
-  howFor, putLines, workspaceLines, backLines, workspaceBackLines, laterMarks, lookAtCards, lookAtSpecs,
+  howFor, putLines, workspaceLines, backLines, workspaceBackLines, laterMarks, lookAtCards, lookAtSpecs, listTimes,
 } from "./putawayfacts.js";
 
 const settings = () => shared("workspaces.settings") ?? null;
@@ -177,7 +177,7 @@ export default class Inbox extends View {
     this.missed = { cards: {}, specs: {} }; // workspace -> what its last good read didn't find (putawayfacts.js lookAway); cards: { at, ids }, by MISSED_GAP
     this.overAt = 0;
     this.writingOver = false;
-    this.menu = null;         // Put away's menu: { key, section, item, rows }, as they were when it opened
+    this.menu = null;         // Put away's menu: { key, section, item, rows, listAt }, as they were when it opened
     this.menuShut = null;     // a press beside the menu just closed it: { key, at }
     this.awaySkip = false;
     this.rowSkip = false;
@@ -320,12 +320,12 @@ export default class Inbox extends View {
   }
 
   // Put away's menu on a row: the row as it is now, and its workspace's specs, decisions and cards that wait now
-  // (shown), so what changes while it's open shows again.
-  openMenu(it, sec, shown, cx) {
+  // (shown), so what changes while it's open shows again. listAt: how old the lists were that the row was drawn from.
+  openMenu(it, sec, shown, listAt, cx) {
     if (tooSoon(this.slidAt, Date.now())) return;
     this.collapse(null);
     const of = (list) => (list ?? []).filter((x) => it.workspace && x.workspace === it.workspace);
-    this.menu = { key: it.key, section: sec, item: it, rows: { specs: of(shown.specs), review: of(shown.review) } };
+    this.menu = { key: it.key, section: sec, item: it, rows: { specs: of(shown.specs), review: of(shown.review) }, listAt };
     this.handle.focus(); // Esc closes it
     cx.notify();
   }
@@ -345,7 +345,7 @@ export default class Inbox extends View {
       ask("dismiss", { item: m.key });
       return;
     }
-    this.save(putLines(m.section, m.item, how), m.key, cx);
+    this.save(putLines(m.section, m.item, how, Date.now(), m.listAt), m.key, cx);
   }
   // The menu's two for its row's whole workspace.
   putWorkspace(how, cx) {
@@ -375,7 +375,7 @@ export default class Inbox extends View {
   bellSig() {
     const b = this.bell();
     // A pull request row's hand (its line, its button) counts too.
-    return [...b.blocked, ...b.allow, ...b.prs].map((x) => `${x.key}|${x.text}|${x.detail ?? ""}|${x.bell?.handNote?.text ?? ""}|${x.bell?.hand ? 1 : 0}`).join("\n");
+    return [JSON.stringify(listTimes(shared)), ...[...b.blocked, ...b.allow, ...b.prs].map((x) => `${x.key}|${x.text}|${x.detail ?? ""}|${x.bell?.handNote?.text ?? ""}|${x.bell?.hand ? 1 : 0}`)].join("\n");
   }
 
   // The phones that were added and nobody dismissed yet.
@@ -738,8 +738,8 @@ export default class Inbox extends View {
     for (const [key, at] of this.dismissed) if (done[key] != null || now - at >= DISMISS_WAIT) this.dismissed.delete(key);
     kept.blocked = kept.blocked.filter((x) => !this.dismissed.has(x.key));
     if (!this.putRead) return { all, ids, shown: emptySections(), hidden: null, over: [] };
-    const v = putView(kept, this.putState(), { ids, all });
-    return { all, ids, shown: v.shown, hidden: v.hidden, over: v.over };
+    const listAt = listTimes(shared), v = putView(kept, this.putState(), { ids, all, listAt });
+    return { all, ids, shown: v.shown, hidden: v.hidden, over: v.over, listAt };
   }
 
   setScope(scope, cx) {
@@ -845,7 +845,7 @@ export default class Inbox extends View {
     const now = Date.now();
     const active = shared("workspaces.active") ?? null;
     const def = defOf(active);
-    const { all, ids, shown, hidden, over } = this.view();
+    const { all, ids, shown, hidden, over, listAt } = this.view();
     this.over = over; // written from the timer: a task started while rendering never gets to run
     const total = totalOf(shown);
     const reading = !this.putRead || ids.some((id) => this.readAt.cards[id] == null || this.busy.cards.has(id) && !this.cards[id] || this.busy.specs.has(id) && !this.specs[id]);
@@ -930,7 +930,7 @@ export default class Inbox extends View {
         .on_click((_e, cx) => {
           cx.stop_propagation();
           if (this.awaySkip) { this.awaySkip = false; return; }
-          if (this.menu?.key === it.key) this.closeMenu(cx); else this.openMenu(it, sec, shown, cx);
+          if (this.menu?.key === it.key) this.closeMenu(cx); else this.openMenu(it, sec, shown, listAt, cx);
         })
         .child("Put away").child(svg("mods/workspace-chrome/chevron-down.svg").size(10));
       return Popup.new(`${id}-away-popup`, button).anchor("top_right").flex_none().when(open, (el) => el.content(awayMenu()));
@@ -1096,7 +1096,7 @@ export default class Inbox extends View {
         .on_hover((h, cx) => { if (h && this.hover !== it.key) { this.hover = it.key; cx.notify(); } else if (!h && this.hover === it.key) { this.hover = null; cx.notify(); } })
         // A click beside an open menu only closes it: it doesn't also go to the row's thing.
         .on_mouse_down("left", () => { this.rowSkip = Boolean(this.menuShut) && Date.now() - this.menuShut.at < 100; })
-        .when(canPut, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openMenu(it, sec, shown, cx); }))
+        .when(canPut, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openMenu(it, sec, shown, listAt, cx); }))
         .on_click((_e, cx) => { if (this.rowSkip) { this.rowSkip = false; return; } this.jump(it, sec, cx); })
         .child(h_flex().w(10).pt(5).flex_none().justify_center().child(div().size(7).rounded(4).bg(tones[sec])))
         .child(v_flex().flex_1().min_w(0)

@@ -321,7 +321,7 @@ export class Windows {
       try { state = JSON.parse(text); } catch { return; }
       this.stateText = text;
       for (const [key, field] of STATE_KEYS) {
-        const value = state?.[field] ?? (key === "workspaces.automations.global" ? [] : key === "workspaces.automation.runs" ? [] : {});
+        const value = state?.[field] ?? (key === "workspaces.automations.global" ? [] : key === "workspaces.automation.runs" ? [] : key.endsWith(".at") ? null : {});
         if (JSON.stringify(value) !== JSON.stringify(shared(key) ?? null)) setShared(key, value);
       }
     } finally { this.stateBusy = false; }

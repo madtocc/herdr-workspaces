@@ -19,6 +19,8 @@ export const LABEL = "dev.herdr.ws-phone";
 export const START = ["presetfacts.js", "startsigned.js", "asksfacts.js", "skipfacts.js", "agentargv.js", "phonestartfacts.js", "bin/herdr-ws-once", "picfacts.js"];
 // The board's and Notes' own rules, which came later: an updater that knows of a start's files may not know of these. The same is done then.
 export const BOARD = ["boardplan.js", "cardfields.js", "buildfacts.js", "idfacts.js", "nobuildfacts.js", "parentfacts.js", "pickfacts.js", "startfacts.js", "slicefacts.js", "handfacts.js", "prfacts.js", "notesfacts.js", "shapefacts.js", "startcard.js", "treescripts.js", "cardhold.js"];
+// The rules of what's put away in Needs you, which came after those.
+export const AWAY = ["putawayfacts.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
@@ -27,7 +29,7 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
-  ...START, ...BOARD,
+  ...START, ...BOARD, ...AWAY,
   "vaultfacts.js", "vault/cli.js", "vault/base.js", "vault/run.js", "vault/use.js", "vault/store.js", "vault/broker.js", // the alerts' key out of Secrets
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.

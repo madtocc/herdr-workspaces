@@ -31,7 +31,7 @@
 
 import * as I from "../inboxfacts.js";
 import * as P from "../putawayfacts.js";
-import { buildItems, parseStore, NOTIF_FILE } from "../notif.js";
+import { buildItems, parseStore, takeCloses, NOTIF_FILE } from "../notif.js";
 import { parseJsonc } from "../specfacts.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 import { parseAgentsFile, parseState, agentsPath, statePath, needsYouItems, gapItems, belongsTo } from "../alwaysfacts.js";
@@ -189,14 +189,28 @@ function runnerState(notes) {
 // status, each in its folder's workspace, and every live terminal with its parent, for the helpers without a
 // pane. A run's terminal takes its run's tab, so the bell's rule finds the run's agent.
 function hcTerminals(runs, notes) {
-  const none = { agents: [], terminals: [] };
+  const none = { agents: [], terminals: [], listed: new Map() };
   const r = spawnSync("hc", ["ls", "--json"], { encoding: "utf8", timeout: 8000 });
   if (r.error || r.status !== 0) { notes.push("hc didn't answer, so agents aren't listed."); return none; }
   let list = [];
   try { list = JSON.parse(r.stdout)?.terminals ?? []; } catch { notes.push("hc's answer couldn't be read, so agents aren't listed."); return none; }
   const runTabs = new Map();
   for (const x of runs ?? []) if (x?.terminal && x.status === "started" && !x.closed) runTabs.set(String(x.terminal), x.tab ?? null);
-  return I.hcHelpers(list, { workspaceOf, runTabs });
+  return { ...I.hcHelpers(list, { workspaceOf, runTabs }), listed: new Map(list.map((t) => [String(t?.address), t])) };
+}
+
+// The bell's log with what a phone closed and is still asked (notif.js takeCloses), as the window will take it.
+// `hc ls` says no time of an agent's question, `hc get` does, so it's asked of the closed ones.
+function withCloses(state, store, listed, runs) {
+  const terminal = (id) => {
+    const t = listed.get(id);
+    if (!t) return null;
+    const r = spawnSync("hc", ["get", id, "--json"], { encoding: "utf8", timeout: 8000 });
+    let full = null;
+    try { full = r.status === 0 ? JSON.parse(r.stdout) : null; } catch {}
+    return { since: typeof full?.status_ms === "number" ? full.status_ms : null, turn: full?.turn ?? t.turn };
+  };
+  return takeCloses(store, P.closes(state), { terminal, runs });
 }
 
 // A workspace's waiting specs and decisions, through herdr-ws-spec (beside this file). Off or missing: none.
@@ -248,12 +262,13 @@ function main() {
   const defsAll = known.map(loadWorkspace).filter(Boolean);
   const defs = defsAll.map((w) => ({ id: w.id, name: w.name, color: w.color, root: w.root }));
   const st = runnerState(notes);
-  const { agents, terminals } = hcTerminals(st.runs, notes);
+  const { agents, terminals, listed } = hcTerminals(st.runs, notes);
   const assigned = Object.fromEntries(defs.map((d) => [d.id, d.id]));
   // The bell's log: a row dismissed there is left out here too, so the two agree. An agent's dismissal is
   // keyed by its tab, which hc doesn't know: it counts for the agent whatever its tab.
   const parsed = parseStore(read(`${HOME}/${NOTIF_FILE}`));
-  const store = { ...parsed, dismissed: I.agentDismissals(parsed.dismissed) };
+  const state = putAway();
+  const store = { ...parsed, dismissed: I.agentDismissals(withCloses(state, parsed, listed, st.runs).dismissed) };
   const mine = assistantNow(notes);
   const items = buildItems({ always: { assistant: mine?.shown }, agents, terminals, spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
   const sections = { ...I.emptySections(), ...I.bellSections(items, { runs: st.runs, prs: st.prs }) };
@@ -270,7 +285,6 @@ function main() {
     if (f.board !== false) sections.review.push(...reviewCards(w));
     sections.agents.push(...I.alwaysSection(alwaysItems(id, notes, mine), { names }));
   }
-  const state = putAway();
   if (state.broken) notes.push(`${P.BROKEN_WHY} Everything is listed.`);
   const { shown, hidden } = P.view(I.scoped(sections, ids, o.all), state, { ids, all: o.all });
   const scope = o.all ? "all" : "workspace";
