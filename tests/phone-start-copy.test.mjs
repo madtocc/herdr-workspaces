@@ -112,14 +112,20 @@ test("switched off it brings nothing and ends, and one that only misses some fil
 
 // phone-start-installer-before.js is install.js as it was before a phone could start agents, unchanged, to update with. It looks
 // twice, and once more, as the worker does each minute.
+// TEMP: a folder for the temporary ones of that alone, since other runs of these tests on this Mac make some of the same name.
+const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), "start-copy-"));
+after(() => fs.rmSync(TEMP, { recursive: true, force: true }));
 async function updatedByOneFromBefore(w) {
   const text = fs.readFileSync(new URL("./phone-start-installer-before.js", import.meta.url), "utf8").replace("./book.js", `${MODS}/ws-switcher/phone/book.js`);
   fs.writeFileSync(`${w.home}/before.mjs`, text);
   const { Updates: Before } = await import(`${w.home}/before.mjs`), u = new Before({ dir: w.dir, node: process.execPath });
-  for (let i = 0; i < 3 && !u.ready; i++) await u.look();
+  const was = process.env.TMPDIR;
+  process.env.TMPDIR = TEMP;
+  try { for (let i = 0; i < 3 && !u.ready; i++) await u.look(); }
+  finally { if (was === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = was; }
   return { ready: u.ready, why: u.why, now: fs.readlinkSync(`${w.dir}/app/current`), page: phoneView({ on: true, alive: true, now: Date.now(), home: w.home, phones: [], ui: {}, state: { trouble: { update: u.why } } }).boxes.find((b) => b.id === "update")?.body };
 }
-const temps = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("herdr-ws-phone-rest-"));
+const temps = () => fs.readdirSync(TEMP).filter((n) => n.startsWith("herdr-ws-phone-rest-"));
 
 test("an updater from before takes the first copy when the rest can be brought", async () => {
   const w = await made(), had = temps(), r = await updatedByOneFromBefore(w);
