@@ -51,6 +51,8 @@ import { CardRuns } from "./cardrun.js";
 import { SpecStarts } from "./specstart.js";
 import { Handing } from "./handing.js";
 import { Making } from "./making.js";
+import { Beside } from "./beside.js";
+import { NewWs } from "./newws.js";
 import { AgentNumbers } from "./numbers.js";
 import { Compacts } from "./compact.js";
 import { SliceBack } from "./sliceback.js";
@@ -153,6 +155,8 @@ export class Worker {
     new SpecStarts({ ...its, goesOn: this.goesOn, cards: this.cardStarts, shell: d.starting?.shell ?? os.userInfo().shell, ...d.specStarts });
     new Handing(its);
     new Making(its);
+    this.beside = new Beside(its);
+    this.newWs = new NewWs({ ...its, beside: this.beside, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now });
     this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
     new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });
@@ -181,6 +185,7 @@ export class Worker {
     this.alerts.start();
     this.decides.look();
     this.nameMac();
+    await this.newWs.start(); // before the presses that were begun are judged
     await this.settings.start();
     this.starting.look();
     this.backs.start();
@@ -221,6 +226,7 @@ export class Worker {
     const alerts = this.alerts.stop(why === "off");
     this.settings.stop();
     this.starting.stop();
+    this.newWs.stop();
     this.owes.stop();
     this.backs.stop();
     this.agentNumbers.stop();
@@ -280,6 +286,7 @@ export class Worker {
       this.wantsAwake = awake;
     }
     this.reads.look(rest);
+    if (!rest) this.beside.look();
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
     this.owes.look();

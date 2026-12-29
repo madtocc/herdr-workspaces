@@ -7,7 +7,8 @@
 //                 never having been written. off: what it last said, for repairing it. marks: of each one that's off, what
 //                 its workspace.jsonc last said of its folders, so that it stays off under another folder name, and `had`:
 //                 every folder it had since it was switched off and doesn't name any more, or by where it really was, and
-//                 the names of those in its root. All of it is gone once it's switched on.
+//                 the names of those in its root. `folders`: the numbers on the disk of its own and its listed ones, so that beside.js
+//                 knows them under another name. All of it is gone once it's switched on.
 //   switch        on | off
 //   home.json     { v: 1, on: true, router, hw, net, at, name }: the home network a phone may come in from without Tailscale.
 //                 Not there, or not to be read: none
@@ -119,10 +120,14 @@ const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name 
 // that one whose code moved along with the rename is still found. A root that's the workspace's own folder says
 // nothing: every one of that kind has it.
 const alike = (a, b) => Boolean(a && b) && ((a.root !== "" && a.mark !== "root ." && a.mark === b.mark) || fold(a.name) === fold(b.name));
-// What one that's off had before, beside what its file says now: { had }, or nothing.
+// Which folder this is, whatever it's called and wherever it lies: its number on the disk, and when it was made, because some disks give
+// a number again. numbersOf: those noted in a mark, for beside.js alone: which one is off never goes by them.
+export const numberOf = (stat) => `${stat.ino} ${stat.birthtimeNs}`;
+export const numbersOf = (m) => (texts(m?.folders) ? m.folders : []);
+// What one that's off had before, beside what its file says now: { had, folders }, each only when there's something.
 function hadBy(rec, was) {
   const at = [...new Set([...(was?.had?.at ?? []), ...(was ? [was.root, ...was.listed] : [])])].filter((p) => p.startsWith("/") && p !== rec.root && !rec.listed.includes(p)), names = was?.had?.names ?? [];
-  return at.length || names.length ? { had: { at: at.sort(), names } } : {};
+  return { ...((at.length || names.length) && { had: { at: at.sort(), names } }), ...(numbersOf(was).length && { folders: was.folders }) };
 }
 const stampOf = (file, stat) => { try { const s = stat(file, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.ctimeNs} ${s.size}`; } catch (e) { return e.code; } };
 const isFolder = (file) => { try { return fs.lstatSync(file).isDirectory(); } catch { return false; } };
@@ -260,14 +265,15 @@ export class Book {
     if (!later) options();
   }
 
-  // What homes.js saw of those that are off, by their marks' names: { at: folders, names }. It's added to their marks. Only
-  // when nobody else holds the lock, and never where no mark is.
+  // What homes.js saw of those that are off, by their marks' names: { at: folders, names }, and beside.js: { folders: their numbers }.
+  // It's added to their marks. Only when nobody else holds the lock, and never where no mark is.
   keep(found) {
     locked(this.lock, () => {
       const s = this.switchedNow();
       let more = false;
-      for (const [k, { at, names }] of s?.off ? found : []) {
+      for (const [k, { at = [], names = [], folders = [] }] of s?.off ? found : []) {
         const m = s.marks[k], had = m?.had ?? { at: [], names: [] }, next = { at: [...new Set([...had.at, ...at])].sort(), names: [...new Set([...had.names, ...names])].sort() };
+        if (m && folders.some((n) => !numbersOf(m).includes(n))) { m.folders = [...new Set([...numbersOf(m), ...folders])].sort(); more = true; }
         if (!m || (next.at.length === had.at.length && next.names.length === had.names.length)) continue;
         m.had = next;
         more = true;
@@ -322,6 +328,15 @@ export class Book {
       else if (was) marks[k] = cur ? { ...was, seen } : was;
     }
     return { off: out, unread, marks, added: out.length > off.length };
+  }
+  // For one that isn't there yet (newws.js): whether follow() would take it for one that's off under another folder name, now or once that
+  // one is gone. So it's the same answer whether that one is there, renamed, deleted or its file can't be read. rec: as in present().
+  // Only reads. Throws while the files don't say what's off.
+  takenForOff(rec) {
+    const j = this.kept(), s = this.switchedNow();
+    if (!j || (s && !s.off)) throw Object.assign(new Error("what's off can't be read"), { unread: true });
+    const off = j.off ?? [];
+    return [...off.map((id) => s?.marks[fold(id)]), ...Object.values(this.follow(off).marks)].some((m) => alike(rec, m));
   }
   // next: { awake }, { loose } or { ws, on } (one workspace's switch). all(): every workspace folder there is. A file that can't be
   // read gets them all as off first, and what was off before, so no write switches one on that nobody pressed.
