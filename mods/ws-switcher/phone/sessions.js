@@ -243,7 +243,7 @@ export class Sessions {
       // A bottom panel terminal can carry a space of another workspace: that one's name and tab stay here.
       const s = label && p.space(label) === ws ? names.get(label) : null;
       if (!projects.has(key)) projects.set(key, [this.homes.project(t.folder, def.get(ws), now.all), this.homes.shown(t.folder, def.get(ws), now.all)]);
-      by.get(ws).push(record(t, { space: s?.name || named.get(`${ws} ${label}`) || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), how: this.engine.how(t), parent: where.has(t.parent) ? t.parent : null, seat: phoneNamed(t.labels) ? seatOf(t, spaces ?? [], (x) => p.space(x.id) === ws) : {}, more: this.more(t) }));
+      by.get(ws).push(record(t, { space: s?.name || named.get(`${ws} ${label}`) || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), how: this.engine.how(t), parent: where.has(t.parent) ? t.parent : null, seat: phoneNamed(t.labels) ? seatOf(t, spaces ?? [], (x) => p.space(x.id) === ws) : {}, more: this.more(t, now) }));
     }
     this.by = by;
     this.where = where;

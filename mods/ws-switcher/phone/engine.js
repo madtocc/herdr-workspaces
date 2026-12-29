@@ -3,11 +3,13 @@
 // listens on is an answer: it isn't running.
 //
 // Two connections, while a phone is there and for a moment each minute (reads.js glance()): one hears every change, one asks. Of each terminal only what's named in
-// keep() stays in memory: the engine sends whole command lines, and they go no further than this file.
+// keep() stays in memory: the engine sends whole command lines, and they go no further than this file and neverfacts.js, which keeps none.
 
 import fs from "node:fs";
 import net from "node:net";
+import crypto from "node:crypto";
 import { startOf } from "../phonestartfacts.js";
+import { AGENTS, atStart, bySettings, canForbid, forbidden, isFirst, plain, saidBy, wordsGone } from "./neverfacts.js";
 import { atShell } from "../handfacts.js";
 
 const ASKS = ["hello", "events.subscribe", "terminal.list", "terminal.read", "doc.get"]; // nothing else is ever sent
@@ -16,6 +18,7 @@ const SILENT = 40000;    // it sends a heartbeat every 15 seconds
 const FRESH = 30000;     // where a program stands isn't always told as a change, so the list is read again this often
 const FADES = 5000;      // how long a removed one is still known
 const LONG = 64 * 1024 * 1024;
+const PROGRAMS = 8;      // of one terminal's agents, how many are remembered: one may start another in front of itself
 const PASSES = 2000;     // Antigravity says "Sign in required" for a moment at each start: it counts once it has stood this long
 
 // Where the engine listens, as hc finds it (runner/herdr.js coreSocketPath()). In a home that isn't the account's own only
@@ -33,10 +36,6 @@ export function socketOf(place, env = process.env) {
 
 const str = (v) => (typeof v === "string" ? v : "");
 const num = (v) => (Number.isFinite(v) ? v : null);
-// The agents a terminal may hold, by the name their program has. One says what it does only once it's up: until then, while
-// it asks whether to trust a folder, its program is all that tells. The last two start one.
-const AGENTS = new Set(["claude", "claude-code", "codex", "agy", "antigravity", "pi", "pig", "grok", "opencode", "cursor-agent", "agent", "copilot", "amp", "goose", "gemini", "kimi", "kiro-cli", "qodercli", "hermes", "crush", "omp", "dsh-tui", "herdr-ws-agent", "herdr-ws-resume"]);
-const plain = (f) => str(f).split("/").at(-1).replace(/\.(js|mjs|cjs|py)$/, "").toLowerCase();
 // An agent among these words of a command line, or null.
 export const agentIn = (words) => words.map(plain).find((n) => AGENTS.has(n)) ?? null;
 const coderOf = (f) => agentIn([f?.name, ...(Array.isArray(f?.argv) ? f.argv.slice(0, 2) : [])]);
@@ -69,7 +68,7 @@ export function howOf(t, seen = null) {
 const trustIn = (records) => records?.["startup/trust"]?.state === "blocked";
 // What's kept of a terminal. pid, size, front (the number of the program in front) and coder (an agent it is) are for the worker alone: sessions.js
 // makes a phone's record field by field, without them. trust: Codex's own word that it asks about its folder. starts: the agent a phone started.
-// dies: it ends with the one that started it.
+// dies: it ends with the one that started it. shows() adds never: true, or nothing at all: its agent was started to never ask.
 export function keep(t) {
   return {
     pid: num(t.pid), size: [num(t.cols), num(t.rows)], front: num(t.foreground?.pid), coder: coderOf(t.foreground),
@@ -95,8 +94,11 @@ function panesOf(root) {
 export class Engine {
   // socket(): its path, or null. onChange(): something is different, asked for at most every 150 ms. titles(): whether a title
   // alone is something: a working agent turns its own each second, and with no phone there nobody reads it.
-  constructor({ socket, onChange = () => {}, titles = () => true, log = () => {} }) {
-    Object.assign(this, { socket, onChange, titles, log, wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [], told: new Map(), blocked: new Map(), begun: new Map(), era: 0 });
+  // home: whose settings an agent reads. mayRead(t): whether they may be read for that terminal now. opens(t, folder, above): whether those in that folder
+  // may, as neverfacts.js mayOpen(). signed(phone, act, ws): whether the text of that
+  // start says that its agent never asks (worker.js). first: neverfacts.js isFirst(), or a test's own.
+  constructor({ socket, home = null, mayRead = () => false, opens = async () => false, signed = () => false, first = isFirst, onChange = () => {}, titles = () => true, log = () => {} }) {
+    Object.assign(this, { socket, home, mayRead, opens, signed, first, onChange, titles, log, programs: new Map(), key: crypto.randomBytes(32), wanted: false, state: null, terminals: new Map(), spaces: null, hear: null, ask: null, waits: [], told: new Map(), blocked: new Map(), begun: new Map(), era: 0 });
   }
 
   start() {
@@ -106,7 +108,8 @@ export class Engine {
     this.clock = setInterval(() => {
       if (!this.hear) return this.connect();
       if (Date.now() - this.heardAt > SILENT) return this.lost(this.state === "unknown" ? "unknown" : "not-running");
-      if (this.state === "running" && Date.now() - this.listedAt > FRESH) this.list();
+      if (this.state !== "running") return;
+      if (Date.now() - this.listedAt > FRESH) this.list(); else if (this.due()) this.words();
     }, AGAIN);
   }
   stop() {
@@ -160,10 +163,66 @@ export class Engine {
     this.set(state);
   }
 
+  // --- "it was started to never ask" ---
+
+  // An agent's program came to the front, or is listed there: what its words say of it, and what only a look at its settings tells: that they say so, or
+  // that they forbid what its words say. Its words stay in here: of them a sum under a key that ends with this process tells whether it's still the same
+  // program, and of which agent they said it (who). line: what its terminal was started with, where that came along.
+  judge(t, argv, line) {
+    const had = (this.programs.get(t.id) ?? []).filter((p) => p.made === t.made), { front, coder, made } = t;
+    if (!t.live || onlyShell(t, t.status?.state)) this.programs.delete(t.id); // the agent that was there has ended
+    else if (coder && front) {
+      const sum = crypto.createHmac("sha256", this.key).update(JSON.stringify(argv ?? null)).digest("hex"), gone = wordsGone(argv);
+      let p = had.find((x) => x.front === front);
+      // One that wrote over its words is the same program, and keeps what was known of it.
+      if (p && (p.sum === sum || (gone && sameAgent(p.coder, coder)))) p.sum = sum;
+      else { const who = saidBy(argv), never = who !== null && !canForbid(who); p = { made, front, coder, sum, who, never, due: !never && !t.id.includes("/") }; } // one with a / is on another machine
+      this.programs.set(t.id, [...had.filter((x) => x.front !== front), p].slice(-PROGRAMS));
+      if (p.due && (p.who || !gone || line) && this.mayRead(t)) { p.due = false; this.reads(t, p, argv, line); }
+    } else if (had.length) this.programs.set(t.id, had); else this.programs.delete(t.id);
+    this.shows(t);
+  }
+  // Read once for each program, and nothing waits for it. Where it can't be told yet whether a folder opens, the clock asks again.
+  async reads(t, p, argv, line) {
+    const s = startOf(t.labels), { made, front, pid, began } = t, { home } = this;
+    let late = false;
+    const may = async (at, above) => { const is = await this.opens(t, at, above); if (is === undefined) late = true; return is ?? false; };
+    const never = async (who, words, folder) => (who ? !(await forbidden(who, { home, folder, may })) : bySettings(words, { home, folder, made, may }));
+    try {
+      p.never = await never(p.who, argv, front === pid ? began : t.folder);
+      // Its words are gone, but it's what a phone started and signed for: then by the line of that start.
+      if (!p.who && wordsGone(argv) && s && this.signed(s.phone, s.act, s.ws) === true && await this.first({ pid, front })) { const { who, words } = atStart(line); p.never = await never(who, words, began); }
+    } catch { this.log("whether an agent asks: it can't be told"); }
+    p.due = late && !p.never;
+    const now = this.terminals.get(t.id);
+    if (p.never && now && this.programs.get(t.id)?.includes(p)) { this.shows(now); this.tell(); }
+  }
+  // The words of those that wait for that look, which aren't here any more. Nothing else is taken from this list: it comes on another connection than the
+  // changes, so it may be older than a title or a state that was heard.
+  async words() {
+    if (this.listing || !this.ask) return;
+    this.listing = true;
+    try {
+      for (const r of (await this.ask.call("terminal.list", {}))?.terminals ?? []) {
+        const t = this.terminals.get(r?.address);
+        if (t && t.made === r.created_ms && t.front !== null && t.front === r.foreground?.pid) this.judge(t, r.foreground.argv, r.argv ?? []);
+      }
+    } catch {} finally { this.listing = false; }
+  }
+  // Whether one waits for that look and may have it now.
+  due() { return [...this.terminals.values()].some((t) => t.live && this.programs.get(t.id)?.some((p) => p.due && p.front === t.front) && this.mayRead(t)); }
+  // The mark goes with the agent that the terminal is said to hold: a tool of it that's in front for a moment takes neither away.
+  shows(t) {
+    const all = this.programs.get(t.id) ?? [], app = str(t.status?.state && t.status.app), of = (p) => !app || sameAgent(p.coder, app);
+    const p = t.live && (app || t.coder) ? all.find((x) => x.front === t.front && of(x)) ?? (app ? all.findLast(of) : null) : null;
+    if (p?.never) t.never = true; else delete t.never;
+  }
+
   // A removed one stays known as ended for a moment, with where it was last: what's still on its way to a phone is judged by
   // that (sessions.js at()).
   fades(t) {
     Object.assign(t, { live: false, gone: true });
+    this.judge(t);
     setTimeout(() => { if (this.terminals.get(t.id)?.gone) { this.terminals.delete(t.id); this.tell(); } }, FADES).unref();
   }
 
@@ -226,10 +285,14 @@ export class Engine {
     }
   }
 
+  // A list of the engine's, as [what's kept of one, the words of the program in front, the line it was started with]: those two are for judge() alone.
+  kept(list) { return (Array.isArray(list) ? list : []).map((t) => [keep(t), t.foreground?.argv, t.argv ?? []]).filter(([t]) => t.id); }
   take(list) {
     this.listedAt = Date.now();
-    this.terminals = new Map((Array.isArray(list) ? list : []).map(keep).filter((t) => t.id).map((t) => [t.id, t]));
-    for (const t of this.terminals.values()) this.reported(t);
+    const all = this.kept(list);
+    this.terminals = new Map(all.map(([t]) => [t.id, t]));
+    for (const id of this.programs.keys()) if (!this.terminals.has(id)) this.programs.delete(id);
+    for (const [t, ...words] of all) { this.reported(t); this.judge(t, ...words); }
     this.tell();
   }
   // The live ones again. Those that ended stay known, because a helper's place may come from its parent.
@@ -239,10 +302,11 @@ export class Engine {
     try {
       const r = await this.ask.call("terminal.list", {});
       if (!this.ask || !Array.isArray(r?.terminals)) return;
-      const live = new Map(r.terminals.map(keep).map((t) => [t.id, t]));
+      const all = this.kept(r.terminals), live = new Map(all.map(([t]) => [t.id, t]));
       this.listedAt = Date.now();
       this.terminals = new Map([...[...this.terminals].map(([id, t]) => [id, live.has(id) ? live.get(id) : { ...t, live: false }]), ...live]);
-      for (const t of live.values()) this.reported(t);
+      for (const [t, ...words] of all) { this.reported(t); this.judge(t, ...words); }
+      for (const t of this.terminals.values()) if (!t.live) this.judge(t);
       this.tell();
     } catch {} finally { this.listing = false; }
   }
@@ -262,20 +326,22 @@ export class Engine {
     }
   }
 
+  comes(record) { for (const [t, ...words] of this.kept([record])) { this.terminals.set(t.id, t); this.judge(t, ...words); } }
+
   note(method, p) {
     if (method === "missed") { this.era++; this.take(p.terminals); this.readSpaces().catch(() => {}); return; }
     if (method !== "event") return;
     if (p.type === "doc") { if (p.data?.name === "herdr-app" && !p.machine && this.ask) this.readSpaces().catch(() => {}); return; }
     const t = this.terminals.get(p.terminal), d = p.data ?? {};
     switch (p.type) {
-      case "created": case "restarted": if (d.address) { const n = keep(d); this.terminals.set(n.id, n); } else this.list(); break;
+      case "created": case "restarted": if (d.address) this.comes(d); else this.list(); break;
       case "removed": if (t) this.fades(t); this.told.delete(p.terminal); this.blocked.delete(p.terminal); this.begun.delete(p.terminal); break;
-      case "finished": if (t) t.live = false; this.begun.delete(p.terminal); break;
-      case "status": this.told.set(p.terminal, (this.told.get(p.terminal) ?? 0) + 1); if (d.status?.state === "blocked") this.blocked.set(p.terminal, (this.blocked.get(p.terminal) ?? 0) + 1); if (t) { t.status = statusOf(d.status); t.at = num(d.status_ms); if ("records" in d) t.trust = trustIn(d.records); if (t.at !== null && !t.status?.state) this.begun.delete(t.id); this.reported(t); } break;
+      case "finished": if (t) { t.live = false; this.judge(t); } this.begun.delete(p.terminal); break;
+      case "status": this.told.set(p.terminal, (this.told.get(p.terminal) ?? 0) + 1); if (d.status?.state === "blocked") this.blocked.set(p.terminal, (this.blocked.get(p.terminal) ?? 0) + 1); if (t) { t.status = statusOf(d.status); t.at = num(d.status_ms); if ("records" in d) t.trust = trustIn(d.records); if (t.at !== null && !t.status?.state) this.begun.delete(t.id); this.reported(t); this.shows(t); } break;
       case "turn": if (t) t.turn = num(d.turn) ?? t.turn; break;
       case "title": if (t) t.title = str(d.title); if (this.titles()) break; return;
-      case "labels": if (t) t.labels = d.labels && typeof d.labels === "object" ? d.labels : {}; else if (d.record) { const n = keep(d.record); this.terminals.set(n.id, n); } break;
-      case "foreground": if (t) { const b = this.begun.get(t.id); if (b?.front === t.front && !t.coder) b.front = num(d.pid); /* it was looked at before it was known here */ t.program = str(d.name); t.front = num(d.pid); t.folder = str(d.cwd) || t.folder; t.coder = coderOf(d); } break;
+      case "labels": if (t) t.labels = d.labels && typeof d.labels === "object" ? d.labels : {}; else if (d.record) this.comes(d.record); break;
+      case "foreground": if (t) { const b = this.begun.get(t.id); if (b?.front === t.front && !t.coder) b.front = num(d.pid); /* it was looked at before it was known here */ t.program = str(d.name); t.front = num(d.pid); t.folder = str(d.cwd) || t.folder; t.coder = coderOf(d); this.judge(t, d.argv); } break;
       case "size": if (t) t.size = [num(d.cols), num(d.rows)]; return;
       case "keep": return;
       default: this.list(); // a change nobody knew of when this was written

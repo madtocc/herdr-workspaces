@@ -7,10 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { BOARD, START, Updates, install } from "../mods/ws-switcher/phone/install.js";
+import { AGENTS, BOARD, START, Updates, install } from "../mods/ws-switcher/phone/install.js";
 import { phoneView } from "../mods/ws-settings/phonefacts.js";
 
-const MODS = fileURLToPath(new URL("../mods", import.meta.url)), OTHERS = ["ws-history", "ws-new-menu"];
+const MODS = fileURLToPath(new URL("../mods", import.meta.url)), OTHERS = ["ws-history", "ws-new-menu", "ws-agents"];
 const homes = [];
 after(() => { for (const h of homes) fs.rmSync(h, { recursive: true, force: true }); });
 async function made() {
@@ -27,14 +27,14 @@ const selftest = (w) => w.run(process.execPath, `${w.at}/phone/main.js`, "--self
 
 test("a copy has what a start and what the alerts need, and works", async () => {
   const w = await made();
-  for (const n of [...START, ...BOARD, "menu/hidefacts.js", "menu/modelfacts.js", "menu/knobs.js", "history/scan.js", "vaultfacts.js", "vault/cli.js", "vault/store.js", "phone/start.js", "phone/startsig.js", "phone/picput.js", "phone/goeson.js", "phone/alerts.js", "phone/alertawake.js", "phone/guard.js"]) assert.ok(fs.existsSync(`${w.at}/${n}`), n);
+  for (const n of [...START, ...BOARD, "menu/hidefacts.js", "menu/modelfacts.js", "menu/knobs.js", "history/scan.js", ...AGENTS.map((n) => `agents/${n}`), "phone/numread.js", "vaultfacts.js", "vault/cli.js", "vault/store.js", "phone/start.js", "phone/startsig.js", "phone/picput.js", "phone/goeson.js", "phone/alerts.js", "phone/alertawake.js", "phone/guard.js"]) assert.ok(fs.existsSync(`${w.at}/${n}`), n);
   assert.equal(selftest(w).stdout.trim(), "ok");
 });
 
 test("a change of any mod it's made from is seen at the next look", async () => {
   const w = await made(), u = new Updates({ dir: w.dir, node: process.execPath }), had = u.hash(w.mod);
   assert.equal(had, w.hash);
-  for (const f of ["ws-new-menu/modelfacts.js", "ws-history/histfacts.js", "ws-switcher/asksfacts.js"]) {
+  for (const f of ["ws-new-menu/modelfacts.js", "ws-history/histfacts.js", "ws-agents/statfacts.js", "ws-switcher/asksfacts.js"]) {
     const was = u.hash(w.mod);
     fs.appendFileSync(`${w.home}/pack/${f}`, "\n// changed\n");
     assert.notEqual(u.hash(w.mod), was, f);
@@ -66,6 +66,38 @@ test("copied by an updater that knew a start's files and none of the board's, it
   assert.equal(w.run(process.execPath, `${fs.realpathSync(at)}/phone/main.js`, "--selftest").stdout.trim(), "ok");
   fs.rmSync(`${fs.realpathSync(at)}/${BOARD[0]}`);
   assert.notEqual(w.run(process.execPath, `${fs.realpathSync(at)}/phone/main.js`, "--selftest").status, 0, "one that misses only some isn't used");
+});
+
+// install.js as it is now, but for the Agents mod's list: what updates with it has none of that mod's files.
+async function knowsNoAgents(w) {
+  const text = fs.readFileSync(`${w.mod}/phone/install.js`, "utf8"), old = text.replace(', ["ws-agents", "agents", AGENTS]', "").replace("./book.js", `${MODS}/ws-switcher/phone/book.js`);
+  assert.ok(text.includes('"ws-agents"') && !old.includes('"ws-agents"'));
+  fs.writeFileSync(`${w.home}/no-agents.mjs`, old);
+  const { Updates: Last } = await import(`${w.home}/no-agents.mjs`), u = new Last({ dir: w.dir, node: process.execPath });
+  fs.appendFileSync(`${w.mod}/phone/numbers.js`, "\n// an update\n");
+  for (let i = 0; i < 3 && !u.ready; i++) await u.look();
+  return u;
+}
+test("copied by an updater that knew nothing of the Agents mod, it brings what's from there by itself", async () => {
+  const w = await made(), u = await knowsNoAgents(w), at = `${w.dir}/app/current`;
+  assert.deepEqual([u.ready, u.why, fs.existsSync(`${at}/agents`)], [true, null, false]);
+  fs.writeFileSync(`${w.dir}/switch`, "on\n");
+  const r = w.run("/bin/sh", `${w.dir}/serve`);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.ok(AGENTS.every((n) => fs.existsSync(`${at}/agents/${n}`)));
+  assert.equal(w.run(process.execPath, `${fs.realpathSync(at)}/phone/main.js`, "--selftest").stdout.trim(), "ok");
+});
+
+test("without the Agents mod a copy is whole: nothing is waited for", async () => {
+  const w = await made();
+  fs.rmSync(`${w.home}/pack/ws-agents`, { recursive: true });
+  const { hash } = await install(w.mod, w.dir), at = `${w.dir}/app/${hash}`;
+  assert.ok(!fs.existsSync(`${at}/agents`));
+  // Updated once more, so that it's known where the package is.
+  assert.equal(w.run(process.execPath, `${at}/phone/main.js`, "--selftest").stdout.trim(), "ok");
+  fs.writeFileSync(`${w.dir}/switch`, "off\n");
+  const r = w.run("/bin/sh", `${w.dir}/serve`);
+  assert.deepEqual([r.status, /the rest of this update/.test(r.stdout)], [0, false]);
 });
 
 test("switched off it brings nothing and ends, and one that only misses some files isn't used", async () => {
