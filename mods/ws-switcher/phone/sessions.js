@@ -11,6 +11,7 @@ import { howOf, passing } from "./engine.js";
 import { trusts } from "./startlook.js";
 import { startOf } from "../phonestartfacts.js";
 import { asked, givenOf, goesOf, phoneNamed } from "./namefacts.js";
+import { isShell, spaceAsked } from "./spacefacts.js";
 import { takes } from "../picfacts.js";
 import { liveDir, ASSIGNED_FILE, parseRecord, liveOf } from "../windowfacts.js";
 
@@ -41,13 +42,14 @@ function telling(title, app) {
   return !s || /^[~/]|^[A-Za-z]:\\/.test(s) || s.includes("@") || [app, NAMES[app]].some((n) => n && n.toLowerCase() === s.toLowerCase()) ? "" : s;
 }
 
-// One terminal's record. where: { space, tab }: the names a person gave them. turn above herdr.seen: finished, and nobody
-// has looked yet. folder: where it stands, from its workspace's folder on. holds: { conv, is } as a phone may know it: the
-// conversation it holds; null for a plain terminal. how: what it asks before it begins (engine.js). One that a phone started is an
-// agent from its first moment, and `begins` until it reports something. It isn't any more once its agent is gone. seat: its pane
-// as the window has it (seatOf()), for a name a phone gave it (namefacts.js). With one, `own` is what it'd be called without.
-export function record(t, { space = null, tab = null, project = null, parent = null, folder = null, holds = null, how = howOf(t), now = Date.now(), seat = {} } = {}) {
-  const s = t.status?.state && !passing(t, now) ? t.status : null, phone = startOf(t.labels);
+// One terminal's record. where: { space, tab }: the names a person gave them. turn above herdr.seen: finished, and nobody has looked yet. folder:
+// where it stands, from its workspace's folder on. holds: { conv, is } as a phone may know it: the conversation it holds; null for a plain terminal.
+// how: what it asks before it begins (engine.js). An agent that a phone started is one from its first moment, and `begins` until it reports
+// something. It isn't any more once its agent is gone. A shell that a phone started is a plain terminal like any other. seat: its pane as the window
+// has it (seatOf()), for a name a phone gave it (namefacts.js). With one, `own` is what it'd be called without.
+// more: what else is known of an agent (numbers.js); a plain terminal gets none of it.
+export function record(t, { space = null, tab = null, project = null, parent = null, folder = null, holds = null, how = howOf(t), now = Date.now(), seat = {}, more = {} } = {}) {
+  const s = t.status?.state && !passing(t, now) ? t.status : null, phone = isShell(t.labels) ? null : startOf(t.labels);
   const begins = how !== null && (!s || how === "trust") || Boolean(phone && !s && (t.at === null || t.status?.state) && (t.coder || now - t.made < STARTS));
   const agent = Boolean(s) || begins || Boolean(t.status?.state), app = s ? s.app : agent ? t.status?.app || (isLauncher(t.coder) ? null : t.coder) || t.starts || null : null;
   const label = t.labels["herdr.seen"], seen = /^\d+$/.test(label ?? "") ? Number(label) : null;
@@ -71,7 +73,7 @@ export function record(t, { space = null, tab = null, project = null, parent = n
     since: (s && t.at) || t.made, parent, space: space ? short(space, 80) : null, tab: tab ? short(tab, 80) : null,
     panel, pinned: Boolean(t.labels["herdr.pinned"]), turn: t.turn, seen,
     folder, program: short(String(t.program ?? "").split("/").at(-1), 40) || null, conv: agent ? holds?.conv ?? null : null, convIs: agent ? holds?.is ?? "unknown" : null,
-    ...(begins && { begins }), ...(agent && takes(app) && { pics: true }),
+    ...(begins && { begins }), ...(agent && takes(app) && { pics: true }), ...(agent && more),
   }, "namedBy", { value: namedBy });
 }
 
@@ -87,8 +89,9 @@ function seatOf(t, spaces, mine) {
 export class Sessions {
   // engine, homes, gate; runs(): the runner's open runs; appHome: where the window keeps shared.json. holds, ties: holds.js
   // and ties.js, which conversation a session holds and whether a phone may see it.
+  // more(t): what else an agent's record has, put there by numbers.js. It only looks up what's known, so nothing waits here.
   constructor({ engine, homes, gate, home, appHome, runs = () => [], holds = null, ties = null, log = () => {} }) {
-    Object.assign(this, { engine, homes, gate, home, appHome, runs, holds, ties, log, looked: new Map(), placed: new WeakMap(), born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, isNew: () => false, whose: new Spaces(`${home}/.herdr/phone/spaces.json`, log), stood: { spaces: new Map(), sessions: new Map() } });
+    Object.assign(this, { engine, homes, gate, home, appHome, runs, holds, ties, log, looked: new Map(), placed: new WeakMap(), born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, isNew: () => false, more: () => ({}), whose: new Spaces(`${home}/.herdr/phone/spaces.json`, log), stood: { spaces: new Map(), sessions: new Map() } });
   }
   forget() { this.kept.clear(); this.looked.clear(); this.stood.spaces.clear(); this.stood.sessions.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
   // Where a terminal stands: in a workspace that's "on" (as the switches are at `now`), "off", or in "none".
@@ -228,14 +231,19 @@ export class Sessions {
     this.placed.set(now, placed);
     if (now.sure) { this.noteSpaces(placed); this.note(placed, now); }
     const names = new Map((spaces ?? []).map((s) => [s.id, s])), projects = new Map();
-    const by = new Map([...on].map((id) => [id, []])), where = new Map();
-    for (const t of mine.values()) { const ws = t.live ? p.of(t.id) : null; if (ws && on.has(ws)) where.set(t.id, ws); }
+    const by = new Map([...on].map((id) => [id, []])), where = new Map(), named = new Map(); // named: what a phone called a space that has no name in the window yet
+    for (const t of mine.values()) {
+      const ws = t.live ? p.of(t.id) : null, ask = spaceAsked(t.labels);
+      if (!ws || !on.has(ws)) continue;
+      where.set(t.id, ws);
+      if (ask && !named.has(`${ws} ${ask.space}`)) named.set(`${ws} ${ask.space}`, ask.name);
+    }
     for (const [id, ws] of where) {
       const t = mine.get(id), label = t.labels["herdr.space"], key = `${ws}\n${t.folder}`;
       // A bottom panel terminal can carry a space of another workspace: that one's name and tab stay here.
       const s = label && p.space(label) === ws ? names.get(label) : null;
       if (!projects.has(key)) projects.set(key, [this.homes.project(t.folder, def.get(ws), now.all), this.homes.shown(t.folder, def.get(ws), now.all)]);
-      by.get(ws).push(record(t, { space: s?.name || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), how: this.engine.how(t), parent: where.has(t.parent) ? t.parent : null, seat: phoneNamed(t.labels) ? seatOf(t, spaces ?? [], (x) => p.space(x.id) === ws) : {} }));
+      by.get(ws).push(record(t, { space: s?.name || named.get(`${ws} ${label}`) || null, tab: s?.tabs.find((x) => x.id === t.labels["herdr.tab"])?.name || null, project: projects.get(key)[0], folder: projects.get(key)[1], holds: this.holding(t, now), how: this.engine.how(t), parent: where.has(t.parent) ? t.parent : null, seat: phoneNamed(t.labels) ? seatOf(t, spaces ?? [], (x) => p.space(x.id) === ws) : {}, more: this.more(t) }));
     }
     this.by = by;
     this.where = where;
@@ -247,11 +255,25 @@ export class Sessions {
     return changed;
   }
 
+  // The spaces of this workspace that a phone may start something in: [{ id, name: the window's, asked: the one a phone gave it, at: the
+  // folder it stands in, newest: when its newest session was made, or 0, own }]. own: the window gave it to this workspace. Else only a session's label
+  // names it, because the window is closed or hasn't come to it, and all that a phone started in there stands in this workspace. The one of the
+  // automations' runs is theirs alone, and another machine's is never one.
+  spacesOf(def, now = this.gate.look()) {
+    const { p, mine } = this.placing(now), maps = this.maps(Date.now(), now.isOff).maps ?? [], known = new Map((this.engine.spaces ?? []).map((s) => [s.id, s])), inside = new Map();
+    for (const t of mine.values()) { const id = t.labels["herdr.space"]; if (id && t.live && !t.labels["ws.drawer"]) inside.set(id, [...(inside.get(id) ?? []), t]); }
+    const isOwn = (id) => known.has(id) && maps.some((m) => m?.[id] === def.id) && p.space(id) === def.id;
+    const isIts = (id) => { const its = (inside.get(id) ?? []).filter((t) => startOf(t.labels)); return its.length > 0 && its.every((t) => p.of(t.id) === def.id); };
+    return [...new Set([...known.keys(), ...inside.keys()])].filter((id) => !id.includes("/")).flatMap((id) => {
+      const own = isOwn(id), its = inside.get(id) ?? [], name = known.get(id)?.name ?? "", said = own || isIts(id) ? its.map((t) => spaceAsked(t.labels)?.name).find(Boolean) ?? "" : null;
+      return said === null || (name || said) === "Automations" ? [] : [{ id, name, asked: said, at: p.folder(id), newest: Math.max(0, ...its.map((t) => t.made ?? 0)), own }];
+    });
+  }
   // Where a session that a phone starts for this workspace goes: the space of it that sits in that folder (by real paths), as Resume
-  // in History picks it, or null: it gets a new one. The one of the automations' runs is theirs alone.
+  // in History picks it, or null: it gets a new one.
   spaceFor(def, at, now = this.gate.look()) {
-    const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } }, { p } = this.placing(now), maps = this.maps(Date.now(), now.isOff).maps ?? [], want = real(at);
-    return (this.engine.spaces ?? []).find((s) => !s.id.includes("/") && s.name !== "Automations" && maps.some((m) => m?.[s.id] === def.id) && p.space(s.id) === def.id && real(p.folder(s.id)) === want)?.id ?? null;
+    const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } }, want = real(at);
+    return this.spacesOf(def, now).find((s) => s.own && real(s.at) === want)?.id ?? null;
   }
 
   // The pane of one of this workspace's sessions, as the window has it, for rename.js. Nothing waits in here.

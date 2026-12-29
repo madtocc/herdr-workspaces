@@ -51,6 +51,18 @@ test("in its folder, and carried on in its worktree; no lock and no line is left
   assert.deepEqual([o.is, v.e.runs[0].cwd, v.field("status"), v.m.looked[0].how], ["in", v.tree, "doing", "own"]);
 });
 
+test("no room for its message: a no that says so, no agent, and the card is free again", async () => {
+  for (const way of ["folder", "new"]) {
+    const w = await world(), a = await w.asks(way === "folder" ? { way } : {}), { keep } = w.m.start;
+    w.m.start.keep = () => { throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", syscall: "write" }); };
+    await w.send(a);
+    const { is, why } = await w.end(a.n);
+    assert.deepEqual([is, why, w.e.runs.length, w.field("status")], ["no", "write", 0, "todo"], way);
+    await until(() => w.who() === null && !w.owed().length);
+    w.m.start.keep = keep;
+  }
+});
+
 test("a changed message is what the agent gets, and a wrong one is none", async () => {
   const w = await world(), page = await w.page({ way: "folder" }), task = "Do it my way.\nAll of it.", text = textOf(partsFor(page, { task: sha(task) }));
   assert.equal((await w.send({ text, task: "other" })).why, "text");

@@ -15,7 +15,7 @@
 //
 // The switcher's sidebar copy also tidies the folders, every 15 seconds while Herdr
 // is open and at once when a scratch space opens or closes. A folder nobody is in
-// (no space was made in it or shows it, no terminal is in it):
+// (no space was made in it or shows it, no terminal is in it, none that a phone started began in it):
 // - empty: deleted (rmdir, so a folder that isn't empty can never go this way);
 // - with files: a toast says so once, with Keep; after KEEP_DAYS unused it goes to
 //   the Trash. Keep writes a `.keep` file, and a folder with one is never touched.
@@ -25,22 +25,17 @@
 // The row's Keep / Don't keep button (and its right-click) send "ws-switcher.scratch-row/keep|unkeep/<folder>"
 // to the sidebar copy (setKept(); Don't keep starts the 7 days again from then).
 
+import { scratchRoot, scratchSlug, folderName, spaceName } from "./phone/scratchfacts.js";
+import { startOf } from "./phonestartfacts.js";
+export { scratchRoot, scratchSlug };
+
 export const KEEP_DAYS = 7;
 const DAY = 24 * 60 * 60 * 1000;
 const EMPTY_AFTER = 10000; // ms an empty folder stays unused before it goes (a new space takes a moment)
 
-export const scratchRoot = (home) => `${home}/.herdr/scratch`;
 export const isScratch = (path, home) => Boolean(path?.startsWith(scratchRoot(home) + "/"));
 export const scratchDef = (defs) => (defs ?? []).find((d) => d.scratch && !d.error) ?? null;
 
-const pad = (n) => String(n).padStart(2, "0");
-// A space's name as part of its folder's: "Bot idéa!" -> "bot-idea". "" when nothing
-// of it is a letter a-z or a digit; the folder then has only its date and time.
-export function scratchSlug(name) {
-  let s = String(name ?? "");
-  try { s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, ""); } catch (_e) { /* an engine without normalize: accents drop out below */ }
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
-}
 // The name in a scratch folder's name, for the lists: ".../2026-11-20-1020-bot-idea" ->
 // "bot-idea". null for one made unnamed (only the date and time, or with its -2).
 // ws-spaces has the same rule (scratchName()): change both.
@@ -109,19 +104,27 @@ export const scratchAgents = `<!-- What every agent (Claude, Codex, Antigravity,
      something about trying ideas. The comment itself is not sent. -->
 `;
 
+// Which folder it is, whatever its name: its inode and when it was made (Linux gives a new folder the inode of one
+// that just went). GNU's stat, then the Mac's own.
+const WHICH = `which_() { stat -c '%i %W' "$1" 2>/dev/null || stat -f '%i %B' "$1" 2>/dev/null; }`;
 // One line per scratch folder: path, has .keep (1/0), how many entries besides
-// .keep and .DS_Store. `*` skips .trash.
+// .keep and .DS_Store, its real path: terminals say that one, and which it is. `*` skips .trash.
 const LIST = `
+${WHICH}
 [ -d "$1" ] || exit 0
 for d in "$1"/*/; do
   [ -d "$d" ] || continue
   d=\${d%/}
   keep=0; [ -e "$d/.keep" ] && keep=1
   n=$(ls -A "$d" | grep -v -x -e .DS_Store -e .keep | wc -l | tr -d ' ')
-  printf '%s\\t%s\\t%s\\n' "$d" "$keep" "$n"
+  printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$d" "$keep" "$n" "$(cd "$d" 2>/dev/null && pwd -P)" "$(which_ "$d")"
 done`;
+// Deletes an empty one, only while it's still the one that was listed.
+const EMPTIED = `${WHICH}
+[ "$(which_ "$1")" = "$2" ] || exit 0
+rm -f "$1/.DS_Store"; rmdir "$1"`;
 
-// io: { home, exec, spaces, panes, run, notify, shared, setShared, readTextFile,
+// io: { home, exec, spaces, panes, terminals, run, notify, shared, setShared, readTextFile,
 //       writeTextFile, wsDir, trash(path) -> where it went }
 // The system's trash by its name: the Recycle Bin on Windows, the Trash elsewhere.
 let platformOf = () => null; // io.platform, set by the constructor
@@ -133,6 +136,7 @@ export class Scratch {
     if (io.platform) platformOf = io.platform;
     const saved = JSON.parse(localStorage.getItem("scratch") ?? "{}");
     this.free = saved.free ?? {}; // folder -> when it was first seen unused
+    this.which = saved.which ?? {}; // folder -> which one it was (WHICH): the same name in the same minute makes the same path again
     this.used = new Set(saved.used ?? []); // folders seen in use, so leaving one is noticed
     this.told = new Set(saved.told ?? []); // folders whose "has files" toast was shown
     this.made = Boolean(saved.made); // the workspace was made once (a deleted one waits for the next scratch space)
@@ -141,7 +145,7 @@ export class Scratch {
   }
 
   save() {
-    localStorage.setItem("scratch", JSON.stringify({ free: this.free, used: [...this.used], told: [...this.told], made: this.made }));
+    localStorage.setItem("scratch", JSON.stringify({ free: this.free, which: this.which, used: [...this.used], told: [...this.told], made: this.made }));
   }
 
   // Writes the workspace's two files unless a Scratch workspace exists. Returns its id.
@@ -171,24 +175,20 @@ export class Scratch {
   async create(name = "") {
     const { home, exec, run } = this.io;
     await this.ensureWorkspace();
-    name = String(name ?? "").trim().slice(0, 80);
-    const slug = scratchSlug(name);
     const now = new Date();
-    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
     const parent = scratchRoot(home());
     // mkdir without -p fails on a taken name, so the first free one wins.
-    const r = await exec("sh", ["-c", `mkdir -p "$1" && for n in "" -2 -3 -4 -5 -6 -7 -8 -9; do mkdir "$1/$2$n" 2>/dev/null && echo "$1/$2$n" && exit 0; done; exit 1`, "sh", parent, slug ? `${stamp}-${slug}` : stamp]);
+    const r = await exec("sh", ["-c", `mkdir -p "$1" && for n in "" -2 -3 -4 -5 -6 -7 -8 -9; do mkdir "$1/$2$n" 2>/dev/null && echo "$1/$2$n" && exit 0; done; exit 1`, "sh", parent, folderName({ name, now })]);
     const folder = r.stdout.trim();
     if (r.code !== 0 || !folder) throw new Error(r.stderr.trim() || `couldn't make a folder in ${parent}`);
     this.used.add(folder); // so closing it, however soon, is noticed
     this.save();
-    // Unnamed, two in the same minute: "Scratch 10:20 (2)", like the folder's -2.
-    const n = name ? null : folder.match(/-(\d)$/)?.[1];
-    run("space.new", { folder, name: name || `Scratch ${pad(now.getHours())}:${pad(now.getMinutes())}${n ? ` (${n})` : ""}` });
+    run("space.new", { folder, name: spaceName({ name, now, n: Number(folder.match(/-(\d)$/)?.[1] ?? 1) }) });
     return folder;
   }
 
-  // The folders something is in now: spaces (where made, where their terminals are) and terminals.
+  // The folders something is in now: spaces (where made, where their terminals are) and terminals. One that a phone started counts
+  // where it began, too: with the window closed no space was made there, and its shell may have gone elsewhere before Herdr made one.
   places() {
     const ps = this.io.panes();
     const out = [];
@@ -199,6 +199,7 @@ export class Scratch {
       for (const p of ps) if (tabs.has(p.tab) && p.cwd) out.push(p.cwd);
     }
     for (const p of ps) if (p.cwd) out.push(p.cwd);
+    for (const t of this.io.terminals()) if (t.state === "live" && t.cwd && !t.address.includes("/") && startOf(t.labels)) out.push(t.cwd);
     return out;
   }
 
@@ -227,10 +228,12 @@ export class Scratch {
     const left = []; // folders still there after this look, for the menu
     const state = {}; // what each of them waits for (scratchWhen())
     for (const line of r.stdout.split("\n")) {
-      const [path, keep, count] = line.split("\t");
+      const [path, keep, count, real, which] = line.split("\t");
       if (!path) continue;
       seen.add(path);
-      if (places.some((p) => under(p, path))) {
+      if (this.which[path] && which !== this.which[path]) { delete this.free[path]; this.told.delete(path); } // another one, just made
+      this.which[path] = which;
+      if (places.some((p) => under(p, path) || (real && under(p, real)))) {
         this.used.add(path);
         delete this.free[path];
         this.told.delete(path);
@@ -242,7 +245,7 @@ export class Scratch {
       const files = Number(count) > 0;
       if (keep === "1") { left.push(path); state[path] = { kept: true }; continue; }
       if (!files) {
-        if (now - since >= EMPTY_AFTER) await exec("sh", ["-c", `rm -f "$1/.DS_Store"; rmdir "$1"`, "sh", path]);
+        if (now - since >= EMPTY_AFTER) await exec("sh", ["-c", EMPTIED, "sh", path, which]);
         else { left.push(path); state[path] = { empty: true }; }
         continue;
       }
@@ -263,6 +266,7 @@ export class Scratch {
     }
     // Gone (deleted, trashed, moved out): forget it.
     for (const p of Object.keys(this.free)) if (!seen.has(p)) delete this.free[p];
+    for (const p of Object.keys(this.which)) if (!seen.has(p)) delete this.which[p];
     for (const p of [...this.used]) if (!seen.has(p)) this.used.delete(p);
     for (const p of [...this.told]) if (!seen.has(p)) this.told.delete(p);
     this.save();

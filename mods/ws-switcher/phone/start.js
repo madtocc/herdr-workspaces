@@ -272,8 +272,10 @@ export class Start {
     try {
       const flags = at < 0 ? [] : [...(checked !== undefined ? ["--checked", copy] : []), ...(task ? ["--task-file", file] : [])];
       const cmd = shell ? null : at < 0 ? (task ? [...argv, task] : argv) : [...argv.slice(0, at + 1), ...flags, ...argv.slice(at + 1)];
-      if (flags.includes("--checked")) this.keep(copy, checked);
-      if (flags.includes("--task-file")) this.keep(file, task);
+      try {
+        if (flags.includes("--checked")) this.keep(copy, checked);
+        if (flags.includes("--task-file")) this.keep(file, task);
+      } catch (e) { if (e?.syscall) return no("write"); throw e; }
       this.on(x.ws);
       const shut = this.barred(run);
       if (shut) return shut;
@@ -519,11 +521,12 @@ export class Start {
     r ??= x?.state === "in" ? { is: "in", at: x.at, now: x.now } : x?.state === "no" ? no(x.why) : { is: x?.state === "void" ? "never" : "unsure" };
     if (r.is === "in") {
       const t = x && this.terminal(x), was = x?.now ?? {}, at = was.at ?? r.at, card = x && this.cardSays(x);
+      const first = x && this.parts(x)?.who === "shell" ? "up" : "begins"; // while nothing else is known: a shell is up as soon as it's there
       // With the engine away nobody can say that it ended: its sessions are there again with the next one.
-      if (!t && was.id && this.reads.engine.state !== "running") return { is: "in", session: was.id, made: was.made, at, how: was.how ?? "begins", ...card };
+      if (!t && was.id && this.reads.engine.state !== "running") return { is: "in", session: was.id, made: was.made, at, how: was.how ?? first, ...card };
       if (!t?.live || (was.made && was.made !== t.made)) return { is: "in", session: null, made: null, at, how: null, ...card };
       const how = this.reads.engine.how?.(t), state = t.status?.state;
-      return { is: "in", session: t.id, made: t.made, at, how: how ?? (state === "blocked" ? "asks" : state ? "up" : was.how ?? "begins"), ...card };
+      return { is: "in", session: t.id, made: t.made, at, how: how ?? (state === "blocked" ? "asks" : state ? "up" : was.how ?? first), ...card };
     }
     const left = x?.left && { left: true };
     if (r.is === "no") return x?.state === "no" && x.why === r.why ? { ...no(r.why), ...x.more, ...left } : r;
