@@ -22,7 +22,7 @@ export function maker(h, { now = Date.now } = {}) {
   const writing = new Writing({ reads: m.reads, put: new CardPut({ reads: m.reads, refuses }), starts: m.starts, did, refuses, phones: () => m.phones, file: `${h}/.herdr/phone/makes.jsonl`, now, log: (...a) => m.logs.push(a.join(" ")) });
   writing.start();
   const line = m.line(), stop = m.stop.bind(m);
-  return Object.assign(m, { writing, makes: writing.makes, presses: writing.makes.presses, refused, rows, did, asks1: (call, args, phone) => m.ask(line, call, args, phone), stop: async () => { did.stop(); await stop(); } });
+  return Object.assign(m, { its: line, writing, makes: writing.makes, presses: writing.makes.presses, refused, rows, did, asks1: (call, args, phone) => m.ask(line, call, args, phone), stop: async () => { did.stop(); await stop(); } });
 }
 export const child = (...args) => new Promise((done) => execFile(process.execPath, [fileURLToPath(import.meta.url), ...args.map(String)], { timeout: 280000, maxBuffer: 1e8 }, (e, out, err) => done({ killed: e?.signal === "SIGKILL", ok: !e, out: String(out), err: String(err) })));
 
