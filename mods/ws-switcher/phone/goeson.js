@@ -24,6 +24,7 @@ const facts = ["../history/", "../../ws-history/"].map((d) => fileURLToPath(new 
 const { PROVIDERS, resumeArgv, presetOf, shellWords } = facts ? await import(pathToFileURL(facts).href) : {};
 
 const PROVIDER = { claude: "claude", codex: "codex", agy: "antigravity", pi: "pi" }; // those a phone can go on with
+export const programName = (agent) => PROVIDERS?.[PROVIDER[agent]]?.name ?? null;
 const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "pi", antigravity: "agy", agy: "agy" };
 const SHELL = /^-?(?:ba|z|fi|da|k|tc|c|nu)?sh$|^nu$|^login$/;
 const ID = /^[0-9A-Za-z][\w.-]*$/;
@@ -37,9 +38,11 @@ const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const base = (p) => String(p ?? "").split("/").pop();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LAUNCHES = /^herdr-ws-/;
-const kindOf = (t) => (t.coder ? KINDS[t.coder] : KINDS[t.status?.app]) ?? null;
+export const kindOf = (t) => (t.coder ? KINDS[t.coder] : KINDS[t.status?.app]) ?? null;
 // The agent has ended and the person's shell is in front again: what it reported last still stands there.
-const atShell = (t) => !t.coder && SHELL.test(t.program);
+export const atShell = (t) => !t.coder && SHELL.test(t.program);
+// Its program goes on beside a conversation: what its words name is the one it came from, not one it holds.
+const forks = (args) => args.some((w) => /^--fork(?:-session|=.*)?$/.test(w));
 const names = (word, id) => word.split(/[^0-9A-Za-z-]+/).includes(id);
 const programIn = (argv) => base(argv[programAt(argv)]);
 // What's asked of the disk: null when it isn't there, undefined when it can't be told, or not in time.
@@ -58,7 +61,7 @@ export class GoesOn {
     Object.assign(this, { reads, starts, start, home, log, once, ask, mine: new Map(), notes: null });
     if (!facts || !reads.gate.names().includes("starts")) return;
     reads.gate.add("goes_on", "conv", (_phone, { conv }, line) => this.answer(conv, line));
-    start.more.set("continue", { find: (def, p) => this.find(def, p), after: (p, it) => this.mine.set(p.who, it), look: (o, p, it) => this.look(o, p, it) });
+    start.more.set("continue", { find: (def, p) => this.find(def, p), after: (p, it) => this.mine.set(p.who, it), look: (o, p, it) => this.look(o, p, it), goesOn: this }); // goesOn: for handing.js
   }
 
   // --- the two ways in ---
@@ -160,9 +163,10 @@ export class GoesOn {
     return this.notes.by.get(id) ?? "";
   }
   noted(c) { return ["claude", "agy"].includes(c.agent) ? this.words(c.id) : ""; } // of the other two there are none
-  async what(c, entry, at, look) {
+  // beside: the command of one that goes on beside it, by these words. The launcher doesn't ask who has the conversation then.
+  async what(c, entry, at, look, beside = null) {
     const session = { provider: PROVIDER[c.agent], id: c.id, file: c.row.file ?? c.file, words: this.noted(c) };
-    const words = resumeArgv(session, entry.run), argv = ["env", "HERDR_WS_ONCE=1", ...words.slice(words[0] === "env" ? 1 : 0)];
+    const words = beside ? beside(session) : resumeArgv(session, entry.run), argv = beside ? words : ["env", "HERDR_WS_ONCE=1", ...words.slice(words[0] === "env" ? 1 : 0)];
     // Its preset, while the file is there: without it the launcher goes on all the same. One of a workspace that's off has no name here.
     const own = argv.slice(0, programAt(argv)), i = own.lastIndexOf("--instructions"), file = i > 0 && shellWords(session.words) ? own[i + 1] : null, body = file ? await look.text(file) : null;
     const now = this.reads.gate.look(), hidden = file && now.all.some((d) => now.isOff(d.id) && under(file, d.dir)), name = typeof body === "string" && !hidden ? presetOf(session) : "";
@@ -196,7 +200,7 @@ export class GoesOn {
       const { conv, is } = kindOf(t) ? await holds.now(t.id, t.made) : { conv: null, is: "starts" }, now = engine.terminals.get(t.id);
       if (!now?.live || now.made !== t.made || atShell(now)) return; // it ended meanwhile
       if (is === "sure") { if (conv === c.conv) has.push(t); return; }
-      const several = holds.several(t.id, t.made), named = args.some((w) => names(w, c.id));
+      const several = holds.several(t.id, t.made), named = !forks(args) && args.some((w) => names(w, c.id));
       if (several.includes(c.conv)) has.push(t);
       else if (several.length) return; // others, and which those are is known
       // Before the first message an agent may say nothing of the one it was started with.
