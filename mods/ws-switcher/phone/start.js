@@ -456,10 +456,10 @@ export class Start {
     return false;
   }
   // Whether nothing lives any more of the groups that its shell and the program in front of it lead. The engine only asks them to end. By when they
-  // began: a number may be another program's by now.
+  // began, with two seconds to spare (Linux's ps may say it a second early): a number may be another program's by now.
   async ended(run) {
     if (!run.pids?.size) return true;
-    const since = Math.floor(run.since / 1000) * 1000, me = process.getuid();
+    const since = run.since - 2000, me = process.getuid();
     const all = await rows([1, ...run.pids], "-g"); // the Mac's first program is always there: without it ps said nothing
     return all.has(1) && ![...all.values()].some((p) => run.pids.has(p.pgid) && p.uid === me && Date.parse(p.started) >= since);
   }
