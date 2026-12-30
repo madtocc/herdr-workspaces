@@ -104,7 +104,7 @@ export class Awake {
     const { home, appHome, needs } = this.reads, alive = needs.alive(), of = (f) => stampOf(f) ?? "none";
     return {
       options: of(`${home}/.herdr/phone/options.json`), settings: of(`${home}/.herdr/settings.jsonc`),
-      rest: [of(`${home}/${NOTIF_FILE}`), of(`${home}/${LOG_FILE}`), of(`${home}/.herdr/runner/state.json`), of(`${home}/.herdr/runner/switch`), alive, alive || of(`${appHome}/shared.json`)].join(),
+      rest: [of(`${home}/${NOTIF_FILE}`), of(`${home}/${LOG_FILE}`), of(`${home}/.herdr/runner/state.json`), of(`${home}/.herdr/runner/switch`), alive, alive || of(`${appHome}/shared.json`), alive || of(`${home}/.herdr/runner/automations.json`)].join(),
     };
   }
   readStamp() { const { gate, home } = this.reads; return gate.look().on.map((w) => stampOf(requestsFile(home, w.id)) ?? "none").join(); }

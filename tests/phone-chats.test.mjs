@@ -4,9 +4,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFile } from "node:child_process";
-import { world, row, until, number, put, finding } from "./phone-tasks-world.mjs";
+import { world, row, until, number, put, finding, ANN } from "./phone-tasks-world.mjs";
 import { AlwaysChat } from "../mods/ws-switcher/phone/alwayschat.js";
 import * as F from "../mods/ws-switcher/alwaysfacts.js";
+import { aboutOf } from "../mods/ws-switcher/alwaysphone.js";
+import { newsOf } from "../mods/ws-switcher/assistfacts.js";
+import { eveningMessage } from "../mods/ws-switcher/assistday.js";
 
 const { AlwaysStore } = await import("./phone-takers-store.mjs");
 const { AlwaysRunner } = await import("../mods/ws-switcher/alwaysrun.js");
@@ -38,6 +41,7 @@ async function on(opts, fn) {
   const w = await world(opts), its = [];
   w.runner(true);
   put(`${folder(w, HELPER)}/state.json`, F.serializeState(F.stateFor(agentOf(w, HELPER))));
+  opts.before?.(w);
   const start = () => { const m = w.start(); new AlwaysChat({ reads: m.reads, does: m.does, tasks: m.tasks, home: w.h }); return { ...m, chat: (a = HELPER, more = {}) => m.ask("always_chat", { ws: a.ws, agent: a.agent, ...more }), say: (text, a = HELPER, act = number(), more = {}) => m.ask("always_say", { ...a, act, text, ...more }), unsay: (turn, again, a = HELPER) => m.ask("always_unsay", { ws: a.ws, agent: a.agent, act: number(), turn, again }) }; };
   try { await fn(w, start(), (o) => { const t = answerer(w, o); its.push(t); return t; }); } finally { for (const t of its) t.end(); await w.close(); }
 }
@@ -133,6 +137,7 @@ test("nothing of a workspace that's off is in the prompt or in what's sent", () 
 }));
 
 test("the rows of What needs me? go with the answer, and nothing dark in them, asked again each time", () => on({ rows: [row("t-1", { title: "Invoice", state: "needs", why: "result" }), row("t-2", { ws: "blog", title: "Zeppelin launch" })], findings: [finding("f-1", { title: "Red build" }), finding("f-2", { title: "Zeppelin down", source: "site", evidence: [] })] }, async (w, m, answers) => {
+  for (let i = 1; i <= 10; i++) put(`${w.h}/.herdr/workspaces/acme/tasks/AC-${i}.md`, `---\nid: AC-${i}\ntitle: More\nstatus: review\n---\n`);
   const its = (home, agent, title, o) => ({ workspace: home, home, agent, agentName: agent, title, findingId: null, task: null, ...o });
   const inbox = { notes: [], sections: {
     agents: [its("docs", "helper", "Invoice", { workspace: "acme", task: "t-1", findingId: "t-1" }), its("acme", "watcher", "Red build", { findingId: "f-1" }), its("acme", "watcher", "Zeppelin down", { findingId: "f-2" }), its("acme", "watcher", "The Zeppelin site can't be read")],
@@ -201,6 +206,45 @@ test("Cancel and Try again, also before anybody took the message, and what's ref
   assert.deepEqual([(await m.say("x")).why, (await m.chat()).waiting.why], ["damaged", "busy"]);
 }));
 
+// One program takes beside its own answer (chatLook, chatSoon), so a take can have read a Cancel that another one takes in and removes, and come
+// to the conversation when the message is being answered again. Here it's held until just then.
+for (const [who, a, kind] of [["the assistant", HELPER, "ask"], ["another agent", WATCHER, "ask"], ["a setup in a window", WATCHER, "setup"]]) test(`${who}: a Cancel that's taken late doesn't let go of what was tried again since, and one in time does`, { timeout: 60000 }, () => on({}, async (w, m, answers) => {
+  let go = null;
+  const t = answers({ says: () => new Promise((r) => { go = () => r({ reply: "One thing.", actions: [] }); }) }), x = agentOf(w, a), { run } = t, edit = run.editChat;
+  t.end();
+  if (kind === "setup") t.s.setup.attach(run);
+  const asked = (n) => until(() => t.prompts.length === n), now = Date.now();
+  mac(w, "w-1", "One", a, { kind, at: now });
+  mac(w, "w-2", undefined, a, { kind: "cancel", turn: "w-1", at: now + 1 });
+  let free, held = false;
+  run.editChat = async (...l) => { run.editChat = edit; held = true; await new Promise((r) => { free = r; }); return edit.apply(run, l); };
+  const late = run.chatTake(x);
+  await until(() => held);
+  await run.chatTake(x);
+  assert.equal(chatOf(w, a).turns[0].cancelled, true);
+  mac(w, "w-3", undefined, a, { kind: "retry", turn: "w-1", at: now + 2 });
+  let pump = run.chatPump(x);
+  await asked(1);
+  free();
+  await late;
+  go();
+  await pump;
+  let c = chatOf(w, a);
+  assert.deepEqual([c.turns.map((y) => y.id), c.pending, c.running, t.prompts.length], [["w-1", "w-1-a"], [], null, 1]);
+  // In time: the answer under way is let go of at once, also when Try again is taken in with it, and that one is answered.
+  mac(w, "w-4", "Two", a, { kind, at: now + 3 });
+  pump = run.chatPump(x);
+  await asked(2);
+  mac(w, "w-5", undefined, a, { kind: "cancel", turn: "w-4", at: now + 4 });
+  mac(w, "w-6", undefined, a, { kind: "retry", turn: "w-4", at: now + 5 });
+  await run.chatTake(x);
+  await asked(3);
+  go();
+  await pump;
+  c = chatOf(w, a);
+  assert.deepEqual([c.turns.slice(2).map((y) => y.id), c.pending, c.running, t.prompts.length], [["w-4", "w-4-a"], [], null, 3]);
+}));
+
 test("an open window has a message to itself for 20 seconds, then the runner takes it", () => on({}, async (w, m, answers) => {
   const t = answers({ open: () => true });
   mac(w, "w-1", "Now");
@@ -210,4 +254,177 @@ test("an open window has a message to itself for 20 seconds, then the runner tak
   put(`${folder(w, HELPER)}/.chat-in/w-1.json`, { id: "w-1", kind: "ask", text: "Now", at: Date.now() - 21000 });
   await answered(m, "w-1");
   assert.equal(t.prompts.length, 1);
+}));
+
+test("it ended before its last line: a message that's no longer kept, and a cancel that was tried again since, aren't said to be never", () => on({}, async (w, m) => {
+  w.runner(false);
+  m.presses.end = () => {};
+  const said = number(), cancel = number(), id = (act) => `${ANN.id}-${act}`, its = id(said);
+  await m.say("How is the invoice?", HELPER, said);
+  await m.ask("always_unsay", { ws: "docs", agent: "helper", act: cancel, turn: its });
+  assert.deepEqual((await m.chat()).turns.map((x) => x.is), ["cancelled"]);
+  await m.end();
+  const file = `${folder(w, HELPER)}/chat.json`, inbox = `${folder(w, HELPER)}/.chat-in`, sets = fs.readFileSync(`${m.dir}/sets.jsonl`, "utf8"), turn = (x, more = {}) => ({ id: x, role: "me", kind: "ask", text: "Hi", at: 1, ...more });
+  const did = async (act, turns, pending = []) => { for (const f of fs.readdirSync(inbox)) fs.rmSync(`${inbox}/${f}`); put(file, F.serializeChat({ ...F.emptyChat(agentOf(w, HELPER)), turns, pending })); fs.writeFileSync(`${m.dir}/sets.jsonl`, sets); const n = w.start(); new AlwaysChat({ reads: n.reads, does: n.does, tasks: n.tasks, home: w.h }); const x = await n.ask("act_did", { ws: "docs", act }); await n.end(); return x.is; };
+  assert.equal(await did(cancel, [turn(its, { took: [id(cancel)] })], [its]), "in");
+  assert.equal(await did(cancel, [turn(its)], [its]), "never");
+  assert.equal(await did(said, Array.from({ length: F.CHAT_KEEP }, (_, i) => turn(`x-${i}`))), "unsure");
+  assert.equal(await did(said, [turn("x-1")]), "never");
+}));
+
+// Fault tests 6 to 9: what an answer was made from counts, not only the open tasks.
+const today = () => new Date(Math.max(Date.now() - 3600e3, new Date().setHours(0, 0, 1, 0))).toISOString();
+const ofBlog = (more = {}) => row("t-2", { ws: "blog", title: "Zeppelin launch", refs: [{ source: "mail", id: "m-t-2", thread: "th", at: today(), where: "Inbox", by: "Robin", url: "https://mail.example.com/m/2" }], ...more });
+test("an answer made on the Mac from a finished task of a workspace that's off stays there, and isn't in a phone's own prompt", () => on({ rows: [row("t-1", { title: "Invoice" }), ofBlog({ state: "done", doneAt: Date.now() - 1000 })], bodies: { "t-2": { ask: "Zeppelin ask", texts: { "mail/m-t-2": "We buy Zeppelin for nine million" } } } }, async (w, m, answers) => {
+  const t = answers({ says: (p) => ({ reply: SECRET.test(p) ? "Robin wrote that we buy Zeppelin." : "Robin wrote nothing.", actions: [], cites: ["mail:m-t-2"] }) });
+  mac(w, "w-1", "What did Robin write today?");
+  assert.match((await answered(m, "w-1")).text, SECRET, "with none off all of it goes");
+  assert.match(t.prompts[0], /nine million/);
+  w.off("blog");
+  const a = await until(async () => { const x = (await m.chat()).turns.at(-1); return x.is === "withheld" ? x : null; });
+  assert.deepEqual([a.text, SECRET.test(JSON.stringify(await m.chat()))], ["", false]);
+  const r = await m.say("And what else?"), its = await answered(m, r.turn);
+  assert.deepEqual([its.is, its.text], ["said", "Robin wrote nothing."]);
+  assert.doesNotMatch(t.prompts[1], SECRET);
+}));
+
+test("a finding that no task stands for: the answer stays on the Mac while any workspace is off, and goes with none off", () => on({ rows: [row("t-1", { title: "Invoice" })] }, async (w, m, answers) => {
+  const f = `${folder(w, HELPER)}/state.json`, orphan = finding("f-9", { title: "Zeppelin lands", source: "mail", evidence: [{ source: "mail", id: "m-9", at: today(), author: "Robin", text: "Zeppelin lands", thread: "x" }] });
+  put(f, F.serializeState({ ...F.stateFor(agentOf(w, HELPER)), findings: { "f-9": orphan } }));
+  const t = answers({ says: (p) => ({ reply: SECRET.test(p) ? "Zeppelin lands." : "Nothing.", actions: [] }) });
+  mac(w, "w-1", "What's new?");
+  assert.match((await answered(m, "w-1")).text, SECRET);
+  assert.ok(chatOf(w).turns.at(-1).about.includes("?"));
+  const own = await m.say("And for me?");
+  assert.match((await answered(m, own.turn)).text, SECRET, "a phone's own question, with none off, is answered from all of it");
+  w.off("blog");
+  await until(async () => (await m.chat()).turns.filter((x) => x.by === "agent").every((x) => x.is === "withheld"));
+  const r = await m.say("And now?");
+  assert.deepEqual((await answered(m, r.turn)).text, "Nothing.");
+  assert.doesNotMatch(t.prompts.at(-1), SECRET);
+}));
+
+const edit = (w, fn) => { const f = F.parseAgentsFile(fs.readFileSync(w.files.agents, "utf8")); put(w.files.agents, F.serializeAgentsFile({ ...f, agents: f.agents.map(fn) })); };
+const unread = (w) => { const st = F.parseState(fs.readFileSync(w.files.state, "utf8")), at = Date.now() - 3600e3; put(w.files.state, F.serializeState({ ...st, checks: { builds: { lastOk: at }, site: { lastOk: at - 9e6, lastError: "It ended with exit 1", errorAt: at, firstErrorAt: at } } })); };
+test("the name of a source of a workspace that's off stays on the Mac: in an answer, in a summary, and in a phone's own prompt", () => on({ findings: [finding("f-1", { title: "Red build" })] }, async (w, m, answers) => {
+  edit(w, (a) => ({ ...a, summaries: { morning: "09:00", evening: null }, sources: a.sources.map((s) => (s.id === "site" ? { ...s, title: "Zeppelin's orders" } : s)) }));
+  unread(w);
+  const t = answers({ says: (p) => ({ reply: SECRET.test(p) ? "Red build. Zeppelin's orders weren't read." : "Red build." }) });
+  mac(w, "w-1", "What's up?", WATCHER);
+  assert.match((await answered(m, "w-1", WATCHER)).text, SECRET);
+  await t.run.deliver(agentOf(w, WATCHER), new Date().setHours(9, 5, 0, 0));
+  assert.match((await m.chat(WATCHER)).turns.find((x) => x.is === "summary").text, /Not covered: Zeppelin/, "with none off all of it goes");
+  w.off("blog");
+  await until(async () => (await m.chat(WATCHER)).turns.every((x) => x.by === "me" || x.is === "withheld"));
+  assert.doesNotMatch(JSON.stringify(await m.chat(WATCHER)), SECRET);
+  const r = await m.say("And for me?", WATCHER), its = await answered(m, r.turn, WATCHER);
+  assert.deepEqual([its.is, its.text], ["said", "Red build."]);
+  assert.doesNotMatch(t.prompts.at(-1), SECRET);
+}));
+
+test("what happened, in the assistant's evening message, is of nobody knows which workspace", () => {
+  const a = { id: "helper", sources: [{ id: "mail" }] }, file = { tasks: {}, news: [{ source: "mail", id: "m-1", line: "Zeppelin lands on Friday", at: 5 }] };
+  assert.deepEqual([aboutOf({ a, file, news: newsOf(file, 4) }, () => null), aboutOf({ a, file, news: newsOf(file, 5) }, () => null)], [["?"], []]);
+  const st = { ...F.stateFor({ gen: "g1" }), summaries: {} };
+  assert.deepEqual([eveningMessage(a, st, file, Date.now()).news.length, eveningMessage(a, st, { ...file, news: [] }, Date.now()).news.length], [1, 0]);
+});
+
+test("a source in a folder that no workspace's file names: not in a phone's own prompt while one is off, and what's made from it stays", () => on({ findings: [finding("f-1", { title: "Red build" }), finding("f-2", { title: "Zeppelin down", source: "site", evidence: [{ source: "site", id: "s1", at: Date.now(), author: "Robin", text: "Zeppelin", thread: "x" }] })] }, async (w, m, answers) => {
+  const tree = `${w.h}/trees/site-fix`;
+  fs.mkdirSync(tree, { recursive: true });
+  edit(w, (a) => ({ ...a, sources: a.sources.map((s) => (s.id === "site" ? { ...s, folder: tree } : s)) }));
+  const t = answers({ says: (p) => ({ reply: SECRET.test(p) ? "Zeppelin is down." : "The build is red." }) });
+  mac(w, "w-1", "What's up?", WATCHER);
+  assert.match((await answered(m, "w-1", WATCHER)).text, SECRET);
+  const all = await m.say("And for me?", WATCHER);
+  assert.match((await answered(m, all.turn, WATCHER)).text, SECRET, "with none off nothing is held back");
+  w.off("docs");
+  await until(async () => (await m.chat(WATCHER)).turns.every((x) => x.by === "me" || x.is === "withheld"));
+  const r = await m.say("And now?", WATCHER), its = await answered(m, r.turn, WATCHER);
+  assert.deepEqual([its.is, its.text], ["said", "The build is red."]);
+  assert.doesNotMatch(t.prompts.at(-1), SECRET);
+}));
+
+test("a connected account's source, which lies in the agent's own folder, is that agent's workspace's: a phone is answered from it", () => on({ rows: [row("t-1", { title: "Invoice" })] }, async (w, m, answers) => {
+  const f = `${w.on}/docs/agents.json`, all = F.parseAgentsFile(fs.readFileSync(f, "utf8"));
+  put(f, F.serializeAgentsFile({ ...all, agents: all.agents.map((a) => ({ ...a, sources: a.sources.map((s) => ({ ...s, folder: folder(w, HELPER) })) })) }));
+  const t = answers();
+  mac(w, "w-1", "What's up?");
+  await answered(m, "w-1");
+  w.off("blog");
+  const r = await m.say("And for me?");
+  await answered(m, r.turn);
+  assert.deepEqual([(await m.chat()).turns.filter((x) => x.by === "agent").map((x) => x.is), t.prompts[1].includes("Invoice"), t.prompts[1].includes("The mail")], [["said", "said"], true, true]);
+}));
+
+// What herdr-ws-inbox says is Acme's by its folder or its automation's place, and a phone's own rules say is Blog's.
+const places = (w) => {
+  w.engine.spaces = ["acme", "blog"].map((id) => ({ id: `s-${id}`, name: id, folder: `${w.h}/work/${id}`, tabs: [{ id: `${id}-tab1`, name: "Tab 1", root: {} }] }));
+  const f = `${w.h}/.config/herdr-app/shared.json`;
+  put(f, { ...JSON.parse(fs.readFileSync(f, "utf8")), "workspaces.assigned": { "s-acme": "acme", "s-blog": "blog" } });
+  const at = Date.now() - 1000, run = (id, name, to) => ({ id, ws: "acme", name, status: "failed", at, folder: to }), auto = (name, to) => ({ name, scope: "workspace", check: "test -f x", checkAllowed: false, enabled: true, folder: to, file: `${w.h}/.herdr/workspaces/acme/automations/${name}.md` });
+  put(`${w.h}/.herdr/runner/state.json`, { runs: [run("1-a", "nightly", `${w.h}/work/acme`), run("2-b", "Zeppelin nightly", `${w.h}/work/blog/site`)], automations: { acme: [auto("tidy", `${w.h}/work/acme`), auto("Zeppelin tidy", `${w.h}/work/blog/site`)] }, prs: {} });
+  put(`${w.h}/.herdr/workspaces/acme/tasks/AC-1.md`, "---\nid: AC-1\ntitle: Shop page\nstatus: review\n---\n");
+  put(`${w.h}/.herdr/workspaces/blog/tasks/BLG-1.md`, "---\nid: BLG-1\ntitle: Zeppelin page\nstatus: review\n---\n");
+  fs.symlinkSync(`${w.h}/.herdr/workspaces/blog/tasks/BLG-1.md`, `${w.h}/.herdr/workspaces/acme/tasks/BLG-1.md`);
+  for (const id of ["acme", "blog"]) w.engine.add({ cwd: `${w.h}/work/acme`, argv: ["claude"], labels: { "herdr.space": `s-${id}`, "herdr.tab": `${id}-tab1` } });
+};
+const waiting = () => ({ notes: [], sections: {
+  blocked: [{ workspace: "acme", kind: "agent", name: "Red build", summary: "needs you", terminal: "t1" }, { workspace: "acme", kind: "agent", name: "Zeppelin deal", summary: "needs you", terminal: "t2" }, { workspace: "acme", kind: "agent", name: "Zeppelin's over", summary: "needs you", terminal: "t99" },
+    { workspace: "acme", kind: "run", name: "nightly", summary: "failed", runId: "1-a" }, { workspace: "acme", kind: "run", name: "Zeppelin nightly", summary: "failed", runId: "2-b" }],
+  allow: [{ workspace: "acme", name: "tidy", part: "check" }, { workspace: "acme", name: "Zeppelin tidy", part: "check" }],
+  specs: [{ workspace: "acme", id: "acme/zeppelin", kind: "spec", title: "Zeppelin plan", reason: "proposed" }],
+  review: [{ workspace: "acme", id: "AC-1", title: "Shop page" }, { workspace: "acme", id: "BLG-1", title: "Zeppelin page" }] } });
+const OURS = ["Red build · needs you", "nightly · failed", "tidy · check waits to be allowed", "AC-1 Shop page"];
+test("a row of What needs me? goes to a phone by where a phone sees it, not by the workspace the Mac's list says; with none off all of them", () => on({ before: places }, async (w, m, answers) => {
+  const inbox = waiting(), t = answers({ inbox });
+  const all = await m.say("What needs me?"), had = (await answered(m, all.turn)).needs;
+  assert.deepEqual([had.length, had.every((x) => x.ws === "acme")], [10, true]);
+  w.off("blog");
+  // Those of an answer made before, and of a new one.
+  await until(async () => { const x = (await m.chat()).turns.at(-1).needs?.map((n) => n.title); return x && JSON.stringify(x) === JSON.stringify(OURS); });
+  const r = await m.say("What needs me?"), its = await answered(m, r.turn);
+  assert.deepEqual([its.is, its.needs.map((x) => x.title)], ["said", OURS]);
+  assert.doesNotMatch(JSON.stringify(await m.chat()), SECRET);
+  // With nothing left it's an answer all the same.
+  inbox.sections = { blocked: [inbox.sections.blocked[1]] };
+  const last = await m.say("What needs me?"), none = await answered(m, last.turn);
+  assert.deepEqual([none.is, none.needs], ["said", undefined]);
+  assert.match(none.text, /^Nothing needs you, as of \d\d:\d\d\.$/);
+  t.end();
+}));
+
+test("the morning message's rows go the same way, and it counts only those", () => on({ before: places }, async (w, m, answers) => {
+  const t = answers({ inbox: waiting() }), a = agentOf(w, HELPER), morning = { ...a, watches: a.watches.map((x) => ({ ...x, hours: { ...x.hours, from: "09:00" } })) };
+  put(`${w.on}/docs/agents.json`, F.serializeAgentsFile({ ...F.emptyAgentsFile(), agents: [morning] }));
+  await t.run.deliver(agentOf(w, HELPER), new Date().setHours(9, 5, 0, 0));
+  const first = (await m.chat()).turns.find((x) => x.is === "summary");
+  assert.deepEqual([first.needs.length, /10 things are new:$/.test(first.text)], [10, true], first.text);
+  w.off("blog");
+  const x = await until(async () => { const y = (await m.chat()).turns.find((z) => z.is === "summary"); return y.needs?.length === OURS.length && y; });
+  assert.deepEqual([x.needs.map((n) => n.title), /In Needs you, 4 things are new:$/.test(x.text)], [OURS, true], x.text);
+}));
+
+test("what a source brought that was taken out since is nobody knows whose: on no page of a phone, in no prompt of its and in no answer while a workspace is off", () => on({ rows: [row("t-1", { title: "Invoice" }), row("t-2", { title: "Zeppelin task", refs: [{ source: "ledger", id: "m-2", thread: "th", at: today(), where: "Books", by: "Robin" }] })], findings: [finding("f-1", { title: "Red build" }), finding("f-2", { title: "Zeppelin down", source: "site", evidence: [{ source: "site", id: "s1", at: Date.now(), author: "Robin", text: "Zeppelin", thread: "x" }] })] }, async (w, m, answers) => {
+  edit(w, (a) => ({ ...a, sources: a.sources.filter((s) => s.id !== "site") }));
+  const pages = async () => JSON.stringify([await m.ask("always", { ws: "acme" }), await m.ask("tasks"), await m.ask("task", { task: "t-2" })]);
+  assert.match(await pages(), /Zeppelin down.*Zeppelin task/, "with none off all of it goes");
+  const t = answers({ says: (p) => ({ reply: SECRET.test(p) ? "Zeppelin." : "One thing.", actions: [] }) });
+  for (const a of [HELPER, WATCHER]) { mac(w, "w-1", "What's up?", a); assert.match((await answered(m, "w-1", a)).text, SECRET); }
+  w.off("blog");
+  for (const a of [HELPER, WATCHER]) {
+    await until(async () => (await m.chat(a)).turns.at(-1).is === "withheld");
+    const r = await m.say("And for me?", a);
+    assert.equal((await answered(m, r.turn, a)).text, "One thing.");
+    assert.doesNotMatch(t.prompts.at(-1), SECRET);
+  }
+  assert.doesNotMatch(await pages(), SECRET);
+  assert.match(await pages(), /Red build.*Invoice/);
+}));
+
+test("a workspace that only the draft of an answer names counts", () => on({ rows: [row("t-1", { title: "Invoice" })] }, async (w, m, answers) => {
+  answers({ says: () => ({ reply: "Here it is.", draft: "We'd put it in Blog.", actions: [] }) });
+  mac(w, "w-1", "Write to Robin");
+  assert.equal((await answered(m, "w-1")).draft, "We'd put it in Blog.");
+  assert.ok(chatOf(w).turns.at(-1).about.includes("blog"));
 }));

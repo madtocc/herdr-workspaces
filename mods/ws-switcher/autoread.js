@@ -48,6 +48,10 @@ export function parseAutomation(name, file, text, scope = "workspace") {
   return a;
 }
 
+// What would run, as one text: another one once anything of that is another. A phone signs the sum of it (phone/autoruns.js seenSum).
+const RUNS = ["scope", "name", "run", "shell", "terminal", "agent", "model", "effort", "account", "folder", "check", "body", "timeout", "card", "keep", "remote"];
+export const runsAs = (a) => JSON.stringify([...RUNS.map((k) => a[k] ?? null), (a.secretEnv ?? []).map((p) => [p.env, p.name])]);
+
 // Automations that wait on each other in a loop (`when: automation done <name>`) get it as their error.
 export function chainErrors(autos) {
   for (const a of autos) {

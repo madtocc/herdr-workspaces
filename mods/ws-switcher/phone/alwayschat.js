@@ -10,7 +10,7 @@
 // those stays on the Mac (alwaysphone.js withheld). What's written on a phone is always a question: it never changes how an agent is set up.
 
 import fs from "node:fs";
-import { chatInDir, chatPath, chatLockPath, chatRequest, takeRequest, parseChat, emptyChat, plainId, runsChecks, CHAT_TEXT_MAX } from "../alwaysfacts.js";
+import { chatInDir, chatPath, chatLockPath, chatRequest, takeRequest, parseChat, emptyChat, plainId, runsChecks, CHAT_KEEP, CHAT_TEXT_MAX } from "../alwaysfacts.js";
 import { chatOf, litFinding } from "../alwaysphone.js";
 import { sumOf } from "./presses.js";
 import { write } from "./book.js";
@@ -44,17 +44,33 @@ export class AlwaysChat {
   // Who would answer now. An open window does, also while the runner is on.
   who() { return this.reads.sessions.windows().length > 0 ? "window" : this.reads.needs.alive() ? "runner" : "nobody"; }
   sent(a, before = null, look = this.gate.look()) {
-    const world = this.from.world(look), w = { ...world, loose: look.loose, finds: (ws, id, finding) => { const x = this.from.agents(ws).agents.find((y) => y.id === id); return x ? litFinding({ ...x, ws }, this.from.state({ ...x, ws }), finding, world) : null; }, none: look.sure && !look.all.some((d) => look.isOff(d.id)) && !look.all.lost?.length }, its = this.from.assistant();
+    const world = this.from.world(look), w = { ...world, loose: look.loose, finds: (ws, id, finding) => { const x = this.from.agents(ws).agents.find((y) => y.id === id); return x ? litFinding({ ...x, ws }, this.from.state({ ...x, ws }), finding, world) : null; }, whose: this.whose(look) }, its = this.from.assistant();
     let held = null;
     try { held = fs.statSync(chatLockPath(this.home, a)).mtimeMs; } catch {}
     const file = its.agent === a.id && its.ws === a.ws && its.gen === a.gen ? this.from.tasks(a) : null, o = chatOf({ a, st: this.from.state(a), chat: this.read(a), file, before, who: this.who(), held }, w);
     return { state: o.state, n: sumOf(o), ...o };
+  }
+  // Whose a row of Needs you is, by the rules of what a phone sees elsewhere: where the session stands (sessions.js; one that came since `at` with
+  // the same address is another), the automations and runs a phone has (autoruns.js), and the specs and cards it can open. Null for all else.
+  whose(look) {
+    const { papers, sessions, autoruns, needs, cards } = this.reads, on = (ws) => look.on.find((d) => d.id === ws);
+    let mine;
+    const autos = () => (mine ??= autoruns.mine(needs.runner(), look.on, look)), paper = (d, id) => { const p = papers.of(d, look, (x) => x.r.id === id); return p.specs.length + p.decisions.length > 0; };
+    return (group, o, at) => {
+      if (group === "blocked" && o.terminal) { const { t, stands } = papers.stands(o.terminal, at, look); return stands === "on" ? sessions.place(t.id) : null; }
+      if (group === "blocked") return autos().runs.find((r) => r.id === o.run)?.ws ?? null;
+      const d = on(o.ws);
+      if (!d) return null;
+      const is = group === "allow" ? autos().automations[d.id].some((a) => a.name === o.automation) : group === "specs" ? paper(d, o.paper) : cards.of(d, look).some((e) => e.card?.id === o.card);
+      return is ? d.id : null;
+    };
   }
   // Every conversation a phone may have, for the nudge.
   short(look) { return look.on.flatMap((d) => this.from.agents(d.id).agents.map((a) => [d.id, a.id, this.sent({ ...a, ws: d.id }, null, look).n])); }
 
   async chat({ ws, agent, before, follow }) {
     await this.from.settle(ws);
+    await this.reads.autoruns.known(this.gate.look().on);
     if (follow === true) this.from.begin();
     const a = this.agent(ws, agent);
     if (!a) throw stop("not_there");
@@ -109,7 +125,7 @@ export class AlwaysChat {
     if (!a) return { is: "unsure" };
     const c = this.read({ ...a, ws: x.ws }), t = c.turns.find((y) => y.id === b.turn);
     if (c.corrupt) return { is: "unsure" };
-    if (x.what === "chat-say") return { is: t ? "in" : "never" };
-    return { is: !t ? "unsure" : this.same(c, t, x.what) ? "in" : "never" };
+    if (x.what === "chat-say") return { is: t ? "in" : c.turns.length < CHAT_KEEP ? "never" : "unsure" }; // older ones go
+    return { is: !t ? "unsure" : t.took?.includes(`${x.phone}-${x.act}`) || this.same(c, t, x.what) ? "in" : "never" };
   }
 }

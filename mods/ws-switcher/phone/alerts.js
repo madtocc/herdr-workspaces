@@ -10,7 +10,7 @@
 
 import fs from "node:fs";
 import { AlertBook } from "./alertbook.js";
-import { mark, tidy, plan, sent, counted, rungAll, nextC, whose, isLasting, gets } from "./alertfacts.js";
+import { mark, tidy, plan, sent, counted, rungAll, nextC, whose, isLasting, gets, joined } from "./alertfacts.js";
 import { AlertItems } from "./alertitems.js";
 import { AlertDesk, heldBack } from "./alertdesk.js";
 import { newKey, seal, body, testBody, wordsOf, trustWords, short } from "./alertseal.js";
@@ -259,7 +259,7 @@ export class Alerts {
     const phones = Object.fromEntries(Object.entries(this.s.phones).map(([id, p]) => {
       const { later, ...rest } = tidy(p, marks), left = later === true ? dark : (later ?? []).filter((w) => dark.includes(w)); // turned on while nobody could tell what waits
       const is = later === true ? { ...rungAll(rest, items), c: rest.c ?? 0 } : later ? counted(rest, items.filter((x) => x.kind === "specs" && later.includes(whose(x.ws)) && !left.includes(whose(x.ws)))) : rest;
-      const quiet = counted(is, away);
+      const quiet = joined(counted(is, away), items, marks);
       return [id, left.length ? { ...quiet, later: left } : quiet];
     }));
     this.save({ marks, phones }); // before anything is sent (alertfacts.js says why)
@@ -419,7 +419,8 @@ export class Alerts {
           if (!y && on.has(x.ws) && unreadIn(now, x)) return [x];
           if (!y || y.ws !== x.ws || y.is !== x.is || (isSession(x) && at[n]?.ws !== x.ws)) return [];
           // It asks something else by now: the words would be wrong, and the next round has the new ones.
-          return [{ ...y, k: x.k, v: x.v, ...(x.ask && y.stamp === x.stamp && { ask: x.ask }) }];
+          const { ends: _now, ...its } = y; // which turn a result came with is as it was marked: its agent may be further by now
+          return [{ ...its, k: x.k, v: x.v, ...(x.ends && { ends: x.ends }), ...(x.ask && y.stamp === x.stamp && { ask: x.ask }) }];
         });
       }
       await this.reads.ready();

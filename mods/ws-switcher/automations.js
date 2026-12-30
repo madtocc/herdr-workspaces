@@ -131,7 +131,7 @@ import { exec } from "./posix.js";
 import { LIST_AT, nextListTime } from "./putawayfacts.js";
 import * as fs from "fs/promises";
 import { due, nextAt, shortTime } from "./when.js";
-import { AGENT_NO_CHECK, parseAutomation, chainErrors, loadAutomations, withGlobals, expandIn, folderIn } from "./autoread.js";
+import { AGENT_NO_CHECK, parseAutomation, chainErrors, loadAutomations, withGlobals, expandIn, folderIn, runsAs } from "./autoread.js";
 import { withKnobs, programOf } from "./knobs.js";
 import { accountAgent, throughLauncher, withAccount, preflight, holdAgain, confirmDue } from "./pinfacts.js";
 import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem } from "./check.js";
@@ -139,12 +139,13 @@ import { atShell } from "./handfacts.js";
 import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote, adderStep, withAdderTell, adderNote } from "./runfacts.js";
 import { createdOf } from "./tellfacts.js";
 import {
-  withFrontFields, normCheck, normScript, effectiveTimeout, effectiveNotify, shouldNotify, formatDuration, shellOf, pruneRuns,
+  withFrontFields, normCheck, normScript, effectiveTimeout, effectiveNotify, shouldNotify, formatDuration, shellOf, pruneRuns, leftBehind,
 } from "./autofacts.js";
 import { OFF_NOTE, everyNext } from "./featuregate.js";
 import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, pauseEnds, lookFrom } from "./pausefacts.js";
 import { loadPause } from "./defs.js";
 import { Taker, PUT, CANCEL_PHONE } from "./phoneasks.js";
+import { offNow } from "./phone/phoneoff.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
 import { split, field, parentOf, withFields } from "./cardfields.js";
@@ -474,7 +475,7 @@ export class Runner {
     this.vault = { text: undefined, entries: [], error: null }; // meta.json as last read (names and policies, never values)
     this.vaultLooked = 0;
     this.held = null;           // the workspaces paused at the last tick
-    this.asked = new Map();     // a start that a phone asked for, while it's under way (asking()) -> { ask, say, done }
+    this.asked = new Map();     // a start that a phone asked for, while it's under way (asking()) -> { ask, seen, say, done }
     this.waited = new Map();    // a start out of the queue, while it's under way ("<workspace>/<name> <at>") -> the queued run's id
     this.loads = { begun: 0, in: 0 }; // load()s by number: one that began earlier doesn't put its list over a newer one
     this.phone = new Taker({
@@ -1007,8 +1008,7 @@ export class Runner {
       // What was waiting or running when the last runner stopped doesn't carry on: its queue and
       // its scripts went with it.
       const now = Date.now();
-      this.state.runs = this.state.runs.map((r) => (r.status === "queued" ? { ...r, status: "skipped", note: "The runner stopped while it waited for a slot." }
-        : r.status === "running" ? { ...r, status: "started", closed: now, closedWhy: "stopped", outcome: "failed", summary: "The runner stopped while its script ran." } : r));
+      this.state.runs = this.state.runs.map((r) => leftBehind(r, now));
       this.logsSwept = false; // once its runs are known (below)
       if (!this.state.origins) this.originsOnce();
     }
@@ -1355,15 +1355,18 @@ export class Runner {
     cx.spawn(async (cx) => { await this.start(ws, a, why, vars, key, how.folder, Boolean(how.manual), extra); cx.notify(); });
   }
 
-  // Run now on a phone: { workspace, name, text }. It answers with the first run that came of it, the moment that's in the runs;
+  // Whether a workspace was switched off for phones since one asked: looked at right before what it asked for is done.
+  async shutNow(ws) { return (await offNow(home(), exec))(ws); }
+  // Run now on a phone: { workspace, name, text, seen }. seen: what would run (runsAs()), when the text was signed for that: with another
+  // one nothing starts. It answers with the first run that came of it, the moment that's in the runs;
   // whether something runs is that run's to say (held, failed). say({ step }): turn, account, check, begins.
-  async askFromPhone({ workspace: ws, name, text, phone, act }, say) {
+  async askFromPhone({ workspace: ws, name, text, seen, phone, act }, say) {
     if (!this.automationsOn()) return { is: "no", why: "off" };
     const a = this.loaded ? this.find(ws, name) : null, body = typeof text === "string" ? text.trim() : "";
     if (!this.loaded) return { is: "no", why: "busy" };
     if (!a) return { is: "no", why: "gone" };
     if (this.starting.has(`${ws}/${name}`)) say({ step: "turn" });
-    return new Promise((done) => this.fire(this.cx, ws, a, FROM_PHONE, body ? { text: body, event: body } : {}, { manual: true, asked: { ask: `${phone}-${act}`, say, done } }));
+    return new Promise((done) => this.fire(this.cx, ws, a, FROM_PHONE, body ? { text: body, event: body } : {}, { manual: true, asked: { ask: `${phone}-${act}`, seen, say, done } }));
   }
   // A phone switched one on or off in its file: the files are read again now, however late the folder watch tells of it.
   async lookForPhone() {
@@ -1372,20 +1375,22 @@ export class Runner {
     return { is: "in" };
   }
   // Cancel on a phone: { workspace, run }, a run that waits its turn.
-  cancelFromPhone({ workspace: ws, run }) {
+  async cancelFromPhone({ workspace: ws, run }) {
     if (!this.loaded) return { is: "no", why: "busy" };
+    if (await this.shutNow(ws)) return { is: "no", why: "not_there" };
     if (this.waitQueue.some((q) => q.id === run && q.ws === ws)) { this.cancel(run, CANCEL_PHONE); return { is: "in" }; }
     return { is: "no", why: [...this.waited.values()].includes(run) || this.state.runs.some((r) => r.ws === ws && r.was === run) ? "started" : "gone" };
   }
-  // Allow on a phone: { workspace ("*" for one that every workspace has), name, check?, script? }, each the text the person signed. The file is
+  // Allow on a phone: { workspace ("*" for one that every workspace has, and from: where it was pressed), name, check?, script? }, each the text the person signed. The file is
   // read again here, and all of it is allowed or none. It says so only once the runner's memory on the disk has it.
-  async allowFromPhone({ workspace: ws, name, check, script }) {
+  async allowFromPhone({ workspace: ws, from = ws, name, check, script }) {
     if (!this.automationsOn()) return { is: "no", why: "off" };
     if (!this.loaded) return { is: "no", why: "busy" };
     const every = ws === "*", dir = every ? globalDir() : this.def(ws)?.dir && `${this.def(ws).dir}/automations`;
     if (!dir || typeof name !== "string" || !name || name.includes("/") || name.startsWith(".")) return { is: "no", why: "gone" };
     const asks = Object.entries({ check, script }).filter(([, text]) => text !== undefined);
     if (!asks.length) return { is: "no", why: "text" };
+    if (await this.shutNow(from)) return { is: "no", why: "not_there" };
     const file = `${dir}/${name}.md`, text = await readTextFile(file).catch(() => null);
     if (text === null) return { is: "no", why: "gone" };
     const a = parseAutomation(name, file, text, every ? "global" : "workspace"), k = `${ws}/${name}`, maps = { check: ["allowed", a.check], script: ["allowedScripts", a.body] };
@@ -1570,6 +1575,11 @@ export class Runner {
         return;
       }
       a = got.a;
+      // The words of a phone were signed for what was shown there: with anything else they go nowhere.
+      const phone = this.asking(ws, a.name, at, why);
+      if (phone?.seen !== undefined && phone.seen !== runsAs(a)) { phone.done({ is: "no", why: "changed" }); return; }
+      // It may have waited for its turn, too.
+      if (phone && await this.shutNow(ws)) { phone.done({ is: "no", why: "not_there" }); return; }
       if (this.kindOf(a) !== kind) {
         if (held || !manual) return; // a script now an agent run, or back: not this start
         kind = this.kindOf(a);

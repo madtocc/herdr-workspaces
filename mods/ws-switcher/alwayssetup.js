@@ -40,7 +40,7 @@ export class AlwaysSetup {
   attach(run) {
     if (run.onSetup) return;
     run.onSetup = (a, req, opts) => this.answer(a, req, opts);
-    run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`)?.();
+    run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`);
   }
   // The ids its drafted rows hold, and the ones Undo would bring back: taken, wherever a source gets one.
   async drafted(a) { const { file } = await this.load(a, []); return SF.setupBelongs(a, file) ? [...file.reads, ...(file.undo?.reads ?? [])].map((r) => r.sid).filter(Boolean) : []; }

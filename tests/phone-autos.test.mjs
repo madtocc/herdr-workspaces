@@ -1,11 +1,16 @@
 // A phone's automations, their runs and Run now: what the calls answer, that a start counts once or not at all, and that nothing of a
 // workspace that's off gets out.
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { PHONE, auto, home, part, put, runner, state, takes, text } from "./phone-autos-world.mjs";
 import { fits, like } from "./phone-autos-fits.mjs";
+import { AlertItems } from "../mods/ws-switcher/phone/alertitems.js";
+import { mark } from "../mods/ws-switcher/phone/alertfacts.js";
+import { leftBehind } from "../mods/ws-switcher/autofacts.js";
+import { liveDir } from "../mods/ws-switcher/windowfacts.js";
 
 const V = JSON.parse(fs.readFileSync(new URL("./phone-act-vectors.json", import.meta.url), "utf8"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -128,9 +133,14 @@ test("words of the person's own need the signature over them and over what would
   auto(h, "acme", "read", { when: "link" }, "Read {{text}}");
   assert.equal(t.did.length, 0);
   assert.equal((await w.ask("run_now", signed())).is, "in");
-  assert.deepEqual([t.did.length, t.did[0].text], [1, words]);
+  assert.deepEqual([t.did.length, t.did[0].text, sha(t.did[0].seen)], [1, words, seenSum(seen)], "whoever starts it compares it once more");
   assert.doesNotMatch(text(`${h}/.herdr/phone/sets.jsonl`), /example\.com/);
   t.stop();
+  // It changed behind this look: whoever starts it says so, and the row is as it is now.
+  const u = takes(h, { start: () => ({ is: "no", why: "changed" }) }), late = await w.ask("run_now", signed());
+  assert.deepEqual([late.is, late.why, late.now.name], ["no", "changed", "read"]);
+  fits(late, like("run_now"));
+  u.stop();
 });
 
 test("this program is killed in the middle: right behind its first line, with the ask there, taken, and with the run there", async () => {
@@ -198,4 +208,79 @@ test("a page that follows hears of a change that comes right behind its answer, 
   w.reads.autoruns.look();
   await sleep(30);
   assert.deepEqual(heard, ["autos"], "and once");
+});
+
+// The window saw the runs when it was last open; the runner went on by itself and was turned off after that.
+function after(h) {
+  const failed = { outcome: "failed", exitCode: 1 }, going = { closed: undefined, finishedAt: undefined, durationMs: undefined, exitCode: undefined, outcome: undefined, summary: undefined };
+  const old = run(1, "old00", { ...failed, name: "nightly", summary: "the old one" });
+  const seen = run(5, "seen0", { ...failed, name: "tidy", summary: "read in the bell" });
+  const night = [run(9, "que00", { ...going, name: "review", kind: undefined, status: "queued" }), run(8, "go000", { ...going, status: "running" }), run(7, "new00", { ...failed, name: "nightly", summary: "rsync: gone", logFile: `${h}/.herdr/runner/logs/${id(7, "new00")}.log` })];
+  const autos = { acme: ["backup", "nightly", "review", "tidy"].map((name) => pub({ name, run: name === "review" ? "agent" : "shell" })) };
+  put(`${h}/.herdr/runner/logs/${id(7, "new00")}.log`, "rsync: gone\n");
+  put(`${h}/.config/herdr-app/shared.json`, { "workspaces.automation.runs": [seen, old], "workspaces.automations": autos });
+  put(`${h}/.herdr/runner/automations.json`, { runs: [...night, seen, old] });
+  put(`${h}/.herdr/notifications.json`, { read: {}, dismissed: { [`run:${seen.id}`]: T + 6 * 60000 }, events: [] });
+  return { autos, runs: [...night, seen, old], ids: [...night, seen, old].map((r) => r.id) };
+}
+const rows = async (w) => (await w.ask("runs")).list.map((r) => [r.run, r.state]);
+const needed = async (w) => (await w.ask("needs")).rest.runs.map((x) => x.run).sort();
+const items = (w) => new AlertItems({ reads: w.reads }).items(w.gate.look().on, Date.now()).items.map((x) => x.to.run).sort();
+
+test("nobody runs automations: the runs are the newest there are, and what was going when the runner ended is over", async () => {
+  const h = home(), w = part(h), { ids: [queued, going, newer, seen, old], autos } = after(h);
+  auto(h, "acme", "backup", { run: "shell" }, "cp a b");
+  // Turned off a while after the last run began: state.json is as old as the window's list.
+  runner(h, { on: false, at: T + 10 * 60000, automations: autos });
+  assert.deepEqual(await rows(w), [[queued, "skipped"], [going, "failed"], [newer, "failed"], [seen, "failed"], [old, "failed"]]);
+  const one = await w.ask("run_one", { ws: "acme", run: going });
+  assert.deepEqual([one.run.said, one.run.took, one.run.stop, one.run.cancel, one.run.ends], ["The runner stopped while its script ran.", 120000, null, false, null]);
+  assert.equal((await w.ask("run_one", { ws: "acme", run: queued })).run.note, "The runner stopped while it waited for a slot.");
+  assert.equal((await w.ask("run_one", { ws: "acme", run: newer })).out.text, "rsync: gone\n");
+  // In Needs you: the newer failure in place of the old one, the script that was stopped, and not what was closed in the bell.
+  assert.deepEqual(await needed(w), [going, newer].sort());
+  assert.deepEqual(items(w), [going, newer].sort());
+  await w.ask("runs_seen", { upto: Date.now() });
+  assert.equal((await w.ask("runs")).fresh, 0);
+});
+
+test("what's going stays going while a window runs it, or while the runner's process is there", async () => {
+  const stale = Date.now() - 600000, ended = spawnSync(process.execPath, ["-e", ""]).pid;
+  for (const [what, is, states] of [
+    ["asleep", { at: stale, pid: process.pid }, ["queued", "running"]],
+    ["ended without a word", { at: stale, pid: ended }, ["skipped", "failed"]],
+    ["off, a window open", { on: false, at: stale, window: true }, ["queued", "running"]],
+    ["off a moment ago, before it noticed", { on: false, pid: ended }, ["queued", "running"]],
+    ["off and quiet", { on: false, at: stale, pid: process.pid }, ["skipped", "failed"]],
+  ]) {
+    const h = home(), w = part(h);
+    after(h);
+    runner(h, is);
+    if (is.window) put(`${liveDir(h)}/main.json`, { key: "main", home: h, at: Date.now(), main: true });
+    assert.deepEqual((await rows(w)).slice(0, 2).map((r) => r[1]), states, what);
+  }
+});
+
+test("the runner turned off and on again rings for a stopped script once, and for no run again", async () => {
+  const h = home(), w = part(h), { autos, runs, ids: [, going] } = after(h);
+  let marks = {};
+  // The alerts' marks by the run each one opens: another one of them is another ring.
+  const look = async () => {
+    await w.ask("needs");
+    const found = new AlertItems({ reads: w.reads }).items(w.gate.look().on, Date.now()).items;
+    const out = mark(marks, found, Date.now(), new Set(), false, []);
+    marks = out.marks;
+    return Object.fromEntries(out.items.map((x) => [x.to.run, x.v]));
+  };
+  runner(h, { runs, automations: autos });
+  const living = await look();
+  runner(h, { on: false, at: Date.now() - 600000, runs, automations: autos });
+  const off = await look();
+  assert.deepEqual([Object.keys(off).length, Object.keys(living).length], [2, 1]);
+  assert.deepEqual(Object.entries(living).map(([k]) => off[k]), Object.values(living));
+  // Back: it says of the script what the phone did, at a time of its own.
+  const back = runs.map((r) => leftBehind(r, Date.now()));
+  put(`${h}/.herdr/runner/automations.json`, { runs: back });
+  runner(h, { runs: back, automations: autos });
+  assert.equal((await look())[going], off[going]);
 });

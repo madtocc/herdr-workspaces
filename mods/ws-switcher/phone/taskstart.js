@@ -4,9 +4,9 @@
 //
 //   task_start { task, ws?, project?, who?, branch?, with?, without?, follow? }
 //     project: a folder's key, or null for the workspace's own. with, without: ids of connectors switched on and off by the person.
-//     { state: ready | reading | no | gone, why, n, rev, ws, project, place, spaces, who, pick, branch, uses, text, sum, seen, again, face, runner, limit }
+//     { state: ready | reading | no | gone, why, n, rev, ws, project, place, spaces, who, pick, branch, uses, text, odd, sum, seen, again, face, runner, limit }
 //     place: the key of the folder it starts in, as it's signed. why, with `no`: state, place, closed, folder, missing (the workspace
-//     has no agent), limit, nobody.
+//     has no agent), limit, nobody. odd: how many signs that nobody sees are in `text`, as auto_page counts them.
 //
 // The rules are the Mac's own: where a task goes and what its agent is told are assistfacts.js's, its connectors usesfacts.js's, and
 // which presets there are and whether they ask is starts.js's. Which account a preset starts on only its taker can tell: it's asked
@@ -15,7 +15,7 @@
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
-import { agentFor, againView, branchOf, connsPath, presetMark, refKey, START_MAX, startText } from "../assistfacts.js";
+import { agentFor, againView, branchOf, connsPath, presetMark, onlySeen, refKey, START_MAX, startText, unseenIn } from "../assistfacts.js";
 import { blindNow, blindOf, cleanPicks, connectorsOf, emptyConns, folderMark, listStale, NOTES, parseConns, reading, shownOf, toolsStale, TOOLS_RUN_MS, viewOf, withPick } from "../usesfacts.js";
 import { redact } from "../alwaysfacts.js";
 import { limitOf, placesOf, spacesOf } from "../alwaysphone.js";
@@ -67,13 +67,13 @@ export class TaskStart {
     const picks = to.same ? cleanPicks(body.uses) : {}, accounts = it ? (await look.text(`${this.home}/.herdr/accounts.json`)) ?? "" : "";
     const uses = it && no !== "state" && no !== "nobody" ? await this.uses(phone, a, { to, it, accounts, picks, uses: assistant.uses, on: ids(args.with), off: ids(args.without) }, { line, go }) : { wait: false, known: false, items: null, blind: [], picks };
     const text = redact((row.run ? body.start : null) ?? startText(row, body)), on = uses.items?.filter((c) => c.on).map((c) => c.id) ?? [];
-    const g = body.again, was = againView(row, body) && g?.key === refKey(row.refs[0]) ? g.state : null, again = was === "gone" ? { is: "deleted", text: null } : was === "edited" ? { is: "edited", text: redact(g.text) } : null;
+    const g = body.again, was = againView(row, body) && g?.key === refKey(row.refs[0]) ? g.state : null, again = was === "gone" ? { is: "deleted", text: null } : was === "edited" ? { is: "edited", text: redact(onlySeen(g.text)) } : null;
     const seen = it && !uses.wait ? sha(JSON.stringify([a.ws, a.id, a.gen, row.id, row.rev, to.ws, to.place, it.row.who, it.row.sum, it.row.asks, branch.on, uses.known, uses.items?.map((c) => [c.id, c.name, c.on, c.rules]) ?? null, uses.blind])) : null;
     const page = {
       state: no ? "no" : uses.wait ? "reading" : "ready", ...(no && { why: no }), rev: row.rev, ws: to.ws, project: to.project, place: to.place ?? null, spaces: spacesOf(assistant, w),
       who: all.map((x) => ({ who: x.row.who, name: x.row.name, program: x.row.app, sum: x.row.sum, asks: x.row.asks, sign: x.row.sign })), pick: it?.row.who ?? null, branch: { can: branch.can, on: branch.on, why: branch.why },
       uses: { known: uses.known, list: (uses.items ?? []).map((c) => ({ id: c.id, name: redact(c.name), on: c.on, writes: c.read, why: whyOf(c, uses.blind) })) },
-      text, sum: sha(text), seen, again, face: this.reads.settings.face(phone) !== false, runner, limit,
+      text, odd: unseenIn(text), sum: sha(text), seen, again, face: this.reads.settings.face(phone) !== false, runner, limit,
     };
     const { runner: r, ...rest } = page, its = it && { a, row, to, it, accounts, branch: branch.on, uses, on, look, asks: it.row.asks };
     return { page: { state: page.state, n: sha(JSON.stringify([rest, r.on, r.by])).slice(0, 16), ...page }, its };

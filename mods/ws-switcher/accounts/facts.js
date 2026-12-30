@@ -306,10 +306,10 @@ export function reportRows(agent, text) {
   return null;
 }
 // What the cache keeps of one try. was: the account's entry. rows and rowsAt stay as they were when nothing could be read (usageAt says
-// when that was). none: the program answered and tells no numbers.
-export function usageFacts(was, { rows = null, none = false, now }) {
+// when that was), and so does top, the one Settings > Accounts shows, unless it's signed out. none: the program answered and tells no numbers.
+export function usageFacts(was, { rows = null, none = false, signedIn = null, now }) {
   const got = Boolean(rows?.length);
-  return { top: topRow(rows) ?? null, usageAt: now, rowsAt: got ? now : was?.rowsAt ?? null, ...(got && { rows }), none: !got && none };
+  return { top: got ? topRow(rows) : none || signedIn === false ? null : was?.top ?? null, usageAt: now, rowsAt: got ? now : was?.rowsAt ?? null, ...(got && { rows }), none: !got && none };
 }
 
 // Signed out, as an agent's print run says it.

@@ -11,7 +11,7 @@
 // Run now: whoever runs automations is asked over a file (../phoneasks.js), because an older `.run` file says nothing back and would still
 // run an hour later. What came of it is the first run of that start, found by its `ask`, so this Mac's files say it also after this
 // program ended in the middle. With nobody there, nothing is asked. `words` of the person's own go to an agent, so they're signed
-// (../actsigned.js do run) with what would run.
+// (../actsigned.js do run) with what would run, and whoever starts it compares that once more with what it starts.
 
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -19,6 +19,7 @@ import { Asker, partsOf } from "../phoneasks.js";
 import { seenLines } from "../putawayfacts.js";
 import { filesOf, lives, writtenAt } from "./askfiles.js";
 import { no as stop } from "./homes.js";
+import { runsAs } from "../autoread.js";
 import { AutoSet } from "./autoset.js";
 import { AutoPage } from "./autopage.js";
 import { AutoAllow } from "./autoallow.js";
@@ -104,7 +105,8 @@ export class Autos {
       // Whose it is may have to be looked up. What would run is read again right behind that, and nothing is waited for from there on.
       const { hidden } = await this.whose(d), a = this.runs.fromFile(d, name);
       if (!a || hidden.has(`${d.id}/${name}`)) return no("gone");
-      if (words !== null && a.run !== "shell") {
+      const signs = words !== null && a.run !== "shell";
+      if (signs) {
         const { p, why } = this.does.signed(run, { text, sig }, "run");
         if (why) return no(why);
         if (p.item !== `${a.scope === "global" ? "every" : "own"} ${name}` || p.text !== sha(words)) return no("text");
@@ -112,7 +114,7 @@ export class Autos {
       }
       if (this.runs.runner().by === "nobody") return no("nobody");
       run.begin({ look: { what: "auto", on: name, how: words === null ? "run" : "run-text" }, by: { name } });
-      this.asker.send(run.entry, { do: "run", workspace: d.id, name, text: words ?? "" }, this.wait);
+      this.asker.send(run.entry, { do: "run", workspace: d.id, name, text: words ?? "", ...(signs && { seen: runsAs(a) }) }, this.wait);
       return this.became(run.entry, run.step);
     });
   }
@@ -150,7 +152,7 @@ export class Autos {
   async became(x, onStep) {
     const end = await this.asker.end(x, onStep);
     if (end.is === "back") return no("silent");
-    if (end.is === "no") return no(end.why, end.why === "off" ? OFF : {});
+    if (end.is === "no") return no(end.why, end.why === "off" ? OFF : end.why === "changed" ? { now: await this.rowOn(x.ws, x.by.name) } : {});
     if (end.is !== "in") return null;
     await this.shows(x.ws, () => this.ran(x));
     return { is: "in" };

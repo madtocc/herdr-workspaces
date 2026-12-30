@@ -11,7 +11,7 @@ import { holdBy, engineBy } from "./cardhold.js";
 import { withFields, nextId, wsDir, tilde } from "./automations.js";
 import { loadScripts, isSetUp } from "./treescripts.js";
 import { toTryOf } from "./inboxfacts.js";
-import { DRAFT, cardOf, presetMark, line } from "./assistfacts.js";
+import { DRAFT, cardOf, presetMark, line, onlySeen } from "./assistfacts.js";
 
 const BEAT_S = 20;            // a start under way says so this often; one silent for START_WAIT_MS has stopped
 const TRY_SHOWN = 20;
@@ -80,7 +80,7 @@ export class CardWork {
   }
   // The card, made or gone on with, with this attempt's line in it. { ws, id, file, mark, … } and the task as the board has it.
   async make(a, row, asked, folder) {
-    const def = this.def(asked.ws), b = this.board(def.id), was = row.run.card, body = `${asked.text.trim()}\n\n${DRAFT}`, title = line(row.title, 120);
+    const def = this.def(asked.ws), b = this.board(def.id), was = row.run.card, body = `${asked.text.trim()}\n\n${DRAFT}`, title = line(onlySeen(row.title), 120);
     const own = { agent: asked.preset, assistant: cardOf(a, row.id, row.run.n) };
     if (was) {
       let task = null;
@@ -160,7 +160,7 @@ export class CardWork {
       const text = await this.w.files.read(file), head = split(text ?? "").head;
       if (field(head, "assistant") !== want) continue;
       const c = readCard(text, this.board(ws)), told = row.run.card ? null : (await this.w.files.bodies(a, [row]))[row.id]?.start;
-      const own = told && c.col === this.board(ws).start && !c.terminal && field(head, "title") === line(row.title, 120) && split(text).body.trim() === `${told.trim()}\n\n${DRAFT}`;
+      const own = told && c.col === this.board(ws).start && !c.terminal && field(head, "title") === line(onlySeen(row.title), 120) && split(text).body.trim() === `${told.trim()}\n\n${DRAFT}`;
       return { ws, id: c.id || file.split("/").pop().replace(/\.md$/, ""), file, col: c.col, pr: c.pr, branch: c.branch, worktree: c.worktree, try: c.try, mark: own ? markOf(text) : row.run.card?.mark ?? null };
     }
     return null;

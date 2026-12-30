@@ -5,7 +5,9 @@
 // What's put away in Needs you is apart too (hidden): it's sent to no phone, but what rang for it is kept, so that one the person
 // brings back stands again without ringing. `anew`: when a Not now on it ended because it changed, then it rings once more.
 // What an always-on agent or the assistant marks as needing the person (kind "agents") isn't in Needs you's rows: it comes from
-// alwaysreads.js, by the fence and the rules of the pages that show it. `rests`: it's outside the agent's hours.
+// alwaysreads.js, by the fence and the rules of the pages that show it. `rests`: it's outside the agent's hours. A question of a task's
+// agent is one thing with what that agent's own terminal asks: `with` has the keys that one has (alertfacts.js rings for one of them).
+// What came of its run is one thing with that agent being done: `ends` says which turn of it that is.
 //
 // It's asked right before each message is sealed, so nothing in it is waited for. The only things remembered are who started whom
 // and which helpers were at work at the last look, because an ended terminal says neither.
@@ -13,6 +15,8 @@
 import * as F from "../specfacts.js";
 import { short } from "./alertseal.js";
 import { startOf } from "../phonestartfacts.js";
+import { taskLabel } from "../assistfacts.js";
+import { endOf } from "./alertfacts.js";
 
 const MINUTE = 60000;  // done for this long, and nobody looked
 const EARLY = 10000;   // one that a phone started may be taken away again for so long (start.js): that phone hears of it by itself
@@ -68,10 +72,29 @@ export class AlertItems {
   // The sign has the agent's own name of a thing in it, so it's kept as a hash.
   agents(on, now) {
     const names = new Map(on.map((w) => [w.id, w.name]));
-    return (this.always?.rings(on, now) ?? []).map(({ a, what, id, title, sign, since, rests }) => ({
+    return (this.always?.rings(on, now) ?? []).map((x) => ({ x, by: x.asks ? this.asker(x, now) : null, ends: x.ends ? this.ender(x) : null })).filter(({ by }) => !by?.over).map(({ x: { a, what, id, title, sign, since, rests }, by, ends }) => ({
       key: `${what === "task" ? "task" : "always"} ${a.ws}/${a.id}/${a.gen}/${id}`, kind: "agents", what, is: "needs", ws: a.ws, place: names.get(a.ws), name: a.name, title, since, turn: 0, sign: short(sign, 11),
-      to: what === "task" ? { kind: "task", id } : { kind: "finding", ws: a.ws, agent: a.id, id }, ...(rests && { rests }),
+      to: what === "task" ? { kind: "task", id } : { kind: "finding", ws: a.ws, agent: a.id, id }, ...(rests && { rests }), ...(by && { with: by.keys }), ...(ends && { ends }),
     }));
+  }
+  // The terminal of a task's agent, or null: it isn't there, or its address is another one's by now.
+  taskAt({ a, id }, address) {
+    const t = this.reads.engine.terminals.get(address), its = t?.labels?.["ws.task"];
+    return !t || (its && its !== taskLabel(a, id)) ? null : t;
+  }
+  // Whose question a task has: { keys } of what its terminal asks, or { over }: it asks nothing any more, so it was answered, and the
+  // task says so in a moment, or a phone just started it and hears by itself. null: that terminal isn't there.
+  asker({ a, id, asks }, now) {
+    const t = this.taskAt({ a, id }, asks);
+    if (!t) return null;
+    const over = t.live && ((t.status?.state && t.status.state !== "blocked") || this.isEarly(t, now));
+    return over ? { over } : { keys: ["agent", "trust"].map((k) => `${k} ${nameOf(t.id, t.made)}`) };
+  }
+  // The turn a task's run came to the person with. Its agent may still be at work in it (its card is in Review before it stops), and the
+  // engine counts a turn when it ends. null: it isn't there, or went on since, and then nobody can say.
+  ender({ a, id, ends, since }) {
+    const t = this.taskAt({ a, id }, ends);
+    return !t?.live || (t.at ?? t.made) > (since ?? 0) ? null : endOf(`agent ${nameOf(t.id, t.made)}`, t.turn + (atWork(t) ? 1 : 0));
   }
   // What no watch tells of: any of it is another one, its hours began or a snooze ended, or a folder has to be looked at (know()).
   stamp(on, now) { return this.always ? short(JSON.stringify([this.agents(on, now).map((x) => [x.key, x.sign, x.rests === true]), this.always.unknown(on)]), 16) : ""; }

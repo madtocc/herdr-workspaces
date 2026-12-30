@@ -42,7 +42,7 @@ export class AlwaysReads {
       return homes.owner(folder, now.all)?.id ?? null;
     };
     return {
-      look: now, on: (id) => on.has(id), owner, now: Date.now(), runner: this.runner(),
+      look: now, none: now.sure && !now.all.some((d) => now.isOff(d.id)) && !now.all.lost?.length, on: (id) => on.has(id), owner, now: Date.now(), runner: this.runner(),
       defs: now.on.filter((d) => !d.error).map((d) => ({ id: d.id, name: d.name, root: d.root, folders: homes.foldersOf(d) })),
       key: (ws, folder) => placeKey(ws, homes.about(on.get(ws)).real[folder] ?? folder),
       goes: (id) => { const made = this.reads.engine.terminals.get(id)?.made, at = made === undefined ? null : gate.sessionAt(id, made); return at ? { session: id, made } : null; },

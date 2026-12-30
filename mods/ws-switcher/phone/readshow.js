@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { DIR, plainWs, parseRequests, askWords } from "../connfacts.js";
+import { DIR, plainWs, parseRequests, parseConnections, askWords } from "../connfacts.js";
 import { startOf } from "../connectors/lookup.js";
 import { short } from "./homes.js";
 import { read } from "./book.js";
@@ -19,6 +19,7 @@ const LEFT = 5000;       // a window that's open didn't stamp it for so long
 const EVERY = 10000;     // between two sweeps while one waits
 const PLACED = 5000;     // a new terminal's space is told of after the terminal: until then nothing is said of where it is
 const LONGEST = 60000;   // of a sweep
+const MAIN = "the main calendar";
 
 export const requestsFile = (home, ws) => `${home}/${DIR}/${ws}/requests.json`;
 // What cli.js needs to find claude and gh, and claude its own sign-in: nothing of who runs this. launchd's PATH is bare, so it's the person's.
@@ -40,6 +41,16 @@ export class ReadShow {
   // All that a workspace's file has, as it is now.
   all(ws) { return plainWs(ws) ? this.reads.needs.file(requestsFile(this.home, ws), (t) => parseRequests(t).file?.requests, []) : []; }
   of(ws, id) { return this.all(ws).find((r) => r.id === id) ?? null; }
+
+  // The request as a phone is told of it, never what's compared or read by. Google names an account's main calendar by the account's address, which
+  // no phone gets: it's said as what it is. Whose main one: of the account that's picked, and before that of any here. Another person's keeps
+  // its address, or nobody would know what they allow.
+  told(r) {
+    if (r?.service !== "googlecalendar") return r;
+    const mine = this.reads.needs.file(`${this.home}/${DIR}/${r.ws}/connections.json`, (t) => parseConnections(t).file?.connections, []).filter((c) => c.service === r.service && (!r.connection || c.id === r.connection)).map((c) => String(c.identity?.user ?? "").toLowerCase());
+    const is = (id) => mine.includes(String(id ?? "").trim().toLowerCase()), name = (x) => (x && is(x.id) ? { ...x, name: MAIN, main: true } : x);
+    return { ...r, in: is(r.in) || /^\s*primary\s*$/i.test(r.in) ? MAIN : r.in, resource: name(r.resource), ...(Array.isArray(r.found) && { found: r.found.map(name) }) };
+  }
 
   // Where each terminal is by all that's known at this moment: fn(id) → { ws, pid, made }, ws null for none, or undefined while it can't be told.
   places() {
@@ -67,7 +78,7 @@ export class ReadShow {
   // The asking session as a phone has it, or null: then what the request itself says.
   session(r) { return (this.reads.sessions.by.get(r.ws) ?? []).find((s) => s.id === r.terminal) ?? null; }
   who(r) { return this.session(r)?.name ?? (short(r.who || r.agent || "", 120) || "An agent"); }
-  rows(on) { return this.list(on).map((r) => ({ ws: r.ws, read: r.id, since: r.at, until: r.expiresAt, who: this.who(r), words: askWords(r) })); }
+  rows(on) { return this.list(on).map((r) => ({ ws: r.ws, read: r.id, since: r.at, until: r.expiresAt, who: this.who(r), words: askWords(this.told(r)) })); }
   // All that a page says of any of them may have changed when this has: also of those that are over, and of no other one.
   heard(on) { const at = this.places(); return JSON.stringify(on.map((w) => this.all(w.id).filter((r) => this.shares(r, at)))); }
   // What an alert goes by.

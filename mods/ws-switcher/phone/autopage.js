@@ -7,6 +7,7 @@
 // they can't read. `seen` stands for all that the page shows, but not for what moves by itself (the next start, the last run).
 
 import crypto from "node:crypto";
+import { unseenIn } from "../assistfacts.js";
 import { scriptStops } from "../autofacts.js";
 import { folderIn } from "../autoread.js";
 import { base, dotted } from "./chatwords.js";
@@ -17,13 +18,10 @@ import { OFF, seenSum, told } from "./autoruns.js";
 
 const LONG = 200 * 1024;  // bytes of a check or a script; a longer one is allowed on the Mac
 const TOLD = 8 * 1024;    // of what an agent is told
-// Signs that can't be seen or that turn the direction of writing: a line with one may look like another. A line's end and a tab may stand.
-const ODD = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
-const odd = (text) => (text?.match(ODD) ?? []).length;
 
 export class AutoPage {
   constructor(autos, { starts = null } = {}) {
-    Object.assign(this, { autos, runs: autos.runs, reads: autos.reads, starts });
+    Object.assign(this, { autos, runs: autos.runs, reads: autos.reads, starts, shown: new Set() });
     autos.gate.add("auto_page", "one", async (phone, a, _l, [d]) => {
       await this.reads.ready();
       if (a.follow === true) await this.runs.follows();
@@ -31,11 +29,14 @@ export class AutoPage {
       return this.page(d, a.name, { show: a.show === true, phone });
     }, null, false, { what: "autos" });
   }
-  // As a phone gets it. phone: whose Show is written down.
+  // As a phone gets it. phone: whose Show is written down, once for as long as its page is open: it's asked for again with each change, and a
+  // page that's opened anew is asked for without show first.
   async page(d, name, { show = false, phone = null } = {}) {
     const { raw, ...p } = await this.whole(d, name, show);
     if (p.state !== "here") return p;
-    if (show && raw.keys && phone) this.autos.gate.looked?.note({ phone, what: "show", ws: d.id, on: name, of: "text" });
+    const its = phone && JSON.stringify([phone.id, d.id, name]);
+    if (its && !show) this.shown.delete(its);
+    if (its && show && raw.keys && !this.shown.has(its)) { this.shown.add(its); this.autos.gate.looked?.note({ phone, what: "show", ws: d.id, on: name, of: "text" }); }
     return { state: "here", n: this.autos.numbered(["auto", d.id, name, show], p), ...p };
   }
   // raw: { check, script } as the runner compares them, sum: of all that would run, keys: how many places look like one. show: without dots.
@@ -56,7 +57,7 @@ export class AutoPage {
       secrets: (a.secretEnv ?? []).map((p) => ({ name: told(p.name, 100), as: told(p.env, 100) })),
       tab: a.terminal === true, limit: script && !a.terminal ? scriptStops(a.timeoutMs) : a.timeoutMs || null, for: a.scope === "global" ? "all" : "ws",
     };
-    const dots = show ? 0 : hidden, strange = odd(a.check) + (script ? odd(a.body) : 0), { last: _l, next: _n, trouble: _t, ...what } = auto;
+    const dots = show ? 0 : hidden, strange = unseenIn(a.check) + unseenIn(a.body), { last: _l, next: _n, trouble: _t, ...what } = auto;
     const seen = !(check?.waits || run?.waits) || check?.long || run?.long || dots ? null : crypto.createHash("sha256").update(JSON.stringify([d.id, what, is, strange])).digest("hex");
     return { state: "here", auto, runner: this.runs.runner(), ...is, added: this.added(a), hidden: dots, odd: strange, seen, sign: true, raw: { check: a.check || null, script: script ? a.body : null, sum: seenSum(a), keys: hidden } };
   }

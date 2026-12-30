@@ -41,6 +41,8 @@ const str = (v) => (typeof v === "string" ? v : "");
 const own = (o, k) => (typeof k === "string" && Object.hasOwn(o ?? {}, k) ? o[k] : null);
 
 const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
+// A file as it is at this moment: another word once anybody has written it, also when it says the same again.
+const markOf = (f) => { try { return [read(f), fs.statSync(f).mtimeMs]; } catch { return null; } };
 const exec = (cmd, args, { timeout = 20000 } = {}) => new Promise((done) => execFile(cmd, args, { timeout }, (e, stdout, stderr) => done({ code: e ? (Number.isInteger(e.code) ? e.code : 1) : 0, stdout, stderr })));
 
 // What each press on a task does: fn({ file, row, body, ask, places, now }) → what editTasks() takes, or an error with why. made(row, by, sum):
@@ -150,7 +152,7 @@ export class Tasks {
         const w = this.still(a, row), now = Date.now();
         if (!its.reply && pressed(file, ask.task, ask.rev).stale) throw halt("changed");
         const out = its.fn({ file, row, body, ask, places: this.from.places(w), now });
-        const sum = (t) => sumOf([act, t]), by = { agent: a.id, gen: a.gen, task: row.id, rev: row.rev, do: ask.do, ...(ask.do === "place" && { ws: ask.ws, project: sum(out.file.tasks[row.id].project ?? null) }), ...(its.reply && { was: sum(replyText(body.reply)), text: sum(replyText(out.bodies[row.id].reply)) }) };
+        const sum = (t) => sumOf([act, t]), by = { agent: a.id, gen: a.gen, task: row.id, rev: row.rev, do: ask.do, ...(ask.do === "place" && { ws: ask.ws, project: sum(out.file.tasks[row.id].project ?? null) }), ...(its.reply && { body: row.body, was: sum(replyText(body.reply)), text: sum(replyText(out.bodies[row.id].reply)) }) };
         begin = () => {
           this.still(a, row);
           if (begun) return;
@@ -228,7 +230,7 @@ export class Tasks {
     if (b.do === "start") {
       if (r?.run?.by === `${x.phone}-${x.act}`) {
         if (r.state === "starting") return later;
-        return r.state === "needs" && r.why === "failed" ? no("failed") : ["working", "needs"].includes(r.state) ? { is: "in" } : { is: "unsure" };
+        return r.state === "needs" && r.why === "failed" && !r.run.terminal ? no("failed") : { is: "in" }; // its agent ran, whatever became of the task since
       }
       if (Date.now() <= b.last + this.late) return later;
       return r && !(r.run?.started >= b.at) ? { is: "never" } : { is: "unsure" }; // nothing starts any more: its taker looks at `last` in the write that begins it
@@ -242,7 +244,7 @@ export class Tasks {
     if (file.corrupt || !r) return { is: "unsure" };
     if (b.text) {
       const reply = this.from.body(a, r)?.reply, is = reply ? sumOf([act, replyText(reply)]) : null;
-      return { is: is === b.text ? "in" : is === b.was ? "never" : "unsure" };
+      return { is: is === b.text ? "in" : is === b.was && r.body === b.body ? "never" : "unsure" };
     }
     return { is: r.rev === b.rev ? "never" : r.rev === b.rev + 1 && TASK[b.do]?.made(r, b, (v) => sumOf([act, v])) ? "in" : "unsure" };
   }
@@ -284,10 +286,10 @@ export class Tasks {
       const a = this.agentAt(ws, ask.agent, ask.gen);
       if (find) this.finding(a, ask.finding);
       if (begun) return;
-      run.begin({ look: { what: AGENT[ask.do], on: name }, by: { agent: a.id, gen: a.gen, do: ask.do, ...(find && { finding: ask.finding, now }), ...(ask.watch != null && { watch: str(ask.watch) }) } });
+      run.begin({ look: { what: AGENT[ask.do], on: name }, by: { agent: a.id, gen: a.gen, do: ask.do, was: sumOf([run.entry.act, markOf(file)]), ...(find && { finding: ask.finding, now }), ...(ask.watch != null && { watch: str(ask.watch) }) } });
       begun = true;
     };
-    const io = this.io(find ? statePath(this.home, { ws, id: ask.agent }) : agentsPath(this.home, ws), begin);
+    const file = this.changed(ws, ask.agent, find), io = this.io(file, begin);
     return this.tries(() => locked(io, ws, async () => {
       const a = this.agentAt(ws, ask.agent, ask.gen);
       name = a.name;
@@ -320,12 +322,15 @@ export class Tasks {
       return { is: "in" };
     }));
   }
-  judgeAgent({ ws, by: b }) {
+  // The file that a press on an agent changes. find: on something it found.
+  changed(ws, id, find) { return find ? statePath(this.home, { ws, id }) : agentsPath(this.home, ws); }
+  // Not so in its file: it never was only while nobody has written that file since.
+  judgeAgent({ act, ws, by: b }) {
     const a = this.from.agents(ws).agents.find((x) => x.id === b.agent && x.gen === b.gen);
     if (!a) return { is: "unsure" };
     const f = b.finding ? own(this.from.state({ ...a, ws })?.findings, b.finding) : null, w = b.watch ? (a.watches ?? []).find((x) => x.id === b.watch) : null;
     const so = { pause: () => a.paused === true, resume: () => !a.paused && (!w || !["paused", "stopped"].includes(w.state)), handled: () => Boolean(f?.handled), snooze: () => f?.snoozed?.at === b.now }[b.do];
-    return { is: so?.() ? "in" : "never" };
+    return { is: so?.() ? "in" : b.was === sumOf([act, markOf(this.changed(ws, b.agent, b.finding))]) ? "never" : "unsure" };
   }
   async agentIn(x, as) {
     const b = x.by ?? x.of, none = as === "now" && x.why === "changed" ? { now: null } : {};

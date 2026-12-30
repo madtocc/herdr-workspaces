@@ -48,7 +48,7 @@ export class AutoAllow {
         by: { text, sig },
       });
       for (const k of signed) this.texts.put(raw[k]);
-      this.asker.send(run.entry, { do: "allow", workspace: it.every ? "*" : d.id, name: it.name, ...Object.fromEntries(signed.map((k) => [k, raw[k]])) }, this.autos.wait);
+      this.asker.send(run.entry, { do: "allow", workspace: it.every ? "*" : d.id, from: d.id, name: it.name, ...Object.fromEntries(signed.map((k) => [k, raw[k]])) }, this.autos.wait);
       const end = await this.asker.end(run.entry, run.step);
       if (end.is === "back") return no("silent");
       if (end.is === "no") return no(end.why, end.why === "off" ? OFF : end.why === "changed" ? await now() : end.why === "answered" ? { by: this.who(run.entry, it) } : {});

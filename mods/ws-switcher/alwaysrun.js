@@ -26,7 +26,7 @@ import {
   turnsLeft, turnsToday, useTurns, recordAttempt, recordFailure, recordWaiting, recordBehind, recordSkipped, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer, mayAnswer, turnsTold,
-  chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, markQuiet, liveNow, tasksNow, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
+  chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, markQuiet, liveNow, tasksNow, noticeOf, summaryDue, summaryWhen, daySummary, summaryOf, noteSummary, dayEvidence, dayKey,
   localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
   positionOwner, ownPosition, pickOf,
 } from "./alwaysfacts.js";
@@ -148,7 +148,7 @@ export class AlwaysRunner {
     // background runner's herdr-ws-notify. null: nothing is posted (a test, or no one to show it).
     Object.assign(this, { home, exec, readTextFile, writeTextFile, defs, presetsFor, featureOn, log, secretCli, post });
     this.onSetup = null;  // (agent, request): answers a setup's message (alwayssetup.js); null: they wait
-    this.onCancel = null; // (agent, message id): a message cancelled while it may be being answered
+    this.onCancel = null; // (agent, message id): what lets go of a message being answered from the setup, if one is
     this.offs = new Map(); // answer turns under way: how a Cancel lets go of one
     this.files = new AssistFiles({ home, exec, readTextFile, writeTextFile });
     this.costs = new Costs({ home, exec, readTextFile, writeTextFile, clock: () => this.clock(), note: (a, fn) => this.editState(a, fn), log });
@@ -685,9 +685,16 @@ export class AlwaysRunner {
       reqs.push({ name: n, req: r.ok ? r.req : null });
     }
     reqs.sort((x, y) => (x.req?.at ?? 0) - (y.req?.at ?? 0)); // a Cancel comes after the message it cancels, whatever they're called
-    await this.editChat(a, (c) => reqs.reduce((acc, x) => (x.req ? takeRequest(acc, x.req, now) : acc), c));
+    // A Cancel lets go of the answer under way here, but not when its message is being answered again by now: another take had it already, and
+    // it was tried again since. Looked up under the lock, where that's settled, and let go of once it's saved.
+    let gos = [];
+    await this.editChat(a, (c) => {
+      const next = reqs.reduce((acc, x) => (x.req ? takeRequest(acc, x.req, now) : acc), c);
+      gos = reqs.filter((x) => x.req?.kind === "cancel" && next.running?.id !== x.req.turn).flatMap((x) => [this.onCancel?.(a, x.req.turn), this.offs.get(`${a.ws}/${a.id}/${x.req.turn}`)]);
+      return next;
+    });
     for (const x of reqs) await this.exec("rm", ["-f", `${dir}/${x.name}`]).catch(() => {});
-    for (const x of reqs) if (x.req?.kind === "cancel") { this.onCancel?.(a, x.req.turn); this.offs.get(`${a.ws}/${a.id}/${x.req.turn}`)?.(); }
+    for (const go of gos) go?.();
     return reqs.length;
   }
   // One waiting request answered (the oldest), from the saved report and the conversation so far. Returns its id or null.
@@ -703,24 +710,24 @@ export class AlwaysRunner {
     if (!req) return null;
     req = { ...req, by };
     // What a phone may hear of, as it is now: those that were off when it was asked count as off, too.
-    const phone = req.from === "phone", isOff = phone ? await offNow(this.home(), this.exec) : null, was = new Set((req.without ?? []).map(fold)), off = (id) => phone && (isOff(id) || was.has(fold(id)));
+    const phone = req.from === "phone", isOff = phone ? await offNow(this.home(), this.exec) : null, was = new Set((req.without ?? []).map(fold)), off = (id) => phone && (isOff(id) || was.has(fold(id))), none = !phone || (!isOff.any && !was.size);
     if (off(a.ws)) { await this.giveChat(a, req, { error: "This workspace is switched off for phones: nothing was asked" }); return req.id; }
     let st = parseState((await this.read(statePath(this.home(), a))) ?? "");
     let file = null;
     if (live) ({ st, file } = await this.report(a, st, { texts: true }));
-    if (mine && takes(req)) { await answerChat(this, a, req, { st, file, off }, now); return req.id; }
+    if (mine && takes(req)) { await answerChat(this, a, req, { st, file, off, none }, now); return req.id; }
     if (req.kind === "setup") {
       if (!(await this.onSetup(a, mine ? { ...req, alone: true } : req, { report: live }))) return req.id;
       req = { ...req, kind: "ask" };
-      if (mine) { await answerChat(this, a, req, { st, file, off }, now); return req.id; }
+      if (mine) { await answerChat(this, a, req, { st, file, off, none }, now); return req.id; }
     }
-    const defs = this.defs() ?? [], seen = phone ? litWorld({ a, st, file, defs }, off) : { a, st };
+    const defs = this.defs() ?? [], seen = phone ? litWorld({ a, st, file, defs }, { off, none }) : { a, st };
     st = seen.st;
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
     const findingsState = !st.corrupt && belongsTo(a, st) ? st : null;
     const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
-    const turns = phone ? litTurns(c0.turns, { off, none: !defs.some((d) => off(d.id)) }) : c0.turns, watch = (a.watches ?? [])[0] ?? null;
-    const about = aboutOf({ a, findings: Object.values(findings), turns: turnsTold(turns, req) }, ownerIn(defs));
+    const turns = phone ? litTurns(c0.turns, { off, none }) : c0.turns, watch = (a.watches ?? [])[0] ?? null;
+    const about = aboutOf({ a: seen.a, findings: Object.values(findings), turns: turnsTold(turns, req) }, ownerIn(defs));
     const day = dayEvidence(seen.a, st.corrupt ? null : st, dayKey(now));
     // Cancel frees the conversation at once; what comes later is dropped. Each turn has a file of its own, since a cancelled
     // one still runs and removes its own.
@@ -811,7 +818,7 @@ export class AlwaysRunner {
         // No change since the last summary: noted quietly, no interruption.
         const summary = sum?.changed ? sum : null;
         // The assistant says so in one line in its chat.
-        if (summary || (file && sum)) { summaryText = sum.text; summaryInbox = sum.inbox ?? null; about = aboutOf({ a, findings: Object.values(told.findings), rows: sum.told ?? [], inbox: sum.inboxOf ?? [] }, ownerIn(this.defs() ?? [])); }
+        if (summary || (file && sum)) { summaryText = sum.text; summaryInbox = sum.inbox ?? null; about = aboutOf({ a, file, findings: summaryOf(told), rows: sum.told ?? [], news: sum.news ?? [], inbox: sum.inboxOf ?? [] }, ownerIn(this.defs() ?? [])); }
         notice = a.alerts?.desktop === false ? null : noticeOf(a, events, { preview: a.alerts?.preview === true, summary });
         return next;
       });

@@ -9,7 +9,7 @@
 
 import fs from "node:fs";
 import crypto from "node:crypto";
-import { chainErrors, folderIn, loadAutomations, parseAutomation, withGlobals } from "../autoread.js";
+import { chainErrors, folderIn, loadAutomations, parseAutomation, runsAs, withGlobals } from "../autoread.js";
 import { runWord, scriptStops } from "../autofacts.js";
 import { terminalOf } from "../runfacts.js";
 import { PAUSE_FILE, pausedNow, readPause } from "../pausefacts.js";
@@ -37,8 +37,7 @@ export function told(text, most, line = true) {
 const timeOf = (id) => Number(/^\d+/.exec(String(id))?.[0] ?? 0);
 const newest = (a, b) => timeOf(b.id) - timeOf(a.id) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 // What would run, as one word: another one once anything of that is another. As the file or the published list has it.
-const PARTS = ["scope", "name", "run", "shell", "terminal", "agent", "model", "effort", "account", "folder", "check", "body", "timeout", "card", "keep", "remote"];
-export const seenSum = (a) => sha(JSON.stringify([...PARTS.map((k) => a[k] ?? null), (a.secretEnv ?? []).map((p) => [p.env, p.name])]));
+export const seenSum = (a) => sha(runsAs(a));
 
 export class AutoRuns {
   constructor({ reads, home, now = Date.now }) { Object.assign(this, { reads, home, now, real: new Map(), learning: new Set() }); }
@@ -65,6 +64,19 @@ export class AutoRuns {
     this.learning.add(at);
     this.soon ??= setTimeout(() => { this.soon = null; if (this.learning.size) this.learn().then(() => this.reads.moved()).catch(() => {}); }, 20);
     this.soon.unref?.();
+  }
+  // The runs that have a tab of their own, by their terminal and that tab: "<terminal> <tab>" -> the run, as whoever ran it wrote it down.
+  // Also when nobody runs automations any more: a tab's id never comes back.
+  tabs() {
+    const list = this.memory().runs;
+    if (Array.isArray(list) && list !== this.kept?.list) this.kept = { list, by: new Map(list.filter((r) => r?.terminal && r.tab && r.space).map((r) => [`${r.terminal} ${r.tab}`, r])) };
+    return this.kept?.by ?? new Map();
+  }
+  // Until it's known whose the folders of their sessions are, for places.js.
+  async see() {
+    const tabs = this.tabs(), now = this.reads.gate.look();
+    for (const t of this.reads.engine.terminals.values()) { const r = t.live && tabs.get(`${t.id} ${t.labels["herdr.tab"]}`); if (r) { this.clear(r.folder, now); this.clear(t.folder, now); } }
+    if (this.learning.size) await this.learn();
   }
   async learn() {
     const { homes } = this.reads, all = [...this.learning];

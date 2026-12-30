@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { setShared, shared } from "herdr";
 import { Runner } from "../mods/ws-switcher/automations.js";
+import { runsAs } from "../mods/ws-switcher/autoread.js";
 import { loadDefs } from "../mods/ws-switcher/defs.js";
 import { nameOf } from "../mods/ws-switcher/phoneasks.js";
 
@@ -56,6 +57,22 @@ await wait(() => said(a)?.is === "in" && said(b)?.is === "in");
 assert.notEqual(said(a).run, said(b).run);
 await wait(() => lines("slow") === 2);
 
+// Words that were signed for what's shown: its file changes while an earlier start of the same one goes first, so nothing runs with them.
+// first_(): an earlier start of it, until what it gives back is called.
+const first_ = async () => { await wait(() => !r.starting.has("acme/slow")); let go; r.starting.set("acme/slow", 1); r.queue.set("acme/slow", new Promise((ok) => { go = ok; })); return () => { r.starting.delete("acme/slow"); go(); }; };
+const shown = runsAs(r.find("acme", "slow")), over = await first_(), late2 = asked({ do: "run", name: "slow", text: "my words", seen: shown });
+r.phone.look();
+await wait(() => said(late2)?.step === "turn");
+auto("slow", { enabled: false }, "echo x >>slow; echo $HERDR_TEXT >>told");
+over();
+await wait(() => said(late2)?.is !== "running");
+assert.deepEqual([said(late2).is, said(late2).why, said(late2).run], ["no", "changed", undefined]);
+assert.deepEqual([lines("slow"), lines("told"), runs().some((x) => x.ask === nameOf(late2))], [2, 0, false]);
+auto("slow", { enabled: false }, "sleep 0.3; echo x >>slow");
+const sameText = asked({ do: "run", name: "slow", text: "my words", seen: shown });
+assert.equal((await endOf(sameText)).end.is, "in");
+await wait(() => lines("slow") === 3);
+
 const checked = await ended("checked");
 await wait(() => lines("checked") === 1);
 assert.equal(checked.end.is, "in");
@@ -91,7 +108,7 @@ r.drain(cx, true);
 assert.equal(await did({ do: "cancel", run: two }), "started");
 await wait(() => runs().find((x) => x.was === two)?.closed);
 assert.equal(await did({ do: "cancel", run: two }), "started");
-assert.deepEqual([lines("slow"), r.waited.size], [3, 0]);
+assert.deepEqual([lines("slow"), r.waited.size], [4, 0]);
 
 // Allow: exactly the text that was signed, all of it or none, and only once it's on the disk.
 const memory = () => JSON.parse(fs.readFileSync(r.store.file, "utf8")), body = "echo never >>never";
@@ -110,13 +127,35 @@ assert.equal(await did(both), "answered");
 assert.equal(await did({ do: "allow", name: "nothing", script: "x" }), "gone");
 assert.equal(await did({ do: "allow", name: "both" }), "text");
 put(`${HOME}/.herdr/automations/every.md`, "---\nrun: shell\n---\necho every\n");
-assert.equal(await did({ do: "allow", workspace: "*", name: "every", script: "echo every" }), "in");
+assert.equal(await did({ do: "allow", workspace: "*", from: "acme", name: "every", script: "echo every" }), "in");
 assert.equal(memory().allowedScripts["*/every"], "echo every");
 // The script changes right after the yes: that one waits, and never runs.
 assert.equal(await did({ do: "allow", name: "new", script: body }), "in");
 auto("new", {}, "echo changed >>never");
 const after = await ended("new");
 assert.deepEqual([runs().find((x) => x.id === after.end.run).status, lines("never")], ["waiting", 0]);
+
+// Switched off for phones after it was asked: nothing is started, cancelled or allowed.
+const phones = (off) => put(`${HOME}/.herdr/phone/options.json`, JSON.stringify({ off }));
+auto("both", { check: "echo there" }, "echo again >>both");
+put(`${HOME}/.herdr/automations/every.md`, "---\nrun: shell\n---\necho each\n");
+r.free = () => false;
+r.enqueue("acme", r.find("acme", "slow"), "The 11:00 schedule", {}, null, Date.now(), { key: "acme/slow" });
+const three = queued(), many = runs().length;
+phones(["acme"]);
+assert.deepEqual([await did({ do: "run", name: "backup", text: "" }), await did({ do: "cancel", run: three }), await did({ ...both, script: "echo again >>both" }), await did({ do: "allow", workspace: "*", from: "acme", name: "every", script: "echo each" })], Array(4).fill("not_there"));
+assert.deepEqual([runs().length, runs().find((x) => x.id === three).status, mine()[1], memory().allowedScripts["*/every"], lines("ran")], [many, "queued", both.script, "echo every", 1]);
+phones(["blog"]);
+assert.equal(await did({ do: "cancel", run: three }), "in");
+// And one that waits its turn when that happens.
+const done = await first_(), waits = send("slow");
+r.phone.look();
+await wait(() => said(waits)?.step === "turn");
+phones(["acme"]);
+done();
+await wait(() => said(waits)?.is !== "running");
+assert.deepEqual([said(waits).why, lines("slow")], ["not_there", 4]);
+phones([]);
 
 on = false;
 assert.equal(await did(both), "off");

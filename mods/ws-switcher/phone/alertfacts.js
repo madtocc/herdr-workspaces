@@ -5,15 +5,17 @@
 //   plan()  what one phone is sent now: a ring, a state (silent), or nothing.
 //   sent()  only once Google took it. A plan that wasn't sent changes nothing, so the next one rings for the same.
 //
-// An item is { key, kind, what, is, ws, place, name, since, to, turn, sign, count?, ask?, qs?, anew?, title?, rests? }. Its `k` says whose alert it is,
+// An item is { key, kind, what, is, ws, place, name, since, to, turn, sign, count?, ask?, qs?, anew?, title?, rests?, with?, ends? }. Its `k` says whose alert it is,
 // its `v` which question, round or failure. A phone rings once for each pair. qs: a spec's questions, each as a hash: it's new
 // when one is among them that wasn't there before, never for one that was answered. null: they can't be read. anew: when a Not now
 // on it ended because it changed: it's new if it was marked before that. rests: it doesn't begin to ring now, and stands only on a phone
-// where it rang (an agent's hours are over).
+// where it rang (an agent's hours are over). with: the keys of an agent's own question that is the same thing as this task's: a phone
+// that gets that one, which can be answered, doesn't get this one. ends: which turn of its agent a task's result came with (endOf): a phone
+// that gets the task's doesn't get that agent's being done with the same turn.
 //
-//   Mark   { v, is, sign, turn, since, seen, gone, kind?, w?, n?, qs?, answered?, unseen? }: seen: when this v began. gone: when it was
+//   Mark   { v, is, sign, turn, since, seen, gone, kind?, w?, n?, qs?, answered?, unseen?, ends? }: seen: when this v began. gone: when it was
 //          first missed, or null. w: whose it is, as a hash. n: its count. qs: the questions it had. unseen: it was missed at the first look
-//          after a time in which nobody looked, so nobody knows since when. sign: the last one that could be read. answered: a phone answered it, so the next one is new, also the same words.
+//          after a time in which nobody looked, so nobody knows since when. sign: the last one that could be read. answered: a phone answered it, so the next one is new, also the same words. ends: as the item had it when this v began; later its agent may be further.
 //   Phone  what alertbook.js keeps. Written here: { c, last, rung: { k: v }, hush: { k: v }, rings: [ms], manyAt, stateDue,
 //          stood, burst: { n, at }, later? }. later: turned on while it wasn't known what waits: true, or the workspaces (as w) whose specs
 //          weren't read. What's found there first counts as rung, too. hush: counts as rung, but the phone never rang for it. stood: a hash of what was last
@@ -31,6 +33,8 @@ export const isLasting = (kind) => kind === "runs" || kind === "agents";
 const backFor = (kind) => (isLasting(kind) ? RAN : BACK);
 // Whether a phone gets this kind. One that never said a word of "agents" is an older app, which couldn't show it.
 export const gets = (phone, kind) => (kind === "agents" ? phone.kinds?.agents === true : phone.kinds?.[kind] !== false);
+// A turn of an agent that ended: its item's key, and the engine's count.
+export const endOf = (key, turn) => `${short(key, 11)} ${turn}`;
 const FLICKER = 10000;              // gone for less than this: nobody ended a turn and began another one in it
 const FEW = 3;                      // more than these within a minute ring as one, with their number
 const AFTER = 9 * MINUTE;           // a ring lives for ten minutes at Google, so a state follows before that
@@ -71,14 +75,15 @@ export function mark(marks, items, now, answered = new Set(), blind = false, unr
     const m = old && { ...old, ...(said.has(k) ? { answered: true } : {}) };
     if (isNew(m, item, turn, now, blind)) {
       const seen = Math.max(now, (old?.seen ?? 0) + 1); // the counter: never the same for one key, also when the clock went back
-      next[k] = { v: short(JSON.stringify([item.key, item.is, sign, turn, seen]), 8), is: item.is, sign, turn, since, seen, gone: null };
+      next[k] = { v: short(JSON.stringify([item.key, item.is, sign, turn, seen]), 8), is: item.is, sign, turn, since, seen, gone: null, ...(item.ends && { ends: item.ends }) };
     } else { const { unseen: _was, ...rest } = m; next[k] = { ...rest, sign: sign ?? m.sign, turn, since, gone: null }; }
     if (item.kind === "specs" || isLasting(item.kind)) Object.assign(next[k], { kind: item.kind, w: whose(item.ws), ...(item.count && { n: item.count }) });
     if (item.qs !== undefined) {
       const had = m?.qs ?? [], qs = item.qs && item.qs.slice(0, ASKED);
       next[k].qs = qs ? [...had.filter((q) => !qs.includes(q)), ...qs].slice(-ASKED) : m?.qs ?? null;
     }
-    out.push({ ...item, k, v: next[k].v });
+    const { ends: _now, ...its } = item;
+    out.push({ ...its, k, v: next[k].v, ...(next[k].ends && { ends: next[k].ends }) });
   }
   for (const [k, old] of Object.entries(marks)) {
     if (next[k]) continue;
@@ -123,7 +128,9 @@ export function plan(phone, items, { now, away, held: dark = [] }) {
   const none = { send: null, c: null, list: [], n: 0, many: false, rungs: {}, again: null, also: [], rest: [] };
   if (!phone.fid || !phone.key || phone.may !== true) return none;
   const off = new Set((phone.off ?? []).map(fold)), rung = phone.rung ?? {}, hush = phone.hush ?? {};
-  const mine = items.filter((x) => !off.has(fold(x.ws)) && gets(phone, x.kind) && (!x.rests || rung[x.k] === x.v));
+  const its = items.filter((x) => !off.has(fold(x.ws)) && gets(phone, x.kind) && (!x.rests || rung[x.k] === x.v));
+  const asked = new Set(its.filter((x) => x.kind === "asks" && x.is === "asks").map((x) => x.key)), told = new Set(its.map((x) => x.ends).filter(Boolean));
+  const mine = its.filter((x) => !x.with?.some((key) => asked.has(key)) && !(x.kind === "done" && told.has(endOf(x.key, x.turn))));
   const offs = new Set([...off].map(whose)), kept = dark.filter((x) => !offs.has(x.w) && gets(phone, x.kind));
 
   const fresh = phone.quiet && away !== true ? [] : mine.filter((x) => rung[x.k] !== x.v);
@@ -167,6 +174,28 @@ export function sent(phone, plan, now) {
 export function counted(phone, items) {
   const all = Object.fromEntries(items.filter((x) => phone.rung?.[x.k] !== x.v).map((x) => [x.k, x.v]));
   return { ...phone, rung: { ...phone.rung, ...all }, hush: { ...phone.hush, ...all } };
+}
+
+// A task's question and its agent's own are one thing: rang one of them on this phone, the other has rung, too. So when the agent's is put
+// away on the Mac, the task's stands without a ring, and the agent's that's found only after the task's (its tab wasn't known yet) as
+// well: the task was changed since it began to ask, else it's the next question. The same for a task's result and its agent's being done
+// with that turn, by their marks: the task's is kept for days, so also when it was dealt with before the agent counted as done. After mark(), for each phone.
+export function joined(phone, items, marks) {
+  const rung = { ...phone.rung }, hush = { ...phone.hush }, by = new Map(items.map((x) => [x.key, x]));
+  const counts = (to, from) => { rung[to.k] = to.v; if (hush[from.k] === from.v) hush[to.k] = to.v; };
+  for (const x of items) for (const key of x.with ?? []) {
+    const k = short(key, 11), its = marks[k]?.is === "asks" ? { k, v: marks[k].v } : null, there = by.get(key);
+    if (its && rung[k] === its.v && rung[x.k] !== x.v) counts(x, its);
+    else if (its && there && rung[k] === undefined && rung[x.k] === x.v && (x.since ?? 0) >= (there.since ?? Infinity)) counts(its, x);
+  }
+  for (const [k, m] of Object.entries(marks)) {
+    const at = m.ends?.split(" ")[0], d = marks[at];
+    if (d?.is !== "done" || `${at} ${d.sign}` !== m.ends) continue;
+    const its = { k, v: m.v }, done = { k: at, v: d.v };
+    if (rung[k] === m.v && rung[at] !== d.v) counts(done, its);
+    else if (rung[at] === d.v && rung[k] !== m.v) counts(its, done);
+  }
+  return { ...phone, rung, hush };
 }
 
 // Alerts were just turned on, on a phone in somebody's hand: what waits counts as rung, and never rings there. With its new

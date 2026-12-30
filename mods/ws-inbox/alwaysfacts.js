@@ -1807,12 +1807,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
     ...cover].filter(Boolean);
   return { kind, dueLine, cover, gap: newGap || passed.length > 0, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
 }
+// What of the report daySummary may name: what's open, and what moved since the last one.
+export const summaryOf = (st) => Object.values(st?.findings ?? {}).filter((f) => f.status === "open" || Number(f.updated ?? 0) > Number(st?.summaries?.lastAt ?? 0));
 export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
 
+// What was found that has evidence of that day: what dayEvidence tells of.
+export const findingsOn = (st, day) => Object.values(st?.findings ?? {}).filter((f) => arr(f.evidence).some((e) => dayKey(Date.parse(e.at)) === day));
 // The day's saved evidence for a question about a person or a day (author and mentions kept apart), with coverage.
 export function dayEvidence(a, st, day, { max = 80 } = {}) {
   const ev = [];
-  for (const f of Object.values(st?.findings ?? {})) for (const e of arr(f.evidence)) if (dayKey(Date.parse(e.at)) === day) ev.push({ id: `${e.source}:${e.id}`, at: e.at, author: e.author, text: e.text, finding: f.title, status: f.status });
+  for (const f of findingsOn(st, day)) for (const e of arr(f.evidence)) if (dayKey(Date.parse(e.at)) === day) ev.push({ id: `${e.source}:${e.id}`, at: e.at, author: e.author, text: e.text, finding: f.title, status: f.status });
   ev.sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   const coverage = coverageGaps(a, st, Date.now(), { all: true });
   return { day, evidence: ev.slice(-max), coverage };

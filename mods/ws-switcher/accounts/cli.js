@@ -84,7 +84,7 @@ function cachePut(key, facts) {
     all[key] = now && typeof now === "object" ? { ...was, ...now } : now;
   });
 }
-const noteUsage = (agent, id, { rows = null, none = false, signedIn = null }) => cachePut(`${agent}:${id}`, (was) => ({ ...F.usageFacts(was, { rows, none, now: Date.now() }), ...(signedIn !== null && { signedIn }) }));
+const noteUsage = (agent, id, { rows = null, none = false, signedIn = null }) => cachePut(`${agent}:${id}`, (was) => ({ ...F.usageFacts(was, { rows, none, signedIn, now: Date.now() }), ...(signedIn !== null && { signedIn }) }));
 
 // --- Folders --------------------------------------------------------------------------
 
@@ -265,6 +265,7 @@ function codexAsk(bin, env) {
     const t = setTimeout(finish, 10000);
     p.on("error", finish);
     p.on("close", finish);
+    p.stdin.on("error", () => {}); // it went, or stopped listening, before all was written: close or the clock ends this
     p.stdout.on("data", (b) => {
       out += b;
       if (!sent && /"id":\s*1\b/.test(out)) {

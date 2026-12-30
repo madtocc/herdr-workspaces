@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { home, mac, until, wait } from "./phone-start-world.mjs";
 import { Plans } from "../mods/ws-switcher/phone/plans.js";
-import { nameOnly } from "../mods/ws-switcher/accounts/facts.js";
+import { nameOnly, usageFacts } from "../mods/ws-switcher/accounts/facts.js";
 import { leavesAlone, noteArgs } from "../mods/ws-status/usagefacts.js";
 
 const CLI = fileURLToPath(new URL("../mods/ws-switcher/accounts/cli.js", import.meta.url)), MIN = 60000, HOUR = 60 * MIN;
@@ -33,7 +33,7 @@ async function world(cache, o = {}) {
     asked: () => { try { return fs.readFileSync(`${h}/asked`, "utf8").trim().split("\n"); } catch { return []; } },
     says: (next) => put(`${h}/next.json`, next), store: (s) => put(`${h}/.herdr/accounts.json`, s),
     ask: (args = {}, line = l) => m.ask(line, "plans", { ws: undefined, ...args }), nudges: () => l.said.filter((x) => x.event === "changed" && x.what === "plans"),
-    async end() { clearInterval(w.beat); w.p.stop(); await m.stop(); fs.rmSync(h, { recursive: true, force: true }); },
+    async end() { clearInterval(w.beat); w.p.stop(); await m.stop(); fs.rmSync(h, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }, // a stand-in may still be writing
   });
   w.beat = setInterval(() => w.p.look(), 50);
   return w;
@@ -47,11 +47,11 @@ on("asked for only while a page follows, one at a time, and heard of", async (w)
   let r = await w.ask();
   await wait(200);
   assert.deepEqual([w.asked(), r.plans.map((p) => [p.key, p.name, p.uses, p.is, p.at])], [[], [["main", "Claude", false, "failed", r.plans[0].at], ["2", "Work", true, "failed", null], ["3", "Claude 3", false, "failed", null]].map((x, i) => (i ? x : ["main", "Claude", false, "here", x[4]]))]);
-  w.says(Object.fromEntries(["main", "2", "3"].map((id) => [`claude:${id}`, { rows: [{ label: "Week", pct: 5, resets: null }], takes: 150 }])));
+  w.says(Object.fromEntries(["main", "2", "3"].map((id) => [`claude:${id}`, { rows: [{ label: "Week", pct: 5, resets: null }], takes: id === "2" ? 600 : 150 }]))); // "2" is asked first, and is still at it when that is counted
   r = await w.ask({ follow: true });
   assert.deepEqual(r.plans.map((p) => [p.key, p.is]), [["main", "here"], ["2", "asking"], ["3", "asking"]]);
   assert.deepEqual(r.plans[0].rows, ROWS, "the last ones stand meanwhile");
-  await wait(60);
+  await until(() => w.asked().length);
   assert.equal(w.asked().length, 1, "one at a time");
   await until(() => w.nudges().length);
   await until(async () => { const { plans } = await w.ask(); return plans.every((p) => p.is === "here" && p.rows[0].pct === 5); });
@@ -138,7 +138,7 @@ const REPORT = JSON.stringify({ type: "result", usage_report: { rate_limits: { l
 function cliWorld() {
   const h = fs.mkdtempSync("/tmp/p6-plans-");
   put(`${h}/bin/claude`, `#!/bin/sh\n[ "$1" = auth ] && { echo '{"loggedIn":false}'; exit 1; }\n[ -f "$HOME/fails" ] && exit 1\nprintf '%s\\n' '${REPORT}'\n`, 0o755);
-  put(`${h}/bin/codex`, `#!/bin/sh\n[ -f "$HOME/fails" ] && exit 1\nread a\necho '{"id":1,"result":{}}'\nread b\nread c\necho '{"id":2,"result":{"account":{"email":"robin@example.com","planType":"plus"}}}'\necho '{"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1799114400}}}}'\n`, 0o755);
+  put(`${h}/bin/codex`, `#!/bin/sh\n[ -f "$HOME/fails" ] && exit 1\nread a\n[ -f "$HOME/deaf" ] && { exec 0<&-; echo '{"id":1,"result":{}}'; sleep 1; exit 0; }\necho '{"id":1,"result":{}}'\nread b\nread c\necho '{"id":2,"result":{"account":{"email":"robin@example.com","planType":"plus"}}}'\necho '{"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1799114400}}}}'\n`, 0o755);
   const run = (...args) => new Promise((done, fail) => execFile(process.execPath, [CLI, ...args], { cwd: h, env: { HOME: h, PATH: `${h}/bin:/usr/bin:/bin`, SHELL: "/usr/bin/false", USER: "robin", TMPDIR: "/tmp" }, timeout: 30000 }, (e, out, err) => (e ? fail(new Error(err)) : done(JSON.parse(out)))));
   return { h, run, cache: () => JSON.parse(fs.readFileSync(`${h}/.herdr/cache/accounts.json`, "utf8")), end: () => fs.rmSync(h, { recursive: true, force: true }) };
 }
@@ -154,6 +154,9 @@ test("herdr-ws-account keeps every limit in the one cache, whoever asked, and an
     await w.run("usage", "claude", "main");
     assert.equal((await w.run("usage", "codex", "main")).signedIn, null, "a program that says nothing isn't signed out");
     fs.rmSync(`${w.h}/fails`);
+    fs.writeFileSync(`${w.h}/deaf`, "");
+    assert.equal((await w.run("usage", "codex", "main")).signedIn, null, "nor one that stops listening halfway: the command still answers");
+    fs.rmSync(`${w.h}/deaf`);
     const f = w.cache()["claude:main"];
     assert.deepEqual([f.rows, f.rowsAt, f.usageAt > f.rowsAt], [[r5, week], c.rowsAt, true], "the last ones stay");
     // Codex and the bar at once, many times: no entry is lost.
@@ -169,11 +172,18 @@ test("herdr-ws-account keeps every limit in the one cache, whoever asked, and an
     fs.rmdirSync(`${w.h}/.herdr/cache/accounts.json.lock`);
     await waits;
     assert.deepEqual([w.cache()["claude:other"], w.cache()["claude:main"].usageAt > c["claude:main"].usageAt], [{ signedIn: true }, true]);
+    await w.run("note", "claude", "main", "--failed");
+    assert.deepEqual(w.cache()["claude:main"].top, week, "Settings > Accounts goes on showing it");
     await w.run("note", "claude", "main", "--signed-out");
-    assert.deepEqual([w.cache()["claude:main"].signedIn, w.cache()["claude:main"].rows.length], [false, 2]);
+    assert.deepEqual([w.cache()["claude:main"].signedIn, w.cache()["claude:main"].rows.length, w.cache()["claude:main"].top], [false, 2, null]);
     await w.run("usage", "agy", "main"); // it isn't there
     assert.deepEqual([w.cache()["bin:agy"], w.cache()["agy:main"].rowsAt], [false, null]);
   } finally { w.end(); }
+});
+
+test("a try that read nothing leaves the number Settings shows, unless it's signed out or there's none to tell", () => {
+  const was = { top: ROWS[1], rowsAt: 5 }, top = (more, had = was) => usageFacts(had, { now: 9, ...more }).top;
+  assert.deepEqual([top({}), top({ rows: [ROWS[0]] }), top({ signedIn: false }), top({ none: true }), top({}, {})], [ROWS[1], ROWS[0], null, null, null]);
 });
 
 test("the status bar: whose account it leaves alone, and what of an answer it keeps", () => {

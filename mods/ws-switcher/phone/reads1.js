@@ -60,12 +60,13 @@ export class Reads1 {
     return { say, list: rows.map((x) => ({ account: x.id, name: names.get(x.name), can: x.state === "works", why: x.state === "works" ? null : say(x.why) })), real: (id) => rows.find((x) => x.id === id)?.name ?? null };
   }
   picked(r, say) {
+    r = this.shows.told(r);
     const f = this.finds.get(r.id), of = (account, is, more) => ({ account, is, name: null, found: null, said: null, ...more });
     if (f?.going) return of(f.account, "looking");
     if (!r.connection) return r.resolveError && f ? of(f.account, "failed", { said: say(r.resolveError) }) : null;
     const c = r.connection;
     if (r.resource) return of(c, "one", { name: short(r.resource.name, 200) });
-    if (r.resolveKind === "ambiguous" && Array.isArray(r.found)) return of(c, "several", { found: r.found.slice(0, FOUND).map((x) => ({ found: wordOf(x.id), name: short(x.name, 200), more: `…${String(x.id).split("@")[0].slice(-4)}` })) });
+    if (r.resolveKind === "ambiguous" && Array.isArray(r.found)) return of(c, "several", { found: r.found.slice(0, FOUND).map((x) => ({ found: wordOf(x.id), name: short(x.name, 200), more: x.main ? "" : `…${String(x.id).split("@")[0].slice(-4)}` })) });
     if (r.resolveError) return of(c, r.resolveKind === "not_found" ? "none" : "failed", { said: say(r.resolveError) });
     return of(c, this.shows.runs(r.finding) ? "looking" : "stopped");
   }
@@ -77,10 +78,10 @@ export class Reads1 {
   page(ws, id, phone) {
     const r = this.its(ws, id);
     if (!r) return GONE;
-    const L = LOOKUPS[r.service], s = this.shows.session(r), accounts = this.accounts(ws, r.service), pick = this.picked(r, accounts.say), state = this.stateOf(r);
+    const L = LOOKUPS[r.service], s = this.shows.session(r), accounts = this.accounts(ws, r.service), pick = this.picked(r, accounts.say), state = this.stateOf(r), told = this.shows.told(r);
     const p = {
       state, at: r.at, until: r.expiresAt, who: { name: this.shows.who(r), session: s?.id ?? null, made: s?.made ?? null }, service: { id: r.service, name: serviceOf(r.service)?.name ?? r.service },
-      words: askWords(r), asks: { what: L.what, in: short(r.in, 200), from: r.from ?? null, to: r.to ?? null, page: Boolean(r.page) }, limit: r.limit, reaches: L.reaches,
+      words: askWords(told), asks: { what: L.what, in: short(told.in, 200), from: r.from ?? null, to: r.to ?? null, page: Boolean(r.page) }, limit: r.limit, reaches: L.reaches,
       accounts: accounts.list, pick, uses: lookupRun(r.service, r.limit).words, seen: this.seen(r, accounts, pick), sign: true,
       by: this.byOf(r, phone), results: Number.isInteger(r.results) ? r.results : null, said: ["failed", "refused"].includes(state) ? accounts.say(r.why) : null,
     };
@@ -141,7 +142,8 @@ export class Reads1 {
       const accounts = this.accounts(ws, r.service), seen = this.seen(r, accounts, this.picked(r, String));
       if (r.connection !== p.account || seen === null || seen !== p.seen) return no("changed", { now: this.page(ws, r.id, phone) });
       const item = accounts.list.find((x) => x.account === p.account)?.name;
-      run.begin({ look: { what: "read", on: askWords(r, { limit: p.limit, resource: r.resource.name }), how: "allow", item }, by: { read: r.id } });
+      const told = this.shows.told(r);
+      run.begin({ look: { what: "read", on: askWords(told, { limit: p.limit, resource: told.resource.name }), how: "allow", item }, by: { read: r.id } });
       return this.answers(run, r, phone, ["--decision", "allow", "--limit", String(p.limit), "--shown", JSON.stringify(shownOf(r)), "--root", String(at(r.terminal).pid)]);
     });
   }
@@ -149,7 +151,7 @@ export class Reads1 {
     return this.does.once({ phone, ws, what: "read-deny", act, asked: read ?? null }, async (run) => {
       const r = this.its(ws, read), barred = this.bars(r, phone);
       if (barred) return barred;
-      run.begin({ look: { what: "read", on: askWords(r), how: "deny" }, by: { read: r.id } });
+      run.begin({ look: { what: "read", on: askWords(this.shows.told(r)), how: "deny" }, by: { read: r.id } });
       return this.answers(run, r, phone, ["--decision", "deny"]);
     });
   }

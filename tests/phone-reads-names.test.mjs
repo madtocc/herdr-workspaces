@@ -2,7 +2,7 @@
 // can be allowed before one is picked, and then that one alone is read, once.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pressing, until, claude, called, SLACK, CALENDAR } from "./phone-reads-world.mjs";
+import { pressing, until, claude, called, change, SLACK, CALENDAR } from "./phone-reads-world.mjs";
 
 const opts = { skip: process.platform === "win32" };
 // An agent asks, the phone picks the account: the page once the name was looked up.
@@ -69,4 +69,30 @@ test("a calendar name that two calendars have, and one that none has", opts, asy
   await until(() => a.said(), 20000);
   assert.deepEqual([a.said().status, a.said().items.map((x) => x.title)], ["ok", ["Shop review"]]);
   assert.deepEqual(reads().map((x) => x.input.calendarId), [B]);
+});
+
+test("the account's own main calendar is said as that and never by its address, also before an account is picked; another person's keeps its address", opts, async (t) => {
+  const w = await pressing();
+  t.after(() => w.end());
+  const ME = "ann@example.com", BEN = "ben@example.com", MAIN = "the main calendar";
+  claude(w, { calendar: { calendars: [{ id: ME, name: ME }, { id: BEN, name: BEN }], events: {} } });
+  const read = ["google-calendar", "changes"], more = ["--from", "2026-12-21", "--to", "2026-12-22"];
+  const row = async (id) => (await w.m.ask(w.p.line, "needs", {})).reads.find((r) => r.read === id);
+  for (const what of [ME, "primary"]) {
+    const a = await w.asks({ read, more, what }), page = await until(async () => { const p = await w.page(a.id); return p.state === "waits" && p; }, 15000);
+    assert.deepEqual([page.pick, page.asks.in], [null, MAIN], what);
+    await w.m.ask(w.p.line, "read_pick", { read: a.id, account: CALENDAR });
+    const p = await until(async () => { const x = await w.page(a.id); return x.pick?.is === "one" && x; }, 20000);
+    assert.deepEqual([p.pick.name, p.asks.in, p.words], [MAIN, MAIN, "up to 5 event changes in the main calendar from 21 Dec 2026 to 22 Dec 2026"], what);
+    assert.match((await row(a.id)).words, /in the main calendar from/);
+    assert.doesNotMatch(JSON.stringify([p, await row(a.id)]), /ann@/);
+    // What's signed is still over the calendar itself.
+    change(w.h, a.id, (r) => ({ resource: { ...r.resource, id: BEN } }));
+    assert.notEqual((await w.page(a.id)).seen, p.seen, what);
+  }
+  const a = await w.asks({ read, more, what: BEN });
+  await until(async () => (await w.page(a.id)).state === "waits", 15000);
+  await w.m.ask(w.p.line, "read_pick", { read: a.id, account: CALENDAR });
+  const p = await until(async () => { const x = await w.page(a.id); return x.pick?.is === "one" && x; }, 20000);
+  assert.deepEqual([p.pick.name, p.asks.in, (await row(a.id)).words.includes(BEN)], [BEN, BEN, true]);
 });

@@ -138,6 +138,18 @@ test("it ends between the write and its last line: it counted, once; before the 
   assert.deepEqual([r, w.task("t-1").state], [{ is: "never" }, "done"]);
 });
 
+test("a reply that was written, and put back on the Mac before anybody asks: never isn't said", async (t) => {
+  for (const [before, want] of [[false, "unsure"], [true, "never"]]) {
+    const { w, m } = await w1(t, { rows: [row("t-1", reply)], bodies: { "t-1": { texts: box, reply: { key: "mail/m-t-1", text: "Hello", edited: null, newer: null } } } }), act = number(), { begin } = m.presses;
+    m.presses.end = () => {};
+    if (before) m.presses.begin = function (...a) { begin.apply(this, a); throw new Error("killed"); };
+    await m.do({ do: "reply", key: "mail/m-t-1", text: "Hello Robin", was: "Hello", act });
+    await m.end();
+    if (!before) { const r = { ...w.task("t-1"), body: 3 }; w.save([r]); w.body(r, { texts: box, reply: { key: "mail/m-t-1", text: "Hello", edited: null, newer: null } }); }
+    assert.equal((await w.start().ask("act_did", { ws: "docs", act })).is, want);
+  }
+});
+
 test("what's kept beside a no is asked anew: a task that went dark since isn't in it", async (t) => {
   const { w, m } = await w1(t), act = number();
   assert.equal((await m.do({ do: "done", rev: 2, act })).now.title, "Title t-1");

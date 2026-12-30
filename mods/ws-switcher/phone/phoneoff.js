@@ -21,10 +21,10 @@ export function keptOf(options, switched) {
 }
 
 // isOff(id) for these two texts. Every one is off when they don't say which are. A renamed workspace is off here once the part
-// for phones has written its new name down, which it does at each look.
+// for phones has written its new name down, which it does at each look. isOff.any: whether one is off at all, also one without a file.
 export function offIn(options, switched) {
   const j = keptOf(options, switched), dark = j && new Set((j.off ?? []).map(fold));
-  return (id) => !dark || typeof id !== "string" || dark.has(fold(id));
+  return Object.assign((id) => !dark || typeof id !== "string" || dark.has(fold(id)), { any: !dark || dark.size > 0 });
 }
 
 // The same, read now with one command. exec as Herdr's. A read that fails, for whatever reason, leaves every one off. Whether a file
@@ -32,6 +32,6 @@ export function offIn(options, switched) {
 const READ = 'd=$1; shift; [ ! -e "$d" ] || [ -x "$d" ] || exit 1; for f; do if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then cat "$d/$f" 2>/dev/null && printf "\\036+\\036" || printf "\\036-\\036"; else printf "\\036.\\036"; fi; done';
 export async function offNow(home, exec) {
   const r = await Promise.resolve(exec("sh", ["-c", READ, "sh", `${home}/.herdr/phone`, ...FILES], { timeout: 5000 })).catch(() => null), got = String(r?.stdout ?? "").split("\x1e");
-  if (r?.code !== 0 || got.length !== 5) return () => true;
+  if (r?.code !== 0 || got.length !== 5) return offIn(undefined, undefined);
   return offIn(...[0, 2].map((i) => (got[i + 1] === "+" ? got[i] : got[i + 1] === "." ? null : undefined)));
 }

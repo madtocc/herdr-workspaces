@@ -10,6 +10,8 @@ import { Alerts } from "../mods/ws-switcher/phone/alerts.js";
 import { body } from "../mods/ws-switcher/phone/alertseal.js";
 import * as F from "../mods/ws-switcher/alwaysfacts.js";
 import * as A from "../mods/ws-switcher/assistfacts.js";
+import { NOTIF_FILE } from "../mods/ws-switcher/notif.js";
+import { mark, plan, sent, tidy, joined } from "../mods/ws-switcher/phone/alertfacts.js";
 import { ringsFor } from "../mods/ws-switcher/alwaysphone.js";
 import "./phone-takers-store.mjs"; // the runner's stand-in for "herdr"
 const { AlwaysRunner } = await import("../mods/ws-switcher/alwaysrun.js"), { Assistant } = await import("../mods/ws-switcher/assistant.js");
@@ -30,12 +32,17 @@ const ALWAYS = { from: "00:00", to: "23:59", days: "every" };
 // sends: whether Google takes it, or what happens right before a message is made.
 async function world(o = {}, { here = HERE } = {}) {
   const w = await W.world({ rows: [], findings: [], ...o }), sent = [], lanes = [];
-  w.before = null;
+  // Its terminals are in a space of Acme's.
+  w.engine.spaces = [{ id: "s-acme", name: "acme", folder: `${w.h}/work/acme`, tabs: [] }];
+  fs.mkdirSync(`${w.h}/.config/herdr-app`, { recursive: true });
+  put(`${w.h}/.config/herdr-app/shared.json`, JSON.stringify({ "workspaces.assigned": { "s-acme": "acme" } }));
+  w.before = null; w.question = "q-1"; // what a terminal asks
+  w.late = 0; // how many ms the alerts' own clock is ahead: an agent counts as done after a minute
   const sender = { to: {}, worked: true, ready: () => null, project: async () => ({ project: "made", app: "a", key: "k", sender: "s" }), send: async (_fid, make) => { await w.before?.(); const it = await make(); if (it) sent.push(it); return it ? { ok: true } : { ok: false, why: null, again: null }; } };
   let m, a, beat;
   const start = () => {
     m = w.start();
-    a = new Alerts({ file: `${m.dir}/alerts.json`, home: w.h, reads: m.reads, lives: {}, phones: () => m.phones, refuses: () => null, sender, always: m.tasks.from, log: (...x) => m.logs.push(x.join(" ")), times: { gather: 60, more: 20, asks: 20, slept: 1e9, again: 100 } });
+    a = new Alerts({ file: `${m.dir}/alerts.json`, home: w.h, reads: m.reads, lives: { asks: async () => ({ mark: 1, s: `s-${w.question}`, q: { id: w.question, kind: "permission", title: "Bash command", text: "npm test\n\nDo you want to proceed?", cut: false, held: false, submit: false, options: [1, 2].map((n) => ({ n, label: n === 1 ? "Yes" : "No", about: "", picked: n === 1, ticked: null, lasting: false, own: false })) } }) }, phones: () => m.phones, refuses: () => null, sender, always: m.tasks.from, now: () => Date.now() + w.late, log: (...x) => m.logs.push(x.join(" ")), times: { gather: 60, more: 20, asks: 20, slept: 1e9, again: 100 } });
     a.start(); a.set(true);
     beat = setInterval(() => { m.reads.look(); a.look(); }, 40);
   };
@@ -149,6 +156,153 @@ on("the workspace of the agent switched off: nothing rings, and what stood goes"
   assert.equal(w.rings().length, 1);
 });
 
+// --- a question of a task's agent is one thing with what its terminal asks ---
+
+// The task's agent in a terminal of Acme, which asks: q(turn) as the assistant writes it down a moment later.
+const asker = (w) => { const t = w.engine.add({ cwd: `${w.h}/work/acme`, argv: ["claude"], labels: { "herdr.space": "s-acme", "ws.task": "docs/helper/t-1" } }); return { t, says: (s) => w.engine.says(t, s, s === "blocked" ? "Run the tests?" : "", s === "blocked" ? "permission" : null), q: (turn, more) => w.save([asks("t-1", { rev: 3 + turn, updated: Date.now(), run: { terminal: t.address, n: 1, turn }, ...more })]) }; };
+const kindsOf = (b) => b.list.map((x) => x.kind).sort();
+
+on("with both kinds on a question rings once, as the one that can be answered, and both go when it's answered; the next one rings once", async (w) => {
+  const a = asker(w);
+  a.says("blocked"); a.q(1);
+  await until(() => w.rings().length === 1, 8000);
+  await wait(700);
+  assert.deepEqual([w.rings().length, w.rings()[0].n, kindsOf(w.last()), w.last().n], [1, 1, ["asks"], 1]);
+  assert.equal(w.last().list[0].ask.answers.length, 2, "it can be answered");
+  assert.deepEqual((await w.ask("alerts", { since: 0 })).stands.list.map((x) => x.kind), ["asks"], "the app hears of one, too");
+  await w.again();
+  assert.equal(w.rings().length, 1, "nor after a new start");
+  a.says("working"); // answered: the task's file still says that it asks
+  await until(() => w.last().list.length === 0, 5000);
+  await wait(500);
+  assert.equal(w.rings().length, 1);
+  w.question = "q-2"; a.says("blocked"); a.t.turn = 2; w.engine.tell("turn", a.t.address, { turn: 2 });
+  await until(() => w.rings().length === 2, 8000);
+  a.q(2);
+  await wait(700);
+  assert.deepEqual([w.rings().length, kindsOf(w.last())], [2, ["asks"]]);
+}, {}, { here: { ...HERE, kinds: { ...FIVE, done: false } } });
+
+on("with the agents' questions off it rings as the assistant's, once, and goes when it's answered in the terminal", async (w) => {
+  const a = asker(w);
+  a.says("blocked"); a.q(1);
+  await until(() => w.rings().length === 1, 8000);
+  assert.deepEqual(kindsOf(w.last()), ["agents"]);
+  a.says("working");
+  await until(() => w.last().list.length === 0, 5000);
+  a.says("blocked"); a.q(2);
+  await until(() => w.rings().length === 2, 8000);
+  assert.deepEqual(kindsOf(w.last()), ["agents"]);
+}, {}, { here: { ...HERE, kinds: { ...FIVE, asks: false, done: false } } });
+
+on("where the terminal's isn't there the assistant's rings; one closed in the Mac's bell after it rang doesn't make the other ring", async (w) => {
+  w.save([asks("t-1", { run: { terminal: "t99", n: 1, turn: 1 } })]);
+  await until(() => w.rings().length === 1, 5000);
+  assert.deepEqual(kindsOf(w.last()), ["agents"]);
+  w.save([]);
+  await w.stands(0);
+  const a = asker(w);
+  a.says("blocked"); a.q(5);
+  await until(() => w.rings().length === 2, 8000);
+  assert.deepEqual(kindsOf(w.last()), ["asks"]);
+  await wait(300);
+  fs.mkdirSync(`${w.h}/${NOTIF_FILE}`.replace(/\/[^/]+$/, ""), { recursive: true });
+  put(`${w.h}/${NOTIF_FILE}`, JSON.stringify({ read: {}, events: [], dismissed: { [`agent:${a.t.address}:null:blocked`]: Date.now() + 1000 } }));
+  await until(() => kindsOf(w.last()).join() === "agents", 5000);
+  await wait(300);
+  assert.equal(w.rings().length, 2, "it stands, and doesn't ring");
+}, {}, { here: { ...HERE, kinds: { ...FIVE, done: false } } });
+
+test("the agent's own that's found only after the task's rang doesn't ring as well, but its next question does", () => {
+  const phone = { fid: "f", key: "k", may: true, kinds: FIVE }, now = 1e12, task = { key: "task a", kind: "agents", what: "task", is: "needs", ws: "docs", since: now, sign: "s1", with: ["agent t1 5"] }, own = { key: "agent t1 5", kind: "asks", what: "agent", is: "asks", ws: "acme", since: now - 3000, turn: 1, sign: "q1" };
+  const step = (p, marks, items, at) => { const m = mark(marks, items, at), q = joined(tidy(p, m.marks), m.items, m.marks), l = plan(q, m.items, { now: at, away: false }); return { p: sent(q, l, at), marks: m.marks, send: l.send, kinds: l.list.map((x) => x.kind) }; };
+  let r = step(phone, {}, [task], now);
+  assert.deepEqual([r.send, r.kinds], ["ring", ["agents"]]);
+  r = step(r.p, r.marks, [task, own], now + 1000);
+  assert.deepEqual([r.send, r.kinds], ["state", ["asks"]]);
+  r = step(r.p, r.marks, [task, { ...own, since: now + 60000, turn: 2, sign: "q2" }], now + 61000);
+  assert.deepEqual([r.send, r.kinds], ["ring", ["asks"]]);
+  assert.equal(step(phone, {}, [task, { ...own, since: now + 9000 }], now + 9000).send, "ring");
+});
+
+// --- a task's result is one thing with its agent's being done ---
+
+// The task's agent in a terminal of Acme: at work, then at rest with one more turn, as the engine says it. says(): what the task's row is then.
+const worker = (w, labels = { "ws.task": "docs/helper/t-1" }) => {
+  const t = w.engine.add({ cwd: `${w.h}/work/acme`, argv: ["claude"], labels: { "herdr.space": "s-acme", ...labels } });
+  let rev = 3;
+  return {
+    t, works: () => w.engine.says(t, "working"), rests: () => { t.turn++; w.engine.tell("turn", t.address, { turn: t.turn }); w.engine.says(t, "idle"); },
+    says: (state, why, turn = 1, more = {}) => w.save([row("t-1", { rev: ++rev, updated: Date.now(), state, why, run: { terminal: t.address, n: 1, turn }, ...more })]),
+    looked: () => { t.labels = { ...t.labels, "herdr.seen": String(t.turn) }; w.engine.tell("labels", t.address, { labels: t.labels }); },
+  };
+};
+const minute = async (w) => { w.late += 61000; await wait(700); };
+const NOASK = { here: { ...HERE, kinds: { ...FIVE, asks: false } } };
+
+on("a task's result rings once, also a minute later and after a new start; its agent's being done stands silently once the task is dealt with, and a later turn rings", async (w) => {
+  const a = worker(w);
+  a.works(); await wait(150); a.rests(); await wait(50); a.says("needs", "result");
+  await until(() => w.rings().length === 1, 5000);
+  assert.deepEqual(kindsOf(w.last()), ["agents"]);
+  await minute(w);
+  await w.again();
+  assert.deepEqual([w.rings().length, kindsOf(w.last()), w.last().n], [1, ["agents"], 1]);
+  assert.deepEqual((await w.ask("alerts", { since: 0 })).stands.list.map((x) => x.kind), ["agents"], "the app hears of one, too");
+  a.says("done", null, 1, { from: "needs/result" });
+  await until(() => kindsOf(w.last()).join() === "done", 5000);
+  await wait(300);
+  assert.equal(w.rings().length, 1, "nobody looked at its terminal, but that's no news");
+  a.looked();
+  await until(() => w.last().list.length === 0, 5000);
+  a.works(); await wait(150); a.rests();
+  await minute(w);
+  assert.deepEqual([w.rings().length, kindsOf(w.last())], [2, ["done"]]);
+}, {}, NOASK);
+
+on("a result that's dealt with within the minute doesn't ring again as done; one of a card that was in Review before its agent stopped neither", async (w) => {
+  const a = worker(w);
+  a.works(); await wait(150); a.rests(); await wait(50); a.says("needs", "result");
+  await until(() => w.rings().length === 1, 5000);
+  a.says("away", null, 1, { from: "needs/result" });
+  await until(() => w.last().list.length === 0, 5000);
+  await minute(w);
+  assert.equal(w.rings().length, 1);
+  a.works(); await wait(150); a.says("needs", "review", 2);
+  await until(() => w.rings().length === 2, 5000);
+  await wait(200); a.rests();
+  await minute(w);
+  assert.deepEqual([w.rings().length, kindsOf(w.last())], [2, ["agents"]]);
+  assert.deepEqual(kindsOf((await w.ask("alerts", { since: 0 })).stands), ["agents"]);
+  a.works(); await wait(150); a.rests(); // told more in its terminal: the task says nothing of that
+  await minute(w);
+  assert.deepEqual([w.rings().length, kindsOf(w.last())], [3, ["agents", "done"]]);
+}, {}, NOASK);
+
+on("one that rang as done, before the task said its result, doesn't ring as the task; a session of no task rings as ever", async (w) => {
+  const a = worker(w);
+  a.works(); await wait(150); a.says("working", null); a.rests();
+  await minute(w);
+  assert.deepEqual([w.rings().length, kindsOf(w.last())], [1, ["done"]]);
+  a.says("needs", "result");
+  await until(() => kindsOf(w.last()).join() === "agents", 5000);
+  await wait(300);
+  assert.equal(w.rings().length, 1);
+  const b = worker(w, {});
+  b.works(); await wait(150); b.rests();
+  await minute(w);
+  assert.deepEqual([w.rings().length, kindsOf(w.last())], [2, ["agents", "done"]]);
+}, {}, NOASK);
+
+for (const [name, kinds] of [["with the assistant's kind off", { ...FIVE, agents: false }], ["on an app from before", FOUR]]) on(`${name} the agent rings as done, a minute later, once`, async (w) => {
+  const a = worker(w);
+  a.works(); await wait(150); a.rests(); await wait(50); a.says("needs", "result");
+  await wait(500);
+  assert.equal(w.rings().length, 0);
+  await minute(w);
+  assert.deepEqual([w.rings().length, kindsOf(w.last())], [1, ["done"]]);
+}, {}, { here: { ...HERE, kinds } });
+
 // --- an app from before ---
 
 on("an app with four kinds never gets it, and is told nothing it can't show", async (w) => {
@@ -248,7 +402,7 @@ test("tasks that were saved before a stop, of a first reading, are as quiet once
 test("a locked phone's words are the agent's name and its workspace, for every kind of thing; the title is apart", () => {
   const rows = [asks("t-1", { title: "Send Acme the invoice" }), ...["result", "failed", "closed", "review"].map((why) => asks(`t-${why}`, { why, title: "Send Acme the invoice" })),
     row("t-new", { state: "needs", why: "decide", alert: "alert", title: "Send Acme the invoice" }), row("t-wait", { state: "suggested", kind: "reply", why: "conn", alert: "alert", title: "Send Acme the invoice" })];
-  const a = { ws: "docs", id: "helper", gen: "g1", name: "Helper", mode: "live", sources: [], watches: [] }, w = { on: () => true, owner: () => null, now: Date.now() };
+  const a = { ws: "docs", id: "helper", gen: "g1", name: "Helper", mode: "live", sources: [], watches: [] }, w = { on: () => true, none: true, owner: () => null, now: Date.now() };
   const its = ringsFor(a, null, { tasks: Object.fromEntries(rows.map((r) => [r.id, r])) }, w);
   assert.ok(its.length >= 6, JSON.stringify(its.map((x) => x.id)));
   for (const x of its) {

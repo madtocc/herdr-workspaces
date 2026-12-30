@@ -164,6 +164,7 @@ const CASES = {
     auto(h, "acme", "review", { when: "daily 09:00", model: "opus", effort: "high", account: "2", folder: "~/work/other" }, "Read it");
     auto(h, "acme", "key", { run: "shell" }, "API_TOKEN=a1B2a1B2a1B2a1B2a1B2 send");
     auto(h, "acme", "turned", { run: "shell" }, "echo safe\u202e; rm x\u200b");
+    auto(h, "acme", "says", { check: "echo there\u200b" }, "Read\u202e it\u{e0041}");
     auto(h, "acme", "long", { run: "shell" }, `echo ${"x".repeat(210000)}`);
     auto(h, "acme", "broken", { run: "shell", timeout: "soon" }, "echo x");
     auto(h, "acme", "dark", { run: "shell", folder: "~/work/blog/app" }, "echo x");
@@ -180,8 +181,15 @@ const CASES = {
     const shown = await page("key", { show: true });
     assert.deepEqual([shown.hidden, shown.script.text, shown.seen.length], [0, "API_TOKEN=a1B2a1B2a1B2a1B2a1B2 send", 64]);
     assert.deepEqual(w.looked.map((x) => [x.what, x.on, x.of]), [["show", "key", "text"]]);
+    // The page stays open and is asked for again and again: still that one Show. It's left, opened and Show is pressed: another one.
+    for (let i = 0; i < 3; i++) await page("key", { show: true });
+    assert.equal(w.looked.length, 1);
+    await page("key");
+    await page("key", { show: true });
+    assert.equal(w.looked.length, 2);
     assert.equal((await allow(signed({ ...c, seen: "0".repeat(64) }))).why, "changed");
     assert.deepEqual([(await page("turned")).odd, (await page("long")).script, (await page("long")).seen], [2, { text: null, sum: null, waits: true, long: true, shell: "bash" }, null]);
+    assert.equal((await page("says")).odd, 3, "what its agent is told stands on the page, too");
     assert.deepEqual([(await page("broken")).state, await page("dark"), await page("../acme/automations/key"), await w.ask("auto_page", { ws: "blog", name: "x" })], ["broken", { state: "gone" }, { state: "gone" }, { error: "not_there" }]);
     assert.equal((await page("clean-up")).n, a.n);
     r.log({ ws: "acme", name: "clean-up", at: Date.now(), why: "x", status: "skipped" });

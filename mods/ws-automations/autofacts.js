@@ -324,6 +324,13 @@ export function runWord(r, { agent = null, live = false, young = false, notifica
   return live ? (r.stuck ? is("asks", "needs you") : is("running", "open")) : young ? is("running", "open") : is("closed");
 }
 
+// --- when the runner ends ---
+
+// A run as it reads once whoever ran it has ended: what was waiting or going doesn't carry on, since its queue and its scripts went
+// with it. at: when it was over. For the runner that takes over (automations.js) and for a phone while nobody runs them.
+export const leftBehind = (r, at) => (r?.status === "queued" ? { ...r, status: "skipped", note: "The runner stopped while it waited for a slot." }
+  : r?.status === "running" ? { ...r, status: "started", closed: at, closedWhy: "stopped", outcome: "failed", summary: "The runner stopped while its script ran." } : r);
+
 // --- how many runs History keeps ---
 
 export const RUNS_PER_AUTOMATION = 25;

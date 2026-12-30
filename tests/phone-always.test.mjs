@@ -68,6 +68,24 @@ test("it ends behind the write, or before it: the file says which", async (t) =>
   }
 });
 
+test("it was done, and the Mac changed it again before anybody asks: never isn't said", async (t) => {
+  const report = (w, fn) => fs.writeFileSync(w.files.state, F.serializeState(fn(w.report())));
+  for (const [args, then, before] of [
+    [{ do: "pause" }, (w) => change(w, (a) => ({ ...a, paused: false }))],
+    [{ do: "handled", finding: "f-1", rev: REV }, (w) => report(w, (s) => ({ ...s, findings: { "f-2": s.findings["f-2"] } }))],
+    [{ do: "snooze", finding: "f-1", rev: REV, until: Date.now() + 9e6 }, (w) => report(w, (s) => ({ ...s, findings: { ...s.findings, "f-1": { ...s.findings["f-1"], snoozed: null } } }))],
+    [{ do: "pause" }, (w) => change(w, (a) => ({ ...a, name: "Looker" })), true], // it wasn't, but nobody can tell any more
+  ]) {
+    const { w, m } = await w1(t), act = number(), { begin } = m.presses;
+    m.presses.end = () => {};
+    if (before) m.presses.begin = function (...a) { begin.apply(this, a); throw new Error("killed"); };
+    await m.always({ ...args, act });
+    await m.end();
+    then(w);
+    assert.equal((await w.start().ask("act_did", { ws: "acme", act })).is, "unsure", JSON.stringify([args, before]));
+  }
+});
+
 test("Check now: nobody there and no file, taken back when nobody takes it, taken once, and off", async (t) => {
   const { w, m } = await w1(t, {}, { taken: 150 }), dir = `${w.on}/acme/watcher/.phone-in`;
   let r = await m.always({ do: "check" });
