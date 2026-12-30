@@ -579,8 +579,8 @@ each new pull request against the decisions.
   you (Accept spec, Decline, Ask for changes; the agent is told). Accepted,
   **Add to board** puts it on the board as one card with a row per slice;
   **Build N slices…** checks the slices to build (all, some or one) and starts
-  one agent for them, one slice at a time or together on one branch (the
-  build style, set in Specs' gear for every workspace or only that one, and
+  one agent for them, one slice at a time or each repo's together on
+  one branch, reviewed once (the build style, set in Specs' gear for every workspace or only that one, and
   changeable for one build), and
   the spec shows each slice's status, branch, pull request and the review's answer
   per criterion and per failure case; the last slice's done waits until every

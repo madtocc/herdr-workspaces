@@ -3492,7 +3492,7 @@ export default class Board extends View {
     const buildsRight = this.bdOpen && outs
       ? h_flex().flex_none().gap(4).items_center().child(dim(`${outs} left out ·`)).child(link("bd-out-toggle", this.bdShowOut ? "Hide them" : "Show them", () => { this.bdShowOut = !this.bdShowOut; }))
       : plan && orderNote(plan) ? dim(orderNote(plan)) : null;
-    // How it's built: only where the style changes the message (a spec's slices, two or more, in one repo), whether
+    // How it's built: only where the style changes the message (a spec's slices, two or more), whether
     // the spec was read or the slices come from the cards. A press is this build's only (workspace.jsonc isn't changed) and rewrites the message unless it
     // was edited; then an amber line says what it still says.
     const styleWords = STYLE_WORDS;
