@@ -358,14 +358,14 @@ test("one is taken back while another of the same idea stays", async () => {
   assert.equal(says((await w.starts(IDEA)).r), "in");
   const was = w.left();
   w.e.answers = "refuse";
-  assert.equal((await w.starts(IDEA)).r.why, "engine");
+  assert.equal((await w.ends(IDEA)).why, "engine");
   assert.deepEqual(w.left(), was);
 });
 
 test("the engine's no, and an agent that ended at once: taken back. Nobody can tell: it stays", async () => {
   const w = await ready();
   w.e.answers = "refuse";
-  assert.equal((await w.starts(IDEA)).r.why, "engine");
+  assert.equal((await w.ends(IDEA)).why, "engine");
   bare(w);
   w.e.answers = "ok"; w.e.plays = (t) => w.e.ends(t, 1, "not signed in");
   const { r, n } = await w.starts(IDEA);
@@ -427,7 +427,7 @@ test("a filter that only the person's shell finds: Git finds it here too, so not
     git(w.app, "config", "filter.odd.required", "true");
   });
   w.e.answers = "refuse"; w.e.once("run", (r) => fs.utimesSync(`${r.cwd}/b.odd`, 1, 1)); // so Git has to read it again
-  assert.equal((await w.starts(IDEA)).r.why, "engine");
+  assert.equal((await w.ends(IDEA)).why, "engine");
   bare(w);
   assert.deepEqual([kept(w), fs.readdirSync(`${w.m.dir}/specruns`)], [[], []]);
 });
@@ -462,7 +462,7 @@ test("nobody's path leads there while it's looked at and taken away: what's writ
     const writes = () => { try { fs.writeFileSync(`${at}/.env`, "MINE=1"); said.push("wrote"); } catch (e) { said.push(e.code); } };
     w.m.cards.git = async function (dir, args, ...more) { const its = args[0] === "status" || (args[0] === "worktree" && args[1] === "remove"); if (its) writes(); const r = await own.call(this, dir, args, ...more); if (its) writes(); return r; };
     w.e.answers = "refuse";
-    assert.equal((await w.starts(IDEA)).r.why, "engine");
+    assert.equal((await w.ends(IDEA)).why, "engine");
     await over(w);
     bare(w);
     assert.ok(said.length > 1 && said.every((s) => s === "ENOENT"), String(said));
@@ -473,8 +473,9 @@ for (const away of [false, true]) test(`somebody checks its branch out the momen
   w.m.cards.git = async function (dir, args, ...more) { const r = await own.call(this, dir, args, ...more); if (args[0] === "worktree" && args[1] === "remove" && !once++) { git(w.app, "worktree", "add", "-q", at, `spec/${SLUG}`); if (away) fs.renameSync(disk, `${w.h}/away`); } return r; };
   w.e.answers = "refuse";
   const { n } = await w.starts(IDEA), end = await w.end(n);
+  assert.deepEqual([end, once], [{ is: "no", why: "engine", left: true }, 1]);
   if (away) fs.renameSync(`${w.h}/away`, disk);
-  assert.deepEqual([end, git(at, "status", "--porcelain"), w.left().branches.length], [{ is: "no", why: "engine", left: true }, "", 2]);
+  assert.deepEqual([git(at, "status", "--porcelain"), w.left().branches.length], ["", 2]);
 });
 test("another worktree of the person's in a folder that ends the same, on a disk that's away: Git keeps it", async () => {
   const { w, n } = await killed('before: "step":"run"'), disk = `${w.h}/disk`, at = `${disk}/app/spec-${SLUG}`;
@@ -508,7 +509,7 @@ test("that it goes is noted before it's looked at, so nothing stands between tha
   presses.step = (x, s, note) => { if (note?.goes) did.push("goes"); return step(x, s, note); };
   cards.git = async function (dir, args, ...more) { if (args[0] === "status" || args[1] === "remove") did.push(args[0] === "status" ? "look" : "remove"); return own.call(this, dir, args, ...more); };
   w.e.answers = "refuse";
-  assert.equal((await w.starts(IDEA)).r.why, "engine");
+  assert.equal((await w.ends(IDEA)).why, "engine");
   assert.deepEqual(did, ["goes", "look", "remove"]);
 });
 test("somebody commits on it while the person's shell says its PATH: it keeps its name", async () => {
@@ -600,7 +601,7 @@ test("a branch that only has the name isn't its own: somebody made it again, or 
   const w = await ready(), at = () => `${w.trees}/app/spec-${SLUG}`;
   w.e.answers = "refuse";
   w.e.once("run", (r) => { git(w.app, "worktree", "remove", r.cwd); git(w.app, "branch", "-D", `spec/${SLUG}`); git(w.app, "worktree", "add", "-q", "-b", `spec/${SLUG}`, at(), "main"); });
-  assert.equal((await w.starts(IDEA)).r.why, "engine");
+  assert.equal((await w.ends(IDEA)).why, "engine");
   assert.deepEqual([w.left().trees.length, w.left().branches.length], [1, 2], "the one with the name was made by somebody else");
   git(w.app, "worktree", "remove", at()); git(w.app, "branch", "-D", `spec/${SLUG}`);
   w.e.once("run", (r) => { git(w.app, "worktree", "remove", r.cwd); git(w.app, "worktree", "add", "-q", `${w.h}/elsewhere`, `spec/${SLUG}`); });

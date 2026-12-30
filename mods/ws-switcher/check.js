@@ -133,6 +133,15 @@ function lastOf(text) {
   return { text: `… (cut here: it printed ${lines ? `${lines} more lines` : "more"} before this)\n${text.slice(at)}`, cut: { chars: at, lines } };
 }
 
+// Whether a script ever began, for an automation with once: true. What was printed can't tell: a script may end with
+// the same words and codes itself. So there's a file, empty at first, and a start that writes a word into it (BEGAN).
+// It stands in front of the shell, or of herdr-ws-secret with secrets, never between that and the script: a Protected
+// secret is allowed for the script's exact command. herdr-ws-secret then writes "refused" over it when it surely never
+// started the script. beganArgs: { env, argv }, what goes after the script's variables, and before the command.
+export const BEGAN = 'f=$1; shift; command -v "$1" >/dev/null 2>&1 || { echo "$1 is not on this computer" >&2; exit 127; }; echo begun > "$f" || exit 126; exec "$@"';
+export const beganArgs = (file, secret) => (file ? { env: secret ? [`HERDR_WS_SECRET_REFUSED=${file}`] : [], argv: ["sh", "-c", BEGAN, "sh", file] } : { env: [], argv: [] });
+export const neverBegan = (word) => word === "" || word === "refused";
+
 // Runs the script with that shell ("bash", "zsh" or "sh"; anything else is sh) in the folder, the
 // run's fill-ins as $HERDR_… variables (never put into the script itself), for at most timeoutMs
 // and never over SCRIPT_MAX (0: SCRIPT_MAX), the longest a call can take. Resolves, never rejects:
@@ -142,17 +151,19 @@ function lastOf(text) {
 // outcome: "failed" (a failing exit or the time ran out), "nothing to do" (it printed nothing) or
 // "done"; summary: its first line with text (stderr's when it failed), or what stopped it.
 //
+// began: the file that says whether it began (beganArgs); none, nothing is noted.
 // secret (secret_env:): it runs under herdr-ws-secret (secretArgv), given the limit, with exec a few
 // seconds more; what it printed comes back redacted. The CLI refusing before the script starts (exit
 // 125 and its line) is a failed run whose summary says why in plain words, with `vault`: the kind.
-export async function runShellScript(exec, { shell = "bash", script = "", folder, vars = {}, timeoutMs = 0, secret = null } = {}) {
+export async function runShellScript(exec, { shell = "bash", script = "", folder, vars = {}, timeoutMs = 0, secret = null, began = null } = {}) {
   const bin = SHELL_BIN[shell] ?? "sh";
   let limit = timeoutMs > 0 ? Math.min(timeoutMs, SCRIPT_MAX) : SCRIPT_MAX;
   const wrap = secret?.pairs?.length ? secretLimits(limit, SCRIPT_MAX) : null;
   if (wrap) limit = wrap.inner;
+  const mark = beganArgs(began, wrap);
   const started = Date.now();
   let r, timedOut = false;
-  try { r = await exec("env", [...checkEnv(vars), ...(wrap ? secretArgv(secret, { timeoutMs: wrap.inner }) : []), bin, "-c", String(script)], { cwd: folder, timeout: wrap ? wrap.outer : limit }); }
+  try { r = await exec("env", [...checkEnv(vars), ...mark.env, ...mark.argv, ...(wrap ? secretArgv(secret, { timeoutMs: wrap.inner }) : []), bin, "-c", String(script)], { cwd: folder, timeout: wrap ? wrap.outer : limit }); }
   catch (e) {
     // What it printed before it was stopped is kept (the background runner's exec says it; Herdr's may not).
     const why = String(e?.message ?? e);

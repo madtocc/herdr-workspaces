@@ -13,6 +13,7 @@
 //   notify: problems       problems, results, all or none; default problems (shell), results (agent)
 //   missed: skip           run (12 hours back, the default), skip (never late) or always (once, however late)
 //   dedupe: always         changed (the default: on a schedule, a check printing the same is nothing new) or always
+//   once: true             it turns itself off at its first start of its own: true or false (the default)
 //   account: 2             the account its Claude, Codex or Antigravity starts on (Settings > Accounts' id:
 //                          main, 2, …); unset, its preset's account, else the agent's default (pinfacts.js checks it)
 //   check: |               a check over several lines: a YAML block, indented
@@ -212,6 +213,12 @@ export const NOTIFY_LEVELS = ["problems", "results", "all", "none"];
 export const MISSED_POLICIES = ["run", "skip", "always"];
 export const DEDUPE_POLICIES = ["changed", "always"];
 
+const YES = /^(true|yes|on|1)$/i, NO = /^(false|no|off|0)$/i;
+// Whether `once: true` counts on one set off by that kind of `when:`: by hand it never starts by itself, and a
+// one-time date turns itself off anyway.
+export const canOnce = (kind) => kind !== "link" && kind !== "once" && kind !== "error";
+export const onceOf = (value, kind) => canOnce(kind) && YES.test(String(value ?? "").trim());
+
 export const runOf = (auto) => (auto?.run === "shell" ? "shell" : "agent");
 export const shellOf = (auto) => (SHELLS.includes(auto?.shell) ? auto.shell : "bash");
 
@@ -234,6 +241,11 @@ export function shouldNotify(level, kind) {
 
 // What a new key's value says is wrong, or null when it's fine (unset is fine).
 export function optionError(key, value) {
+  // With nothing after it too: repeating for ever isn't what somebody who wrote the line meant.
+  if (key === "once" && value !== null && value !== undefined) {
+    const v = String(value).trim();
+    return YES.test(v) || NO.test(v) ? null : `once: is true or false, not "${value}".`;
+  }
   if (value === null || value === undefined || value === "") return null;
   const v = String(value).trim().toLowerCase();
   const list = { run: RUN_MODES, shell: SHELLS, notify: NOTIFY_LEVELS, missed: MISSED_POLICIES, dedupe: DEDUPE_POLICIES }[key];

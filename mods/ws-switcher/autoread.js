@@ -4,7 +4,7 @@
 
 import { parseWhen, describe } from "./when.js";
 import { accountValue, accountError } from "./pinfacts.js";
-import { splitFront, fieldValue, normCheck, normScript, optionError, effectiveTimeout, effectiveNotify, findChainCycle } from "./autofacts.js";
+import { splitFront, fieldValue, normCheck, normScript, optionError, onceOf, effectiveTimeout, effectiveNotify, findChainCycle } from "./autofacts.js";
 import { addedByOf } from "./runfacts.js";
 import { parseSecretEnv } from "./vaultfacts.js";
 
@@ -24,7 +24,7 @@ export function parseAutomation(name, file, text, scope = "workspace") {
     name, file, scope, description: get("description") ?? "", when, trigger, summary: describe(trigger),
     agent: get("agent") || null, model: get("model") || null, effort: get("effort") || null, account: accountValue(get("account")) || null,
     folder: get("folder") || null, check: normCheck(get("check")) || null,
-    card: yes(get("card")), keep: yes(get("keep")), remote: yes(get("remote_control")), enabled: !no(get("enabled")),
+    card: yes(get("card")), keep: yes(get("keep")), remote: yes(get("remote_control")), enabled: !no(get("enabled")), once: onceOf(get("once"), trigger.kind),
     ...(scope === "global" ? { off: (get("off") ?? "").split(",").map((w) => w.trim()).filter(Boolean) } : {}),
     run: mode, shell: mode === "shell" ? low("shell") ?? "bash" : null, terminal: mode === "shell" && yes(get("terminal")),
     timeout: get("timeout")?.trim() || null, notify: low("notify"), missed: low("missed") ?? "run", dedupe: low("dedupe") ?? "changed",
@@ -34,7 +34,7 @@ export function parseAutomation(name, file, text, scope = "workspace") {
     error: trigger.kind === "error" ? trigger.error : null,
   };
   // A value the runner can't follow is the automation's error, as a `when:` it can't read is.
-  a.error ??= ["run", "shell", "timeout", "notify", "missed", "dedupe"].map((k) => optionError(k, get(k))).find(Boolean) ?? accountError(get("account")) ?? null;
+  a.error ??= ["run", "shell", "timeout", "notify", "missed", "dedupe", "once"].map((k) => optionError(k, get(k))).find(Boolean) ?? accountError(get("account")) ?? null;
   // secret_env: VAR=name pairs (vaultfacts.js); whether Vault has each name is the Runner's to say (vaultIssue).
   const secrets = parseSecretEnv(get("secret_env") ?? "");
   a.secretEnv = secrets.pairs;

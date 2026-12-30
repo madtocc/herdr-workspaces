@@ -56,7 +56,7 @@ import { parseWhen, describe, nextAt, shortTime } from "./when.js";
 import { KNOBS, words, programOf, knobsIn, configModels, listable, keptModels, listModels, shownModels, knobsText, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { runCheck, runShellScript, checkEnv } from "./check.js";
 import { LOG_FILE, readState, seenLines, withLines, write as writeSeen } from "./putawayfacts.js";
-import { runWord, splitFront, fieldValue, withFrontFields, switched, normCheck, normScript, parseDuration, formatDuration, effectiveTimeout, effectiveNotify, SHELLS } from "./autofacts.js";
+import { runWord, splitFront, fieldValue, withFrontFields, switched, normCheck, normScript, parseDuration, formatDuration, effectiveTimeout, effectiveNotify, SHELLS, canOnce } from "./autofacts.js";
 import { DRAFTER_NAMES, DRAFT_MODEL, DRAFT_TIMEOUT, SCHEMA, GUIDE, buildDraftCommand, parseDraftOutput, pickDrafters } from "./drafter.js";
 import { automationSetting, parseSettings, SETTINGS_FILE, platformWords, featureOn } from "./settingsfacts.js";
 import { accountAgent, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
@@ -161,6 +161,9 @@ async function programBin(name) {
   return bin;
 }
 
+// When one that turned itself off ran: "today at 14:40", "on Mon 14:40", "on 3 Dec 14:40".
+const ranAt = (ms) => (new Date(ms).toDateString() === new Date().toDateString() ? `today at ${shortTime(ms)}` : `on ${shortTime(ms)}`);
+
 // --- the file: front matter (autofacts.js: `key: value` lines and `key: |` blocks, others kept), then the body ---
 
 function split(text) {
@@ -187,10 +190,12 @@ function snapOf(entries) {
     timeout: String(field(entries, "timeout") ?? "").trim(), notify: low(field(entries, "notify")),
     missed: low(field(entries, "missed")), dedupe: low(field(entries, "dedupe")),
     account: accountValue(field(entries, "account")),
+    // A value that isn't yes or no is its error; Save then writes what whoever wrote the line most likely meant.
+    once: field(entries, "once") !== null && !no(field(entries, "once")),
   };
 }
 // The keys snapOf reads, as a new one has them (account: an agent run's, though it rides along here).
-const SHELL_DEFAULTS = { run: "agent", shell: "bash", terminal: false, timeout: "", notify: "", missed: "", dedupe: "", account: "" };
+const SHELL_DEFAULTS = { run: "agent", shell: "bash", terminal: false, timeout: "", notify: "", missed: "", dedupe: "", account: "", once: false };
 const NOTIFY_WORDS = { problems: "notifies on problems only", results: "notifies on results", all: "notifies on everything", none: "silent" };
 const TIMEOUTS = [["", "Default"], ["none", "None"], ["2m", "2m"], ["5m", "5m"], ["20m", "20m"], ["1h", "1h"]];
 const NOTIFIES = [["problems", "Problems only"], ["results", "Results"], ["all", "Everything"], ["none", "Silent"]];
@@ -321,6 +326,8 @@ export default class Automations extends View {
     this.runsSeen = null; // what was looked at in Needs you's file (putawayfacts.js), once it was read
     if (!checking()) cx.timer.every(2000, (cx) => this.looked(cx));
     if (!checking()) cx.timer.every(5000, (cx) => { if (this.drewPaused !== undefined && this.drewPaused !== pausedNow(this.pause(), Date.now())) cx.notify(); });
+    // One that turns itself off after its first run did so while it's open here: its page follows.
+    if (!checking()) cx.timer.every(1000, (cx) => this.turnedOff(cx));
     this.sel = null;  // { scope: "workspace" | "global", name, isNew }
     this.snap = null; // what was loaded: { text, file, name, description, when, agent, model, effort, folder, check, card, enabled, off, offHere, body }
     // enabled: as its file says. offHere (a global one): off in this workspace, by its file's `off:` line.
@@ -675,6 +682,35 @@ export default class Automations extends View {
     });
   }
 
+  // On or off changed outside this page, for one that turns itself off: it ran, or its start failed and it's on again,
+  // or, one for every workspace, it ran in another one. The chips follow once the file says so too, and with nothing
+  // edited what's here is the file as it is now. Unsaved edits stay, and Save then says the file changed.
+  turnedOff(cx) {
+    const sel = this.sel, s = this.snap;
+    if (!s || !sel || sel.isNew || this.busy) return;
+    const a = this.lookup(sel);
+    if (!a?.once) return;
+    const global = sel.scope === "global", names = (list) => [...(list ?? [])].sort().join();
+    const turned = a.enabled !== (s.enabled && !s.offHere);
+    if (!turned && !(global && names(a.off) !== names(s.off))) return;
+    const bare = (t) => automationText(t, { enabled: null, off: null }, undefined);
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(s.file).catch(() => null);
+      if (text === null || this.snap !== s || this.busy) return; // saved, switched or another one opened meanwhile
+      const now = this.switchIn(text), clean = !this.dirty() && bare(text) === bare(s.text);
+      // The list can be a moment behind the file, either way: then there's nothing to follow yet.
+      if (clean ? text === s.text : !turned || a.enabled !== (now.enabled && !now.offHere)) return;
+      this.snap = { ...s, ...now, ...(clean ? { text } : {}) };
+      this.choice.enabled = now.enabled; this.choice.offHere = now.offHere;
+      cx.notify();
+    });
+  }
+  // On or off as a file has it: { enabled, off, offHere }.
+  switchIn(text) {
+    const { entries } = split(text), off = this.sel.scope === "global" ? namesIn(field(entries, "off")) : [];
+    return { enabled: !no(field(entries, "enabled")), off, offHere: off.includes(this.workspace) };
+  }
+
   fresh(cx) {
     const names = new Set([...this.list(), ...this.globals()].map((a) => a.name));
     let n = 1;
@@ -772,7 +808,7 @@ export default class Automations extends View {
       scope: this.sel.scope, name: this.sel.isNew ? this.nameIn.value().trim() : this.sel.name, description: this.descIn.value(), when: this.whenIn.value(),
       run: c.run, shell: c.shell, terminal: c.terminal,
       agent: c.agent, model: c.model, effort: c.effort, folder: c.folder, check: normCheck(this.checkIn.value()), dedupe: c.dedupe,
-      timeout: c.timeout, notify: c.notify, missed: c.missed, card: c.card, keep: c.keep, prompt: this.bodyIn.value().trim(),
+      timeout: c.timeout, notify: c.notify, missed: c.missed, once: c.once, card: c.card, keep: c.keep, prompt: this.bodyIn.value().trim(),
     };
   }
 
@@ -867,7 +903,7 @@ export default class Automations extends View {
       ...c, agent: shell ? "" : okAgent, model: shell ? "" : model, effort: shell ? "" : effort, folder: okFolder, card: !shell && d.card === true, keep: d.keep === true,
       run: shell ? "shell" : "agent", shell: shell ? one(d.shell, SHELLS, "bash") : "bash", terminal: shell && d.terminal === true,
       timeout, notify: one(d.notify, ["", "problems", "results", "all", "none"], c.notify),
-      missed: one(d.missed, ["", "run", "skip", "always"], c.missed), dedupe: one(d.dedupe, ["", "changed", "always"], c.dedupe),
+      missed: one(d.missed, ["", "run", "skip", "always"], c.missed), dedupe: one(d.dedupe, ["", "changed", "always"], c.dedupe), once: d.once === true,
       // The drafter doesn't choose accounts: the one chosen stays while the draft runs the same agent program.
       account: !shell && programOf(commandOf(def, okAgent).argv) === programOf(commandOf(def, c.agent).argv) ? c.account : "",
     };
@@ -906,12 +942,14 @@ export default class Automations extends View {
     const off = global ? [...(this.snap.off ?? []).filter((w) => w !== def.id), ...(c.offHere ? [def.id] : [])] : [];
     // A script has no agent, model, effort or card: those lines go. Remote Control is Claude's only:
     // its line goes too when the agent isn't Claude.
+    // By hand and a one-time date have no "After it runs": that line goes too.
+    const once = c.once && canOnce(trigger.kind);
     const remoteOn = !shell && c.remote && programOf(commandOf(def, c.agent).argv) === "claude";
     // A duplicate starts from its original's text (`base`), so lines this screen doesn't edit (secret_env) come along.
     const text = automationText(sel.isNew ? (this.snap?.base ?? null) : this.snap.text, {
       description: this.descIn.value(), when, run: shell ? "shell" : null, shell: shell ? c.shell : null, terminal: shell && c.terminal ? true : null,
       agent: shell ? null : c.agent, model: shell ? null : c.model, effort: shell ? null : c.effort, account: shell ? null : c.account || null, folder: c.folder,
-      check, dedupe: c.dedupe, timeout: c.timeout, notify: c.notify, missed: c.missed,
+      once: once ? true : null, check, dedupe: c.dedupe, timeout: c.timeout, notify: c.notify, missed: c.missed,
       card: !shell && c.card ? true : null, keep: c.keep ? true : null, remote_control: remoteOn ? true : null, enabled: c.enabled ? null : false, ...(global ? { off: off.join(", ") } : {}),
       // The agent that added it (herdr-ws-run --add) is told when you allow it: not about a copy or a new name.
       ...(sel.isNew || renamed ? { added_by: null, added_at: null } : {}),
@@ -963,7 +1001,7 @@ export default class Automations extends View {
         const record = {
           name, file, scope, description: oneLine(this.descIn.value()), when, trigger, summary: describe(trigger),
           agent: shell ? null : c.agent || null, model: shell ? null : c.model || null, effort: shell ? null : c.effort || null, account: shell ? null : c.account || null, folder: c.folder || null, check: check || null,
-          card: !shell && c.card, keep: c.keep, remote: remoteOn, enabled: c.enabled,
+          card: !shell && c.card, keep: c.keep, remote: remoteOn, enabled: c.enabled, once, ...(once && before?.ranOnce && !before.enabled ? { ranOnce: before.ranOnce } : {}),
           run: c.run, shell: shell ? c.shell : null, terminal: shell && c.terminal, timeout: c.timeout || null, notify: c.notify || null, missed: c.missed || "run", dedupe: c.dedupe || "changed",
           body: normScript(body), error: null, next: null, warning: null, ...flags,
         };
@@ -1052,7 +1090,17 @@ export default class Automations extends View {
     if (!this.overwriting) { this.calm(); this.overwriting = true; this.armedAt = Date.now(); cx.notify(); return; }
     if (this.tooSoon()) return;
     this.overwriting = false;
-    this.save(cx, true, this.conflictKeep); // after a refused On / Off or 10-minute fix it allows nothing either
+    const go = (cx) => this.save(cx, true, this.conflictKeep); // after a refused On / Off or 10-minute fix it allows nothing either
+    const s = this.snap, c = this.choice;
+    if (!c.once || c.enabled !== s.enabled || c.offHere !== (s.offHere ?? false)) { go(cx); return; }
+    // One that turns itself off may have done so since it was opened: unless On or Off was pressed here, what you
+    // typed goes over the file and its switch stays as the file has it.
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(s.file).catch(() => null);
+      if (this.snap !== s || this.busy || !this.conflict) return;
+      if (text !== null) { const now = this.switchIn(text); this.snap = { ...s, ...now }; c.enabled = now.enabled; c.offHere = now.offHere; }
+      go(cx);
+    });
   }
 
   // Reload from disk: the file as it is now, dropping what you typed (Discard's way, so Run now and
@@ -1118,8 +1166,10 @@ export default class Automations extends View {
     const none = this.none();
     const on = !a.enabled, ws = this.workspace, global = scopeOf(a) === "global" && !none;
     const { everywhere: _e, ...asFiled } = a;
+    // By hand from here: not "it ran and turned itself off" any more.
+    const { ranOnce: _r, ...byHand } = a;
     const show = (enabled) => (none ? updateGlobal(a.name, { ...asFiled, enabled })
-      : updateShared(ws, a.name, enabled === a.enabled ? a : { ...a, enabled, next: enabled ? a.next : null, ...(global && enabled ? { everywhere: true } : {}) }));
+      : updateShared(ws, a.name, enabled === a.enabled ? a : { ...byHand, enabled, next: enabled ? a.next : null, ...(global && enabled ? { everywhere: true } : {}) }));
     show(on);
     cx.notify();
     cx.spawn(async (cx) => {
@@ -1538,6 +1588,7 @@ export default class Automations extends View {
       const on = this.same(a);
       const dot = a.error || (a.allowed === false && a.enabled) ? t.blocked : a.enabled && !paused ? t.done : t.dim;
       // A script: a terminal icon in the dot's place, the same colours.
+      const line = (x) => `${x.summary}${x.once ? " · once" : ""}`;
       const mark = a.run === "shell" ? svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(dot) : div().size(7).flex_none().rounded_full().bg(dot);
       // Its newest run, while that's working, waiting on you, running or queued. (A replaced one doesn't run here.)
       const newest = a.replaced ? null : runs.find((r) => r.name === a.name);
@@ -1549,12 +1600,12 @@ export default class Automations extends View {
       if (a.replaced) {
         return h_flex().id(`a-global-${a.name}`).h(46).mx(6).px(8).gap(9).rounded(7).items_center().cursor_pointer()
           .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-          .tooltip(`${a.name}: ${a.summary}. ${def.name} has its own "${a.name}", which is the one that runs here`)
+          .tooltip(`${a.name}: ${line(a)}. ${def.name} has its own "${a.name}", which is the one that runs here`)
           .on_click((_e, cx) => this.pick({ scope: "global", name: a.name, isNew: false }, null, cx))
           .child(div().size(7).flex_none().rounded_full().bg(t.dim))
           .child(v_flex().flex_1().min_w(0).gap(2)
             .child(div().truncate().text_color(t.muted).child(a.name))
-            .child(div().truncate().text_size(11).text_color(t.dim).child(a.summary)))
+            .child(div().truncate().text_size(11).text_color(t.dim).child(line(a))))
           .child(div().flex_none().text_size(11).text_color(t.dim).child("replaced here"));
       }
       return h_flex().id(`a-${scopeOf(a)}-${a.name}`).h(46).mx(6).px(8).gap(9).rounded(7).items_center().cursor_pointer()
@@ -1564,8 +1615,8 @@ export default class Automations extends View {
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(div().id(`a-nm-${scopeOf(a)}-${a.name}`).truncate().text_color(a.enabled ? t.foreground : t.muted).tooltip(a.name).child(a.name))
           .child(div().id(`a-sm-${scopeOf(a)}-${a.name}`).truncate().text_size(11).text_color(a.error ? t.blocked : t.dim)
-            .tooltip(a.error ? `Won't run: ${a.error}` : a.summary)
-            .child(a.error ? "Won't run: open it to see why" : a.summary)))
+            .tooltip(a.error ? `Won't run: ${a.error}` : line(a))
+            .child(a.error ? "Won't run: open it to see why" : line(a))))
         .child(div().flex_none().text_size(11).text_color(busy === "working" || busy === "running" ? t.working : busy === "queued" ? t.dim : busy || look || a.allowed === false ? t.blocked : t.dim)
           .child(busy ?? (a.allowed === false ? "allow?" : !a.enabled ? "off" : look ?? (a.next && !(paused && inPause(p, a.next)) ? shortTime(a.next) : ""))))
         .child(toggle(a));
@@ -1647,6 +1698,7 @@ export default class Automations extends View {
     const dirty = this.dirty();
     const w = parseWhen(this.whenIn.value());
     const kind = w.kind === "error" ? null : kindOf(w);
+    const once = c.once && canOnce(w.kind); // it turns itself off after its first run
     // While paused, the first time after the pause (none while it has no end).
     const held = this.pause(), from = lookFrom(held, Date.now());
     const later = from === null ? null : w.kind === "every" ? (saved && !dirty ? saved.next : null) : nextAt(w, from);
@@ -1788,6 +1840,8 @@ export default class Automations extends View {
     const who = `${c.agent || (global ? "each board's agent" : boardAgent)}${cmd.preset && program && program !== cmd.name ? ` (${program})` : ""}`;
     const knobText = [model && `on ${model}`, effort && `${effort} effort`].filter(Boolean).join(", ");
     const where = c.folder || (kind === "github" ? "its repo's folder" : global ? "each workspace's root" : "the root");
+    // On a repeating time, only something else than last time starts it (not one that runs once: its first is its run).
+    const news = kind === "schedule" && w.kind !== "once" && c.dedupe !== "always" && !once;
     const checkCmd = normCheck(this.checkIn.value());
     const checkLines = checkCmd ? checkCmd.split("\n") : [];
     const script = shell ? normScript(this.bodyIn.value()) : "";
@@ -1799,6 +1853,7 @@ export default class Automations extends View {
     const runsText = shell
       ? `Runs a ${c.shell || "bash"} script in ${where} (${c.terminal ? (c.keep ? "in a tab, kept open" : "in a tab") : "background"}${timeoutLabel ? `, ${timeoutLabel} timeout` : ""}) · ${notifyLabel}.`
       : `Starts ${who}${knobText ? ` ${knobText}` : ""}${acctChosen ? ` on ${acctChosen.label}` : ""} in ${where}${timeoutLabel ? ` · ${timeoutLabel} timeout` : ""} · ${notifyLabel}${c.card ? " · with a board card" : ""}${c.remote && program === "claude" ? " · shown in the Claude app" : ""}.`;
+    const onceText = once ? " Turns itself off after its first run." : "";
     const noKnobs = !shell && ((!knobs && (c.model || c.effort)) || (Boolean(knobs) && !knobs.effort && c.effort));
     // Waiting to be allowed: the saved check or script, as it's still shown here.
     // What the strip names, and Allow allows (allowParts): a waiting part shown as the record has it. It's up
@@ -1896,11 +1951,13 @@ export default class Automations extends View {
     const summary = v_flex().gap(3)
       .child(div().text_size(13).text_color(w.kind === "error" ? t.blocked : t.foreground)
         .child(w.kind === "error" ? w.error : `${describe(w)}${next ? ` · next ${shortTime(next)}` : ""}${w.kind === "github" ? " · looks every 2 minutes, with your gh login" : ""}`))
-      .child(div().text_size(12).text_color(t.muted).child(runsText))
+      .child(div().text_size(12).text_color(t.muted).child(`${runsText}${onceText}`))
+      .when(Boolean(once && saved?.ranOnce && !saved.enabled), (el) => el.child(div().id("a-ran-once").text_size(12).text_color(t.foreground)
+        .child(`It ran ${ranAt(saved.ranOnce)} and turned itself off. Turn it on to wait again.`)))
       // Why the saved one won't run, as the runner said. A when line it can't read is the first line above, from the form.
       .when(Boolean(saved?.error) && saved?.trigger?.kind !== "error", (el) => el.child(div().text_size(12).text_color(t.blocked).child(`It won't run: ${saved.error}`)))
       .when(Boolean(checkCmd), (el) => el
-        .child(div().pt(2).text_size(12).text_color(t.muted).child(`First, Herdr runs this in ${where}. Nothing ${shell ? "runs" : "starts"} unless it prints something${kind === "schedule" && w.kind !== "once" && c.dedupe !== "always" ? " new" : ""}:`))
+        .child(div().pt(2).text_size(12).text_color(t.muted).child(`First, Herdr runs this in ${where}. Nothing ${shell ? "runs" : "starts"} unless it prints something${news ? " new" : ""}:`))
         // Waiting to be allowed (Allow, or Save with edits, allows it as shown): whole, since that's what
         // you're asked to read. Otherwise its first lines.
         .child(div().mt(2).child(waitsCheck ? whole("a-check-whole", checkLines, t.foreground)
@@ -1987,12 +2044,11 @@ export default class Automations extends View {
 
     // Try it: what the check says here and now.
     const tried = this.tried && this.tried.cmd === checkCmd ? this.tried : null;
-    const repeats = kind === "schedule" && w.kind !== "once";
     const triedLines = tried?.out ? tried.out.split("\n") : [];
     const starts = shell ? "The script runs" : "An agent starts";
     const triedText = !tried ? null
       : tried.error ? `It failed: ${tried.error}`
-      : tried.out ? `It printed ${triedLines.length === 1 ? "one line" : `${triedLines.length} lines`}. ${repeats && c.dedupe !== "always" ? `${starts} when that differs from the last check, and gets` : `${shell ? "The script would run now" : "An agent would start now"} and get`}:`
+      : tried.out ? `It printed ${triedLines.length === 1 ? "one line" : `${triedLines.length} lines`}. ${news ? `${starts} when that differs from the last check, and gets` : `${shell ? "The script would run now" : "An agent would start now"} and get`}:`
       : `It printed nothing, so nothing would ${shell ? "run" : "start"} now.`;
     const checkField = v_flex()
       .child(label_("Check first: optional shell command before starting (one or more lines)"))
@@ -2000,10 +2056,10 @@ export default class Automations extends View {
         .child(div().flex_1().min_w(0).h(74).child(Textarea.new(this.checkIn).size_full().px(10).py(8).rounded(8).border_1().border_color(this.focusedIn === this.checkIn ? t.accent : t.input)
           .bg(t.background).text_size(12.5).text_color(t.foreground).font_family("JetBrains Mono")))
         .child(button("a-try", this.trying ? "Trying…" : "Try it", "plain", (_e, cx) => this.tryCheck(cx), Boolean(checkCmd) && !this.trying)))
-      .when(kind === "schedule", (el) => el.child(h_flex().pt(8).gap(8).items_center()
+      .when(kind === "schedule" && !once, (el) => el.child(h_flex().pt(8).gap(8).items_center()
         .child(div().text_size(11.5).text_color(t.dim).child("Same output as last time:"))
         .child(chips(pick("a-dd-skip", "Skip", c.dedupe !== "always", () => { c.dedupe = ""; }), pick("a-dd-always", "Run anyway", c.dedupe === "always", () => { c.dedupe = "always"; })))))
-      .child(div().pt(6).text_size(11.5).text_color(t.dim).child(`Herdr runs it with sh in ${where}, as you, each time this is set off. Prints something: ${shell ? "the script runs, with it as $HERDR_CHECK" : "the agent starts and gets it as {{check}}"}. Prints nothing${repeats && c.dedupe !== "always" ? ", or the same as at the last check" : ""}: nothing ${shell ? "runs" : "starts"}. Empty: it always ${shell ? "runs" : "starts"}. Run now ${shell ? "runs" : "starts"} it either way. Create and Save allow it as it's written here; one that an agent or the file brought waits for Allow this check.`))
+      .child(div().pt(6).text_size(11.5).text_color(t.dim).child(`Herdr runs it with sh in ${where}, as you, each time this is set off. Prints something: ${shell ? "the script runs, with it as $HERDR_CHECK" : "the agent starts and gets it as {{check}}"}. Prints nothing${news ? ", or the same as at the last check" : ""}: nothing ${shell ? "runs" : "starts"}. Empty: it always ${shell ? "runs" : "starts"}. Run now ${shell ? "runs" : "starts"} it either way. Create and Save allow it as it's written here; one that an agent or the file brought waits for Allow this check.`))
       .when(Boolean(checkCmd) && kind !== null && kind !== "schedule" && kind !== "link", (el) => el.child(div().pt(2).text_size(11.5).text_color(t.dim)
         .child("What set it off is in variables, not {{…}}: $HERDR_NUMBER, $HERDR_TITLE, $HERDR_TASK_ID, $HERDR_FILES, $HERDR_OUTPUT and so on. Try it runs with those empty.")))
       .when(Boolean(triedText), (el) => el.child(div().pt(6).text_size(11.5).text_color(tried.error ? t.blocked : tried.out ? t.done : t.muted).child(triedText)))
@@ -2041,6 +2097,9 @@ export default class Automations extends View {
       .child(div().pt(8).child(box(this.whenIn, true)))
       .when(quick.length > 0, (el) => el.child(div().pt(8).child(chips(...quick))))
       .when(w.kind === "error", (el) => el.child(div().pt(8).text_size(11.5).text_color(t.blocked).child(w.error)))
+      // By hand never starts by itself, and a one-time date turns itself off anyway.
+      .when(w.kind !== "link" && w.kind !== "once", (el) => el.child(div().pt(2).child(row("After it runs",
+        pick("a-once-no", "Stays on", !c.once, () => { c.once = false; }), pick("a-once-yes", "Turns itself off", c.once, () => { c.once = true; })))))
       .when(shell, (el) => el
         .child(label_("Shell"))
         .child(chips(...SHELLS.map((x) => pick(`a-sh-${x}`, x, c.shell === x, () => { c.shell = x; }))))

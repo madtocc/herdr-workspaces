@@ -26,6 +26,7 @@
 //   remote_control: true        (Claude) each run shows in the Claude app as a Remote Control
 //                               session named after the automation; without it Remote
 //                               Control is off for its runs (the launcher's --remote)
+//   once: true                  it turns itself off at its first start of its own (useUp()); any when: can have it
 //   enabled: false              off: only Run now and herdr-ws-run start it
 //   off: client-a, client-b     (a global one) the workspaces it's off in
 //   run: shell                  no agent: the body is a script, run in the folder (shell: bash,
@@ -47,7 +48,10 @@
 // switcher's sidebar copy owns it and ticks it on its 500ms timer, while Herdr is open.
 // A run is a tab in the workspace's "Automations" space (made the first time).
 // A one-time schedule (`when: once …`) writes `enabled: false` in its file when
-// its time comes, so it doesn't stay on.
+// its time comes, so it doesn't stay on. `once: true` does the same for any other `when:`, at the first start
+// that isn't by hand: what it waits for has come, its check printed something, a slot is free. Its file says
+// off before anything starts (so it can't start twice, whatever happens in between), and on again when its tab
+// or script then couldn't be opened. One for every workspace is turned off where it ran (its `off:` line).
 // Automatic runs take turns: Settings > Automations' max-parallel agents at once (shell scripts
 // four), the rest wait in order as "queued" runs; Run now never waits. A run past its timeout while
 // its agent still works (or its script runs) is stopped and noted as failed. `when: automation done
@@ -85,7 +89,8 @@
 //   workspaces.automations       { <workspace>: [automation, …] }, each with `next`:
 //                                its own (scope "workspace"), then the global ones it
 //                                doesn't replace (scope "global"; `enabled` is for
-//                                that workspace, `everywhere` is the file's)
+//                                that workspace, `everywhere` is the file's). One with `once: true`
+//                                that ran and turned itself off has `ranOnce`, when
 //   workspaces.automations.global  the global ones as their files have them
 //   workspaces.automation.runs   the runs, newest first (25 per automation, 500 in all). A started one has `terminal`,
 //                                `tab`, `space`, `folder`, `expects` (its agent reports), and
@@ -134,7 +139,7 @@ import { due, nextAt, shortTime } from "./when.js";
 import { AGENT_NO_CHECK, parseAutomation, chainErrors, loadAutomations, withGlobals, expandIn, folderIn, runsAs } from "./autoread.js";
 import { withKnobs, programOf } from "./knobs.js";
 import { accountAgent, throughLauncher, withAccount, preflight, holdAgain, confirmDue } from "./pinfacts.js";
-import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem } from "./check.js";
+import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem, beganArgs, neverBegan } from "./check.js";
 import { atShell } from "./handfacts.js";
 import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote, adderStep, withAdderTell, adderNote } from "./runfacts.js";
 import { createdOf } from "./tellfacts.js";
@@ -164,6 +169,9 @@ const OLD_CALL = 3600e3;    // an outside call that waited longer than this (Her
 // (ws-history/histfacts.js: reportOf). An agent that's waiting on an answer leaves it out.
 // A check's words for what didn't happen: a shell automation has a script, not an agent.
 const noRun = (a) => (a.run === "shell" ? "its script didn't run" : "no agent started");
+// What opening a tab says when it's not known whether the tab came: Herdr or herdr-core answered late, or not at all.
+const NO_ANSWER = /took longer than|tim(ed|e) ?out|did(n't| not) answer|was (cancelled|stopped)| exceeded |hung up|closed the connection|connection (closed|reset|lost)|lost the core|broken pipe|^(herdr-app do \S+|hc run) failed$/i;
+const stuckOff = (e) => `. It stays off: its file couldn't be changed back (${message(e)})`;
 const untilCheck = (a) => (a.run === "shell" ? "Its script doesn't run until the check works." : "No agent starts until the check works.");
 const OUTCOME_ASK = "When you're done, end your last message with a line of its own saying how it went: `Outcome: done`, `Outcome: failed` or `Outcome: nothing to do`. Herdr shows it in History. If you need an answer from the person before you can finish, ask, and leave that line out.";
 const withOutcome = (task) => (task ? `${task}\n\n${OUTCOME_ASK}` : task);
@@ -175,7 +183,7 @@ const OUTPUT_MAX = 4000;    // characters of a run's output passed on as {{outpu
 // A script in a tab: run, say how it ended, then end (or stay, with keep: true). $1 the shell, $2 the script.
 // The line it ends with is one a script wouldn't print itself (an "[exit 1]" of its own isn't its end).
 // $4…: herdr-ws-secret's words in front of the shell, when it has secrets (check.js secretArgv).
-const SHELL_TAB = 'b=$1; s=$2; k=$3; shift 3; "$@" "$b" -c "$s"; c=$?; printf "\\n[herdr-exit:%s]\\n" "$c"; if [ -n "$k" ]; then exec "${SHELL:-/bin/sh}" -i; fi; exit "$c"';
+const SHELL_TAB = 'b=$1; s=$2; k=$3; shift 3; "$@" "$b" -c "$s"; c=$?; printf "\\n[herdr-exit:%s]\\n" "$c"; if [ -n "$k" ]; then unset HERDR_WS_SECRET_REFUSED; exec "${SHELL:-/bin/sh}" -i; fi; exit "$c"';
 const EXIT_LINE = /^\[herdr-exit:(\d+)\]$/;
 const YOUNG = 30e3;         // a run's terminal not listed this soon after it started is still being made
 const POLL = 120e3;         // how often GitHub automations look at their repos
@@ -466,7 +474,9 @@ export class Runner {
     this.state = {
       last: {}, base: {}, seen: 0, runs: [], github: {}, printed: {}, allowed: {}, asked: {}, spaces: {},
       allowedScripts: {}, askedScripts: {}, githubReview: {}, githubMerged: {}, githubCi: {}, githubLabeled: {},
+      ranOnce: {}, // <ws>/<name> of a `once: true` one that ran and turned itself off: { at: its run's, set: when it was noted }
     };
+    this.fileTurns = new Map(); // an automation's file -> the last change waiting to be made to it (inTurn())
     this.store = new Store(STORE);
     this.restored = false;
     this.allowAsked = shared("workspaces.automation.allow")?.at;
@@ -879,6 +889,7 @@ export class Runner {
       const own = this.ownTerminal(r, terms);
       if (!own) {
         if (now - (r.at ?? 0) < YOUNG) continue; // just made: not listed yet
+        this.dropLogs([r.beganFile]);
         this.patch(r.id, { closed: now, finishedAt: now, durationMs: now - r.at, exitCode: null, timedOut: false, outcome: null, summary: "Its tab closed before it said how it ended.", closedWhy: "gone" });
         continue;
       }
@@ -897,12 +908,15 @@ export class Runner {
           const said = rows.slice(0, Math.max(0, at)).join("\n");
           // herdr-ws-secret refused before the script started (exit 125 and its line): why, in plain words.
           const fail = r.secrets?.length ? toolFailure(code, said) : null;
-          const summary = fail ? secretProblem(fail, { names: r.secrets, automation: `${r.ws}/${r.name}` })
+          let summary = fail ? secretProblem(fail, { names: r.secrets, automation: `${r.ws}/${r.name}` })
             : timedOut ? `Stopped after ${formatDuration(ms)} timeout.` : code === null ? "Its tab closed before it said how it ended." : firstOf(said) || null;
           if (timedOut || !a?.keep) {
             if (this.h.close) await this.h.close(r);
             else if (r.tab) run("tab.close", { id: r.tab, confirmed: true });
           }
+          // Its tab came and its script never began: a `once: true` one whose run this was waits on.
+          if (a && r.beganFile && this.state.ranOnce[`${r.ws}/${r.name}`]?.at === r.at && neverBegan(await this.wordIn(r.beganFile))) summary = `${summary ?? ""}${await this.giveBack(r.ws, a).then(() => "", stuckOff)}`;
+          this.dropLogs([r.beganFile]);
           const outcome = timedOut || (code !== null && code !== 0) ? "failed" : code === null ? null : said.trim() ? "done" : "nothing to do";
           const end = Date.now();
           this.patch(r.id, { closed: end, finishedAt: end, durationMs: end - r.at, exitCode: fail ? null : code, timedOut, outcome, summary, closedWhy: timedOut ? "timed_out" : code === null ? "gone" : "finished", ...(fail ? { vault: fail.kind } : {}) });
@@ -1003,7 +1017,7 @@ export class Runner {
     this.cx = cx;
     if (!this.restored) {
       this.state = { ...this.state, ...((await this.store.read()) ?? {}) };
-      for (const k of ["allowedScripts", "askedScripts", "githubReview", "githubMerged", "githubCi", "githubLabeled"]) this.state[k] ??= {};
+      for (const k of ["allowedScripts", "askedScripts", "githubReview", "githubMerged", "githubCi", "githubLabeled", "ranOnce"]) this.state[k] ??= {};
       this.restored = true;
       // What was waiting or running when the last runner stopped doesn't carry on: its queue and
       // its scripts went with it.
@@ -1012,6 +1026,7 @@ export class Runner {
       this.logsSwept = false; // once its runs are known (below)
       if (!this.state.origins) this.originsOnce();
     }
+    const read = Date.now(); // the files are read after this
     // Before the files: a save in the screen allows its check, then writes the file.
     this.approvals();
     const nth = ++this.loads.begun;
@@ -1066,6 +1081,11 @@ export class Runner {
       if (!byLabel || typeof byLabel !== "object" || Array.isArray(byLabel)) { delete this.state.githubLabeled[repo]; continue; }
       for (const label of Object.keys(byLabel)) if (!watched.has(`${repo}\tlabeled\t${label}`)) delete byLabel[label];
       if (!Object.keys(byLabel).length) delete this.state.githubLabeled[repo];
+    }
+    // A `once` one switched on again (or gone, or no longer one) hasn't had its run. Not one noted since the files were read.
+    for (const [k, o] of Object.entries(this.state.ranOnce)) {
+      const i = k.indexOf("/"), a = list[k.slice(0, i)]?.find((x) => x.name === k.slice(i + 1));
+      if (!(o?.set >= read) && (!a?.once || a.enabled)) delete this.state.ranOnce[k];
     }
     // What a check last printed goes with its automation, and with the check as it was written then.
     for (const k of Object.keys(this.state.printed)) {
@@ -1214,6 +1234,7 @@ export class Runner {
         ...a, next: this.next(ws, a, now), allowed: this.allowed(ws, a),
         checkAllowed: this.checkAllowed(ws, a), scriptAllowed: this.allowedScript(ws, a),
         warning: this.warningOf(ws, a, def),
+        ...(a.once && !a.enabled && this.state.ranOnce[`${ws}/${a.name}`] ? { ranOnce: this.state.ranOnce[`${ws}/${a.name}`].at } : {}),
       }));
     }
     if (JSON.stringify(out) !== JSON.stringify(shared("workspaces.automations") ?? null)) setShared("workspaces.automations", out);
@@ -1417,7 +1438,7 @@ export class Runner {
 
   // The automation as its file says it now, read at each start: a folder watch can miss a save (on Linux a
   // file saved by rename is seen once, then not), and the list would start what the file has since changed.
-  // Returns { a } (the record to use for everything: the list's own object when nothing differs) or { why }
+  // Returns { a, text } (the record to use for everything: the list's own object when nothing differs) or { why }
   // (no start: the words for a queued run's entry). The list takes the file's record whenever it differs.
   // On its own (not manual): off, broken or a changed trigger (a time that moved isn't now) is no start; a
   // one-time schedule this start already turned off (turned) keeps its turn. By hand: on, off and the
@@ -1450,7 +1471,7 @@ export class Runner {
       if (!f.enabled && !turned) return { why: "It was turned off while it waited." };
       if (JSON.stringify(f.trigger) !== JSON.stringify(a.trigger)) return { why: "Its schedule changed while it waited.", moved: true };
     }
-    return { a: same ? a : f };
+    return { a: same ? a : f, text };
   }
 
   // A one-time schedule has had its turn: `enabled: false` in its file, which the
@@ -1466,6 +1487,70 @@ export class Runner {
         try { await writeTextFile(a.file, withFrontFields(old, { enabled: false }), old); return; } catch {}
       }
     });
+  }
+
+  // One change at a time to an automation's file from here: one for every workspace can run in two at once.
+  inTurn(file, fn) {
+    const turn = (this.fileTurns.get(file) ?? Promise.resolve()).then(fn);
+    const done = turn.catch(() => {}).then(() => { if (this.fileTurns.get(file) === done) this.fileTurns.delete(file); });
+    this.fileTurns.set(file, done);
+    return turn;
+  }
+
+  // A `once: true` one is about to start by itself: off in its file first, so nothing starts it a second time.
+  // text: its file as this start read it. { was, wrote } (its file before and after), or why nothing starts:
+  // { off } (switched off, or started, by something else meanwhile), { why } (its file changed: that change
+  // stays) or { error } (its file can't be written).
+  useUp(ws, a, text) {
+    const global = a.scope === "global";
+    // Another workspace's turn, or its switch, only changes `off:`: not a change to what this start does.
+    const bare = (t) => (global ? withFrontFields(t, { off: null }) : t);
+    return this.inTurn(a.file, async () => {
+      let error = "it kept changing";
+      for (let i = 0; i < 5; i++) {
+        let old;
+        try { old = await readTextFile(a.file); } catch (e) { return { error: message(e) }; }
+        if (old === null) return { why: "It was taken out before it started." };
+        const f = parseAutomation(a.name, a.file, old, a.scope);
+        if (!f.enabled || f.off?.includes(ws)) return { off: true };
+        if (bare(old) !== bare(text)) return { why: "Its file changed before it started, so it didn't start." };
+        const wrote = withFrontFields(old, global ? { off: [...f.off, ws].join(", ") } : { enabled: false });
+        try { await writeTextFile(a.file, wrote, old); } catch (e) { error = message(e); continue; }
+        this.switched(ws, a, false);
+        return { was: old, wrote };
+      }
+      return { error };
+    });
+  }
+
+  // What useUp() turned off didn't start after all: on again, whatever else its file says by now. Throws when
+  // its file can't be written.
+  giveBack(ws, a, { was = null, wrote = null } = {}) {
+    delete this.state.ranOnce[`${ws}/${a.name}`];
+    this.save();
+    return this.inTurn(a.file, async () => {
+      let error = null;
+      for (let i = 0; i < 5; i++) {
+        const old = await readTextFile(a.file);
+        if (old === null) return;
+        const { off } = parseAutomation(a.name, a.file, old, a.scope);
+        const back = old === wrote ? was : withFrontFields(old, off ? { off: off.filter((w) => w !== ws).join(", ") } : { enabled: null });
+        try { await writeTextFile(a.file, back, old); } catch (e) { error = e; continue; }
+        this.switched(ws, a, true);
+        return;
+      }
+      throw error;
+    });
+  }
+
+  // The list follows at once what was just written; the folder watch then reads the file.
+  switched(ws, a, on) {
+    const x = (this.list[ws] ?? []).find((y) => y.name === a.name && y.file === a.file);
+    if (x) {
+      x.enabled = on;
+      if (x.off) x.off = on ? x.off.filter((w) => w !== ws) : [...x.off.filter((w) => w !== ws), ws];
+    }
+    this.publish();
   }
 
   // Starts of one automation take turns, so a burst of calls all run, one after another.
@@ -1555,6 +1640,9 @@ export class Runner {
     // Holding a slot (the queue took one for it, or it took one below) until it's in the runs.
     let held = Boolean(extra.reserved);
     const release = () => { if (held) { held = false; this.launching[kind] = Math.max(0, this.launching[kind] - 1); } };
+    // A `once: true` one's turn, from when its file says off: ran() once its tab or script is there, back() when
+    // that couldn't be opened.
+    let turn = null;
     try {
       // Turned off while it waited its turn: it doesn't start (nor its check).
       if (!this.automationsOn()) { this.log({ ws, name: a.name, at, why, status: "skipped", note: OFF_NOTE }); return; }
@@ -1638,11 +1726,11 @@ export class Runner {
       else if (a.check) {
         this.asking(ws, a.name, at, why)?.say({ step: "check" });
         const res = await runCheck(exec, a.check, folder, { ...all, folder, workspace_id: ws }, this.secretFor(ws, a));
-        // On a schedule, what it printed at the last check too isn't news (unless `dedupe: always`).
+        // On a schedule, what it printed at the last check too isn't news (unless `dedupe: always`, or it's to run once).
         // (What sets off the other kinds is new each time.) Printing nothing in between forgets it.
         if (!res.error && (a.trigger.kind === "every" || a.trigger.kind === "at" || a.trigger.kind === "cron")) {
           const k = `${ws}/${a.name}`, was = this.state.printed[k];
-          res.same = a.dedupe !== "always" && Boolean(res.out) && was?.cmd === a.check && was.out === res.out;
+          res.same = !a.once && a.dedupe !== "always" && Boolean(res.out) && was?.cmd === a.check && was.out === res.out;
           this.state.printed[k] = { cmd: a.check, out: res.out };
           this.save();
         }
@@ -1657,8 +1745,21 @@ export class Runner {
         this.launching[kind]++;
         held = true;
       }
+      if (a.once && !manual) {
+        const used = await this.useUp(ws, a, got.text);
+        if (used.error) throw new Error(`It turns itself off before it runs, and its file couldn't be written, so it didn't start: ${used.error}`);
+        if (!used.wrote) {
+          // Started by something else at the same moment: said only for one that was seen waiting.
+          if (used.why || extra.reserved) this.log({ ws, name: a.name, at, why, status: "skipped", note: used.why ?? "It was turned off while it waited." });
+          return;
+        }
+        turn = {
+          ran: () => { turn.done = true; this.state.ranOnce[`${ws}/${a.name}`] = { at, set: Date.now() }; },
+          back: () => { turn.done = true; return this.giveBack(ws, a, used); },
+        };
+      }
       this.asking(ws, a.name, at, why)?.say({ step: "begins" });
-      if (kind === "shell") return await this.shellRun(ws, a, why, all, at, folder, def, extra, release);
+      if (kind === "shell") return await this.shellRun(ws, a, why, all, at, folder, def, extra, release, turn);
       let prompt = fill(a.body, all);
       // What set it off goes at the end, unless the prompt uses one of its fill-ins.
       if (vars.event && !/\{\{\s*(event|text|task|task\.\w+|files?|agent|terminal|space|pr|issue|number|title|url|author|repo|labels|output|upstream|workflow)\s*\}\}/.test(a.body)) prompt = [prompt, vars.event].filter(Boolean).join("\n\n");
@@ -1691,6 +1792,7 @@ export class Runner {
       const secret = this.secretFor(ws, a);
       const began = Date.now();
       const made = this.h.open ? await this.h.open(ws, a.name, folder, argv, first) : await this.open(ws, a.name, folder, argv, first);
+      turn?.ran();
       if (card) await this.updateCard(card.file, { terminal: made.terminal ?? null, tab: made.tab ?? null, started: today() });
       const level = effectiveNotify(a);
       const id = this.log({ ws, name: a.name, at, why, status: "started", terminal: made.terminal ?? null, tab: made.tab ?? null, space: made.space ?? null, folder, card: card?.id ?? null, notify: level, ...(extra.chainDepth ? { chainDepth: extra.chainDepth } : {}), ...(made.adopt ? { adopt: true } : {}), ...(expects ? { expects: true } : {}), ...(reports ? { reports: true } : {}), ...(secret ? { secrets: secret.pairs.map((p) => p.name) } : {}) });
@@ -1702,6 +1804,11 @@ export class Runner {
         title: `${a.name} started`, body: `${why}. In ${def.name} › ${SPACE}.`, level: "info",
         ...(made.tab ? { action: { name: "tab.select", args: { id: made.tab } } } : {}),
       });
+    } catch (e) {
+      if (!turn || turn.done) throw e;
+      // No answer in time isn't a no: its tab may be there. On again, it could run twice.
+      if (e?.timedOut || NO_ANSWER.test(message(e))) throw new Error(`${message(e)}. It may have started all the same, so it stays off`);
+      throw new Error(`${message(e)}${await turn.back().then(() => "", stuckOff)}`);
     } finally {
       release();
     }
@@ -1712,7 +1819,8 @@ export class Runner {
   // code, how long it took, what it printed (the log file) and a one-line summary. With it, a
   // tab in the Automations space runs it (shellTabs() follows it). release(): its slot is taken
   // once it's in the runs.
-  async shellRun(ws, a, why, all, at, folder, def, extra, release) {
+  // turn: a `once: true` one's (launch()).
+  async shellRun(ws, a, why, all, at, folder, def, extra, release, turn = null) {
     const level = effectiveNotify(a), timeoutMs = effectiveTimeout(a), shell = shellOf(a);
     const env = { ...all, folder, workspace_id: ws };
     const depth = extra.chainDepth ? { chainDepth: extra.chainDepth } : {};
@@ -1721,21 +1829,29 @@ export class Runner {
     const started = () => {
       if (shouldNotify(level, "started")) notify({ title: `${a.name} started`, body: `${why}. Its ${shell} script runs in ${tilde(folder)}.`, level: "info", action: openAt(ws, a) });
     };
+    // Whether a `once: true` one's script began, however it ends (check.js beganArgs).
+    const began = turn ? await this.beganFile() : null;
     if (a.terminal) {
-      const argv = ["env", ...checkEnv(env), "sh", "-c", SHELL_TAB, "sh", shell, a.body, a.keep ? "1" : "",
+      const mark = beganArgs(began, secret);
+      const argv = ["env", ...checkEnv(env), ...mark.env, "sh", "-c", SHELL_TAB, "sh", shell, a.body, a.keep ? "1" : "", ...mark.argv,
         ...(secret ? secretArgv(secret, { timeoutMs: timeoutMs > 0 ? Math.min(timeoutMs, TAB_SECRET_MAX) : TAB_SECRET_MAX }) : [])];
       const made = this.h.open ? await this.h.open(ws, a.name, folder, argv, null, { bare: true }) : await this.open(ws, a.name, folder, argv, null);
-      this.log({ ws, name: a.name, at, why, status: "started", kind: "shell", shell, shown: true, terminal: made.terminal ?? null, tab: made.tab ?? null, space: made.space ?? null, folder, notify: level, ...depth, ...named, ...(made.adopt ? { adopt: true } : {}) });
+      turn?.ran();
+      this.log({ ws, name: a.name, at, why, status: "started", kind: "shell", shell, shown: true, ...(began ? { beganFile: began } : {}), terminal: made.terminal ?? null, tab: made.tab ?? null, space: made.space ?? null, folder, notify: level, ...depth, ...named, ...(made.adopt ? { adopt: true } : {}) });
       release();
       started();
       return;
     }
+    turn?.ran();
     const id = this.log({ ws, name: a.name, at, began: Date.now(), why, status: "running", kind: "shell", shell, folder, notify: level, ...depth, ...named });
     release();
     started();
     // With secrets, what comes back (and so the log, the summary, {{output}}) is redacted by the CLI.
-    const res = await runShellScript(exec, { shell, script: a.body, folder, vars: env, timeoutMs, secret });
+    const res = await runShellScript(exec, { shell, script: a.body, folder, vars: env, timeoutMs, secret, began });
     const end = Date.now();
+    // Its script never began (its shell isn't there, a secret was refused): a `once: true` one waits on.
+    if (turn && neverBegan(await this.wordIn(began))) res.summary = `${res.summary}${await turn.back().then(() => "", stuckOff)}`;
+    this.dropLogs([began]);
     let logFile = null;
     if (res.combined) {
       logFile = `${runnerDir()}/logs/${id}.log`;
@@ -1989,6 +2105,15 @@ export class Runner {
     return kept;
   }
 
+  // An empty file among the logs, which says afterwards whether a script began (check.js beganArgs).
+  async beganFile() {
+    const logs = `${runnerDir()}/logs`, file = `${logs}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.began`;
+    await exec("mkdir", ["-p", "-m", "700", logs]);
+    await writeTextFile(file, "", null);
+    return file;
+  }
+  wordIn(file) { return readTextFile(file).catch(() => null); }
+
   // Deletes these log files: only ones in the logs folder.
   dropLogs(files) {
     const logs = (files ?? []).filter((f) => typeof f === "string" && f.startsWith(`${runnerDir()}/logs/`) && !f.includes("/../"));
@@ -2002,8 +2127,8 @@ export class Runner {
     const at = `${runnerDir()}/logs`;
     let names = [];
     try { names = await fs.readdir(at); } catch { return; }
-    const named = new Set(this.state.runs.map((r) => r.logFile).filter(Boolean));
-    this.dropLogs(names.filter((n) => n.endsWith(".log") && !named.has(`${at}/${n}`) && !(Number(/^\d+/.exec(n)?.[0] ?? 0) > now - 3600e3)).map((n) => `${at}/${n}`));
+    const named = new Set(this.state.runs.flatMap((r) => [r.logFile, r.beganFile]).filter(Boolean));
+    this.dropLogs(names.filter((n) => /\.(log|began)$/.test(n) && !named.has(`${at}/${n}`) && !(Number(/^\d+/.exec(n)?.[0] ?? 0) > now - 3600e3)).map((n) => `${at}/${n}`));
   }
 
   // --- what sets them off ---
