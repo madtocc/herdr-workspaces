@@ -238,6 +238,23 @@ test("what went wrong is the Mac's own words, without its paths", MAC, async () 
   await quiet(w);
 });
 
+test("while Specs is off nothing says that the spec is gone, so a phone keeps its copy", MAC, async () => {
+  const w = world(), m = await mac(w), l = m.line();
+  await m.start(l);
+  const { mark } = await m.ready(l);
+  await quiet(w);
+  const shown = await m.listen(l), specs = async (on) => { w.settings({ specs: on, listen: true }); await m.worker.reads.papers.read("acme"); };
+  await specs(false);
+  const no = { error: "failed" };
+  assert.deepEqual([await m.listen(l), await m.ask(l, "listen_start", m.signed(shown)), await m.ask(l, "listen_stop", { spec: SPEC, act: number(), job: "0123456789abcdef" })], [no, no, no]);
+  assert.ok((await m.sound({ mark })).error);
+  w.off("acme");
+  assert.deepEqual(await m.listen(l), { error: "not_there" }, "and of a workspace that's off nothing");
+  w.off();
+  await specs(true);
+  assert.equal((await m.listen(l)).mark, mark);
+});
+
 test("what was refused is told as it is by now, not as it was: a workspace or Listen switched off since, or the spec gone", MAC, async () => {
   const w = world(), m = await mac(w), l = m.line(), got = {};
   w.put("hold", "");

@@ -104,9 +104,14 @@ export class Listens {
   // As the call "spec" finds it: in a workspace that's off, in a file that belongs to one, or not there, all the same.
   async record(ws, spec, since) {
     await this.reads.ready();
-    const { x } = await this.reads.papers.wanting(ws.id, () => this.reads.papers.find(ws, spec, "specs", since + this.within));
+    const { x } = await this.reads.papers.wanting(ws.id, () => this.reads.papers.find(ws, spec, "specs", since + this.within)).catch((e) => { throw e?.word === "not_there" ? this.gone(ws.id) : e; });
     if (!keyOf(x.r.id)) throw stop("not_there");
     return x;
+  }
+  // What a spec that isn't found is. While Specs is off nobody knows, and a phone that hears "not_there" deletes its copy.
+  gone(ws) {
+    const p = this.reads.papers;
+    return this.gate.look().on.some((d) => d.id === ws) && p.isRead(ws) && p.kept.get(ws).on === false ? stop("failed", "Specs is off") : stop("not_there");
   }
   // A spec this phone may be told of by now, or null.
   told(ws, spec, now = this.gate.look()) {
@@ -124,7 +129,7 @@ export class Listens {
     const shown = await this.command(ws, ["show", spec]);
     if (this.off()) return { off: "listen" };
     // Looked at again: it may have been switched off or deleted while the command ran.
-    if (!this.told(ws, spec)) throw stop("not_there");
+    if (!this.told(ws, spec)) throw this.gone(ws);
     if (shown.ok === false) throw stop("failed", `herdr-ws-listen: ${shown.error}`);
     const say = (t) => unpathed(masked(String(t ?? "")));
     const other = shown.state === "waiting" && shown.waitsIn ? this.told(shown.waitsIn, shown.waitsId) : null;
@@ -185,7 +190,7 @@ export class Listens {
   // by then have said that it never came.
   asked(phone, act) { return ["--ask", `${phone.id}-${act}`, "--until", String(this.now() + this.grace)]; }
   // Right before the deed: looked up anew, because its file may lead somewhere else by now.
-  async still(ws, x) { if (!(await this.reads.papers.still(ws, x))) throw stop("not_there"); }
+  async still(ws, x) { if (!(await this.reads.papers.still(ws, x))) throw this.gone(ws.id); }
 
   // Its press is written down by the command itself, so its folder says whether it counted.
   judge(x) {
