@@ -140,10 +140,33 @@ export function answer() {
   return { ok: true, player: s && { ...s, playing: live(s) }, rate: speed() };
 }
 
+// One command at a time works on the player.
+function alone(fn) {
+  fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 });
+  const owner = { pid: process.pid, started: started(process.pid) };
+  for (let i = 0; !take(LOCK, owner); i++) {
+    if (i >= 200) throw new Error("The player is busy: try again");
+    sleep(25);
+  }
+  try { return fn(); } finally { drop(LOCK); }
+}
+
+// A spec that's deleted: its episode stops sounding and leaves the bottom bar.
+export function endPlaying(ws, id) {
+  if (!isOf(current(), ws, id)) return;
+  alone(() => {
+    const s = current();
+    if (!isOf(s, ws, id)) return;
+    silence(s);
+    fs.rmSync(STATE, { force: true });
+  });
+}
+
 export const PLAY_VERBS = ["play", "pause", "seek", "skip", "speed", "player"];
 // words: the command line's words after the verb. on: whether the experiment is (nothing starts a sound without it).
 export function playCommand(verb, words, { ws, from, on }) {
-  if (verb === "player") return answer();
+  // With the experiment off there's no episode, also not one that was left paused.
+  if (verb === "player") { try { on(); } catch { return { ...answer(), player: null }; } return answer(); }
   if (verb !== "pause") on();
   const named = keyOf(words[0]) ? words[0] : null, rest = named ? words.slice(1) : words;
   if (named && !validWs(ws)) throw new Error("Which workspace? Give --workspace <id>");
@@ -152,18 +175,12 @@ export function playCommand(verb, words, { ws, from, on }) {
   if (verb === "speed" && !RATES.includes(Number(rest[0]))) throw new Error(`The speeds are ${RATES.join(", ")}`);
   const value = verb === "seek" || verb === "skip" ? second(rest[0]) : null;
   const start = from === null ? null : second(from);
-  fs.mkdirSync(ROOT, { recursive: true, mode: 0o700 });
-  const owner = { pid: process.pid, started: started(process.pid) };
-  for (let i = 0; !take(LOCK, owner); i++) {
-    if (i >= 200) throw new Error("The player is busy: try again");
-    sleep(25);
-  }
-  try {
+  return alone(() => {
     if (verb === "play") play(ws, named, start);
     else if (verb === "pause") pause();
     else if (verb === "seek") move(ws, named, value, 0);
     else if (verb === "skip") move(ws, named, null, value);
     else setSpeed(Number(rest[0]));
     return answer();
-  } finally { drop(LOCK); }
+  });
 }

@@ -3,17 +3,21 @@
 //
 //   herdr-ws-listen show <spec id> --workspace <ws> [--json]     how far the spec's episode is, and its script
 //   herdr-ws-listen start <spec id> --workspace <ws> [--json]    make it, or join the one being made; answers at once
+//   herdr-ws-listen stop <spec id> --workspace <ws> [--json]     stop the one being made; answers at once
+//   herdr-ws-listen forget <spec id> --workspace <ws>            the spec is deleted: its episode and script go
 //
 // start leaves a job of its own behind (job <spec id>), so an episode goes on when the window that asked is closed:
 //   writing   an agent writes the script from the spec
 //   checking  a second one, that didn't write it, compares it with the spec; what it finds is corrected and compared once
 //             more. Still wrong: it isn't spoken (state wrong)
 //   voices    the voice maker gets the script and gives back a sound file, which is listened to by measure before it counts
-// A script that passed is kept: when only the voices failed, the next start goes on from there, unless the spec changed.
-// One episode is made at a time on this computer; another one waits (state waiting).
+// A script that passed is kept: when only the voices failed, or it was stopped, the next start goes on from there, unless
+// the spec changed. One episode is made at a time on this computer; another one waits (state waiting). An episode that's
+// there stays, with its script, until a new one is whole. Stop, and the switch turned off, end the agents at once; the
+// voice maker is asked to end (SIGTERM) and has 30 s, then it and its process group are ended for good.
 //
 // Kept in ~/.herdr/listen/<workspace>/<home>__<slug>/ (only the person's own user reads it): state.json, script.json,
-// episode.m4a. The voice maker is a program in voices/ here, or in ~/.herdr/voices/, named by "listen": { "voice" } in
+// episode.m4a, and job.json and next.json for the one being made (files.js). The voice maker is a program in voices/ here, or in ~/.herdr/voices/, named by "listen": { "voice" } in
 // ~/.herdr/settings.jsonc (brave when it says nothing): voices/brave says what one gets and gives back.
 // The agents here are Claude without tools, settings, hooks or files: they get the spec in their prompt and answer in JSON.
 import { spawn, spawnSync } from "node:child_process";
@@ -28,17 +32,24 @@ import { ISOLATED_SETTINGS, parseReviewOutput } from "../alwaysfacts.js";
 import { SETTINGS_FILE } from "../settingsfacts.js";
 import { parseJsonc } from "../specfacts.js";
 import { BUSY, CHECK_SCHEMA, SCRIPT_SCHEMA, SECONDS_MAX, answer, checkPrompt, episodeFrom, keyOf, scriptProblems, shorter, silent, soundProblem, validVoice, validWs, withUnnamed, withoutKeys, writePrompt } from "./facts.js";
-import { ROOT, at, alive, dirOf, drop, ownerOf, read, reap, soundThere, started, take, write } from "./files.js";
-import { GONE, PLAY_VERBS, playCommand } from "./play.js";
+import { ROOT, at, alive, dirOf, drop, ownerOf, read, reap, runFolder, soundThere, started, sweepRunFolders, take, write } from "./files.js";
+import { GONE, PLAY_VERBS, endPlaying, playCommand } from "./play.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SPEC = path.join(HERE, "..", "bin", "herdr-ws-spec"), SELF = path.join(HERE, "..", "bin", "herdr-ws-listen");
 const AGENT_MS = 5 * 60e3, VOICE_MS = 6 * 60e3;
+// How long a voice maker that's asked to end has (a test makes it short).
+const GRACE_MS = Number(process.env.HERDR_LISTEN_GRACE_MS) || 30e3;
 // Who writes and who compares: two models, so the second doesn't share the first one's blind spots.
 const WRITER = "sonnet", CHECKER = "opus";
 
 class Stopped extends Error { constructor(why, todo = null) { super(why); this.why = why; this.todo = todo; } }
 const settings = () => { try { return parseJsonc(fs.readFileSync(path.join(os.homedir(), SETTINGS_FILE), "utf8")) ?? {}; } catch { return {}; } };
+// Turned off while one is made. A file that's half written says nothing.
+function switchedOff() {
+  let text; try { text = fs.readFileSync(path.join(os.homedir(), SETTINGS_FILE), "utf8"); } catch (e) { return e.code === "ENOENT"; }
+  try { const j = parseJsonc(text); return Boolean(j) && typeof j === "object" && j.experimental?.listen !== true; } catch { return false; }
+}
 
 // --- the voice maker ---
 
@@ -63,16 +74,38 @@ function about() {
 
 // --- where a spec's episode stands ---
 
-function show(ws, id) {
-  const p = at(dirOf(ws, id)), script = read(p.script);
-  let s = read(p.state);
-  const busy = Boolean(s && BUSY.includes(s.state)), going = alive(ownerOf(p.lock));
-  // Pressed, and its job hasn't said a word yet: what's kept is still the episode before.
-  if (going ? !busy : alive(read(p.begun))) s = { state: "writing" };
+// Who is at it now: the job with the lock, or one that's pressed and hasn't said a word yet.
+function ownerNow(p) {
+  const o = ownerOf(p.lock);
+  if (alive(o)) return o;
+  const b = read(p.begun);
+  return alive(b) ? b : null;
+}
+const wordFor = (p, o) => { const m = read(p.stop); return o && m?.pid === o.pid && m.started === o.started ? m : null; };
+// Whether the spec says something else than when the episode was made. readSpec takes what it says, not its front
+// matter; a spec that can't be read is left unmarked.
+function changed(ws, id, sha) {
+  if (!sha) return false;
+  try { return readSpec(ws, id).sha !== sha; } catch { return false; }
+}
+function look(ws, id) {
+  const p = at(dirOf(ws, id));
+  // Who is at it is looked at first: a job that ends in between has then written its last word.
+  const owner = ownerNow(p), state = read(p.state);
+  // (before job.json, how it went was kept in the state)
+  let job = read(p.job) ?? (state && state.state !== "ready" ? state : null);
+  const say = (s, more) => answer(s, { about: about(), file: p.sound, ...more });
+  if (owner && BUSY.includes(job?.state)) return say(wordFor(p, owner) ? { state: "stopping" } : job);
   // Its job is gone without a last word (the computer went off, or it was stopped from outside).
-  else if (busy && !going) s = { state: "failed", why: "It stopped before it was done", todo: "Try again." };
-  if (s?.state === "ready" && !soundThere(p)) s = { state: "failed", why: GONE, todo: "Try again to make a new one." };
-  return answer(s, { about: about(), episode: s && s.state !== "none" ? script?.episode ?? null : null, file: p.sound });
+  if (BUSY.includes(job?.state)) job = { state: "failed", why: "It stopped before it was done", todo: "Try again." };
+  const stopped = job?.state === "stopped" ? job.note : "";
+  const outcome = ["failed", "wrong"].includes(job?.state) ? job : null;
+  const ready = state?.state === "ready" ? state : null;
+  const script = read(p.script)?.episode ?? null, next = read(p.next);
+  if (ready && soundThere(p)) return say(ready, { episode: script, stopped, remake: outcome && { ...outcome, kept: next?.passed }, old: changed(ws, id, ready.spec) });
+  if (outcome) return say(outcome, { episode: next?.episode ?? script, stopped });
+  if (ready) return say({ state: "failed", why: GONE, todo: "Try again to make a new one." }, { episode: next?.episode ?? script, stopped });
+  return say(null, { stopped });
 }
 // Nothing is made and nothing sounds without the experiment, on the Mac.
 function on() {
@@ -83,32 +116,70 @@ function start(ws, id) {
   on();
   const p = at(dirOf(ws, id));
   fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 });
-  if (!alive(ownerOf(p.lock)) && !alive(read(p.begun))) {
+  if (!ownerNow(p)) {
+    write(p.job, { state: "writing" });
     const child = spawn(process.execPath, [SELF, "job", id, "--workspace", ws], { detached: true, stdio: "ignore", cwd: os.homedir() });
     child.unref();
     write(p.begun, { pid: child.pid, started: started(child.pid) });
   }
-  return show(ws, id);
+  return look(ws, id);
+}
+// The word is for the job that runs now, so a later press isn't stopped by it. No job: nothing happens.
+function stop(ws, id) {
+  const p = at(dirOf(ws, id)), o = ownerNow(p);
+  if (o) write(p.stop, { pid: o.pid, started: o.started });
+  return look(ws, id);
+}
+// A deleted spec: what plays of it ends, what's made of it is stopped, and its folder goes, by its job when one is at it.
+function forget(ws, id) {
+  const p = at(dirOf(ws, id));
+  endPlaying(ws, id);
+  const o = ownerNow(p);
+  if (!o) fs.rmSync(p.dir, { recursive: true, force: true });
+  else {
+    write(p.stop, { pid: o.pid, started: o.started, gone: true });
+    for (const name of fs.readdirSync(p.dir)) {
+      const f = path.join(p.dir, name);
+      if (![p.lock, p.stop, p.begun, p.job].includes(f)) fs.rmSync(f, { recursive: true, force: true });
+    }
+  }
+  return { ok: true };
 }
 
 // --- the job ---
 
 // What the job has running. It ends with the job, however the job ends (reap, for one that was killed outright).
-const locks = [];
-let running = null;
-function run(bin, args, options) {
+const locks = [], folders = new Set();
+let running = null, live = null, stopped = false, note = "";
+let halted = () => stopped;
+const newFolder = () => { const d = runFolder(); folders.add(d); return d; };
+const gone = (d) => { fs.rmSync(d, { recursive: true, force: true }); folders.delete(d); };
+function run(bin, args, options, voiceMaker = false) {
   const child = spawn(bin, args, { ...options, detached: true });
   running = child.pid ? { pid: child.pid, started: started(child.pid) } : null;
+  live = { child, voiceMaker };
   for (const l of locks) { const o = ownerOf(l); if (o?.pid === process.pid) write(path.join(l, "owner.json"), { ...o, child: running }); }
-  child.on("close", () => { running = null; });
+  child.on("close", () => { running = null; live = null; });
   return child;
 }
 const endOf = (child) => { try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); } };
+function stopNow() {
+  if (stopped) return;
+  stopped = true;
+  if (!live) return;
+  const { child, voiceMaker } = live;
+  if (!voiceMaker) return endOf(child);
+  child.kill("SIGTERM");
+  const t = setTimeout(() => { endOf(child); child.stdout?.destroy(); }, GRACE_MS);
+  child.on("close", () => clearTimeout(t));
+}
+const check = () => { if (halted()) throw new Stopped("Stopped"); };
 
 function ask(model, prompt, schema) {
   const bin = claudeBin();
   if (!bin) throw new Stopped("Claude isn't on this computer", "Install Claude Code, then try again.");
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-listen-"));
+  check();
+  const cwd = newFolder();
   return new Promise((resolve, reject) => {
     const child = run(bin, ["-p", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--settings", JSON.stringify(ISOLATED_SETTINGS),
       "--disable-slash-commands", "--no-session-persistence", "--model", model, "--output-format", "json", "--json-schema", JSON.stringify(schema)], { cwd, env: envFor("main"), stdio: ["pipe", "pipe", "pipe"] });
@@ -120,7 +191,7 @@ function ask(model, prompt, schema) {
     const t = setTimeout(() => endOf(child), AGENT_MS);
     const done = (code) => {
       clearTimeout(t);
-      fs.rmSync(cwd, { recursive: true, force: true });
+      gone(cwd);
       const r = parseReviewOutput(out);
       if (code === 0 && r.ok) return resolve(r.review);
       const said = `${r.error ?? ""}\n${err}`;
@@ -173,74 +244,109 @@ function measure(file, tmp) {
   if (!fs.existsSync(file)) return { there: false };
   const seconds = Number(/estimated duration: ([\d.]+)/.exec(spawnSync("afinfo", [file], { encoding: "utf8", timeout: 30000 }).stdout ?? "")?.[1] ?? 0);
   if (!(seconds > 0)) return { there: true, seconds: 0 };
+  const bytes = fs.statSync(file).size;
   const wav = path.join(tmp, "listen.wav");
   if (spawnSync("afconvert", ["-f", "WAVE", "-d", "LEI16@8000", "-c", "1", file, wav], { timeout: 120e3 }).status !== 0) return { there: true, seconds: 0 };
   const b = fs.readFileSync(wav), data = b.indexOf("data") + 8;
   const samples = new Int16Array((b.length - data) >> 1);
   for (let i = 0; i < samples.length; i++) samples[i] = b.readInt16LE(data + i * 2);
-  return { there: true, seconds, isSilent: silent(samples, 8000) };
+  return { there: true, seconds, bytes, isSilent: silent(samples, 8000) };
 }
+// The new sound is left beside the old one (episode.m4a.new): the job puts it in its place.
 async function makeSound(maker, episode, p) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-listen-"));
+  check();
+  const tmp = newFolder();
   try {
     const script = path.join(tmp, "episode.json"), out = path.join(tmp, "episode.m4a");
     write(script, episode);
     const r = await new Promise((resolve) => {
-      const child = run(maker, ["--script", script, "--out", out], { stdio: ["ignore", "pipe", "ignore"], cwd: tmp });
+      const child = run(maker, ["--script", script, "--out", out], { stdio: ["ignore", "pipe", "ignore"], cwd: tmp }, true);
       let said = "", late = false;
       const t = setTimeout(() => { late = true; endOf(child); }, VOICE_MS);
       child.stdout.setEncoding("utf8").on("data", (d) => { said += d; });
       child.on("error", () => { clearTimeout(t); resolve(null); });
-      child.on("close", () => { clearTimeout(t); let j = null; try { j = JSON.parse(said.trim().split("\n").pop()); } catch { /* said nothing usable */ } resolve(late ? { ok: false, why: "The voices took too long", todo: "Try again." } : j); });
+      // Asked to end, it may leave something of its own behind: its group goes with it.
+      child.on("close", () => { clearTimeout(t); if (stopped) endOf(child); let j = null; try { j = JSON.parse(said.trim().split("\n").pop()); } catch { /* said nothing usable */ } resolve(late ? { ok: false, why: "The voices took too long", todo: "Try again." } : j); });
     });
+    // Something to know all the same, also after a stop (a tab that stayed open).
+    if (typeof r?.note === "string") note = r.note.slice(0, 200);
+    check();
     if (!r) throw new Stopped("The voice maker didn't answer", "Try again.");
     if (!r.ok) throw new Stopped(String(r.why ?? "The voices couldn't be made").slice(0, 200), r.todo ? String(r.todo).slice(0, 200) : null);
     const m = measure(out, tmp), bad = soundProblem(m, episode);
     // Too long: the same script would be so again, so the next one is written, and shorter.
-    if (bad && m.seconds > SECONDS_MAX) write(p.script, { ...read(p.script), passed: false, most: shorter(episode, m.seconds) });
+    if (bad && m.seconds > SECONDS_MAX) write(p.next, { ...read(p.next), passed: false, most: shorter(episode, m.seconds) });
     if (bad) throw new Stopped(bad, "Try again.");
     // Beside the old one first: a copy that breaks off leaves the old one whole.
     fs.copyFileSync(out, `${p.sound}.new`);
     fs.chmodSync(`${p.sound}.new`, 0o600);
-    fs.renameSync(`${p.sound}.new`, p.sound);
-    return { seconds: m.seconds, ...(typeof r.note === "string" && r.note ? { note: r.note.slice(0, 200) } : {}) };
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    return { seconds: m.seconds, ...(note ? { note } : {}) };
+  } finally { gone(tmp); }
 }
 
 async function job(ws, id) {
   const p = at(dirOf(ws, id)), turn = path.join(ROOT, ".turn");
   fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 });
   const owner = { pid: process.pid, started: started(process.pid), title: id };
-  const before = read(p.state);
   if (!take(p.lock, owner)) return;               // another press was first: it's that one's episode
   locks.push(p.lock, turn);
   fs.rmSync(p.begun, { force: true });
-  const step = (state, more = {}) => write(p.state, { state, ...more });
-  process.on("exit", () => { reap({ child: running }); drop(turn); drop(p.lock); });
+  process.on("exit", () => { reap({ child: running }); for (const d of folders) gone(d); drop(turn); drop(p.lock); });
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => process.exit(1));
+  halted = () => { if (!stopped && wordFor(p, owner)) stopNow(); return stopped; };
+  // Off at two looks in a row, so a settings file that is being rewritten stops nothing.
+  let off = 0;
+  const watch = setInterval(() => { off = switchedOff() ? off + 1 : 0; if (off >= 2) stopNow(); halted(); }, 200);
+  const step = (state, more = {}) => { check(); write(p.job, { state, ...more }); };
   try {
+    sweepRunFolders();
+    const was = read(p.state);
+    // The episode that's there stays as it is until a new one is whole. Without one, a kept script is the next one's.
+    const old = was?.state === "ready" && soundThere(p) && Boolean(read(p.script)?.episode);
+    if (was && was.state !== "ready") fs.rmSync(p.state, { force: true });
+    if (!old && fs.existsSync(p.script)) { if (fs.existsSync(p.next)) fs.rmSync(p.script); else fs.renameSync(p.script, p.next); }
     step("writing");
     const maker = voice();                         // a wrong name is said before anything is written
     owner.title = readSpec(ws, id).title;
-    while (!take(turn, owner)) { step("waiting", { waitsFor: ownerOf(turn)?.title ?? null }); await new Promise((r) => setTimeout(r, 1000)); }
+    while (!take(turn, owner)) { step("waiting", { waitsFor: ownerOf(turn)?.title ?? null }); await new Promise((r) => setTimeout(r, 500)); }
+    check();
     const spec = readSpec(ws, id);                 // as it is now: it may have changed while this one waited
-    const kept = read(p.script);
-    // A ready episode asked for again is written anew, unless it's only its sound that's gone.
-    let episode = (before?.state !== "ready" || !soundThere(p)) && kept?.passed && kept.spec === spec.sha ? kept.episode : null;
+    const next = read(p.next);
+    let episode = next?.passed && next.spec === spec.sha ? next.episode : null;
     if (!episode) {
-      fs.rmSync(p.script, { force: true });
-      const r = await makeScript(spec, step, kept?.most);
+      const most = next?.most ?? read(p.script)?.most;
+      fs.rmSync(p.next, { force: true });
+      const r = await makeScript(spec, step, most);
+      check();
       // A script with a key in it isn't kept or shown either.
-      write(p.script, { spec: spec.sha, ...(kept?.most ? { most: kept.most } : {}), passed: !r.wrong.length, episode: r.episode });
-      if (r.wrong.length) { if (scriptProblems(r.episode).some((w) => /looks like a key/.test(w))) fs.rmSync(p.script, { force: true }); step("wrong", { wrong: r.wrong }); return; }
+      write(p.next, { spec: spec.sha, ...(most ? { most } : {}), passed: !r.wrong.length, episode: r.episode });
+      if (r.wrong.length) { if (scriptProblems(r.episode).some((w) => /looks like a key/.test(w))) fs.rmSync(p.next, { force: true }); step("wrong", { wrong: r.wrong }); return; }
       episode = r.episode;
     }
     step("voices");
     const sound = await makeSound(maker, episode, p);
-    step("ready", { ...sound, made_at: new Date().toISOString(), spec: spec.sha });
+    check();
+    // Whole: it takes the old one's place.
+    fs.renameSync(`${p.sound}.new`, p.sound);
+    if (fs.existsSync(p.next)) fs.renameSync(p.next, p.script);
+    write(p.state, { state: "ready", ...sound, made_at: new Date().toISOString(), spec: spec.sha });
+    fs.rmSync(p.job, { force: true });
   } catch (e) {
-    step("failed", e instanceof Stopped ? { why: e.why, todo: e.todo } : { why: "Something went wrong", todo: "Try again." });
-    if (!(e instanceof Stopped)) try { fs.writeFileSync(path.join(p.dir, "error.txt"), String(e?.stack ?? e), { mode: 0o600 }); } catch { /* the page says it failed */ }
+    if (!halted()) {
+      write(p.job, { state: "failed", ...(e instanceof Stopped ? { why: e.why, todo: e.todo } : { why: "Something went wrong", todo: "Try again." }) });
+      if (!(e instanceof Stopped)) try { fs.writeFileSync(path.join(p.dir, "error.txt"), String(e?.stack ?? e), { mode: 0o600 }); } catch { /* the page says it failed */ }
+    }
+  } finally {
+    clearInterval(watch);
+    const word = wordFor(p, owner);
+    if (stopped) {
+      fs.rmSync(`${p.sound}.new`, { force: true });
+      if (note) write(p.job, { state: "stopped", note }); else fs.rmSync(p.job, { force: true });
+    }
+    // The job's last word is written before the stop's goes, so nothing in between reads as still being made.
+    if (word?.gone) fs.rmSync(p.dir, { recursive: true, force: true });
+    else if (word) fs.rmSync(p.stop, { force: true });
+    drop(turn); drop(p.lock);
   }
 }
 
@@ -250,11 +356,12 @@ export async function main(argv) {
   const ws = value("--workspace");
   try {
     if (PLAY_VERBS.includes(cmd)) return console.log(JSON.stringify(playCommand(cmd, words.slice(1), { ws, from: value("--at"), on })));
-    if (!["show", "start", "job"].includes(cmd)) throw new Error(`herdr-ws-listen show|start <spec id> --workspace <ws>, or ${PLAY_VERBS.join("|")}`);
+    if (!["show", "start", "stop", "forget", "job"].includes(cmd)) throw new Error(`herdr-ws-listen show|start|stop|forget <spec id> --workspace <ws>, or ${PLAY_VERBS.join("|")}`);
     if (!keyOf(id)) throw new Error("Which spec? Give its id, like acme/order-emails");
     if (!validWs(ws)) throw new Error("Which workspace? Give --workspace <id>");
     if (cmd === "job") return await job(ws, id);
-    console.log(JSON.stringify(cmd === "show" ? show(ws, id) : start(ws, id)));
+    if (cmd === "show") on();
+    console.log(JSON.stringify(cmd === "show" ? look(ws, id) : cmd === "start" ? start(ws, id) : cmd === "stop" ? stop(ws, id) : forget(ws, id)));
   } catch (e) {
     console.log(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
     process.exitCode = 2;

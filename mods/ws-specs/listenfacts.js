@@ -6,15 +6,16 @@ import { nowAt, sounding } from "./playfacts.js";
 
 export const LISTEN_EVERY = 2000; // the command asked again while an episode is being made
 const MADE = ["writing", "checking", "voices"]; // the three steps, in order
-const STATES = ["none", "waiting", ...MADE, "ready", "wrong", "failed"];
+const STATES = ["none", "waiting", ...MADE, "stopping", "ready", "wrong", "failed"];
 const STEP_WORDS = { writing: "Writing the script", checking: "A second agent checks it against the spec", voices: "Making the voices" };
+export const OLD = "the spec changed after this was made";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // The specs that have the line: proposed and accepted ones, whichever group they're in.
 export const listenShows = (s) => Boolean(s?.id) && !["shaping", "unreadable", "declined"].includes(s.group);
 export const listenArgs = (verb, id, ws) => [verb, id, "--workspace", ws, "--json"];
-// An episode is on its way: ask again.
-export const listenBusy = (a) => a?.state === "waiting" || MADE.includes(a?.state);
+// An episode is on its way, or its job is ending: ask again.
+export const listenBusy = (a) => a?.state === "waiting" || a?.state === "stopping" || MADE.includes(a?.state);
 
 // exec's answer: { answer } when the command said how the episode stands, else { error } with its words.
 export function listenRead(r) {
@@ -49,28 +50,41 @@ export const hasPlayer = (v) => v.current || Math.floor(v.at) > 0;
 
 export const turnsOf = (a) => (Array.isArray(a?.script) ? a.script.filter((t) => t && typeof t.text === "string") : []);
 
-// The line for an answer:
-//   { listen: true, text }                          nothing made yet
-//   { step: 1..3, text, of }                        being made
-//   { play: true, length, made, note, script }      ready (note: something to know all the same)
-//   { title, under, tip, script, again }            wrong or failed (title in the warning colour, under it a second line)
-//   { text }                                        waiting its turn
-// script: the script's Read / Hide button shows. again: the words of the button that starts it over.
-export function listenLine(a, { now = Date.now() } = {}) {
-  const script = turnsOf(a).length > 0;
-  if (a.state === "none") return { listen: true, text: ["Two voices, 6 minutes at most.", a.about].filter(Boolean).join(" ") };
-  if (a.state === "waiting") return { text: `Waits for ${a.waitsFor || "another spec"} to be done` };
-  const step = MADE.indexOf(a.state) + 1;
-  if (step) return { step, text: STEP_WORDS[a.state], of: `· ${step} of 3` };
-  if (a.state === "ready") return { play: true, length: length(a.seconds), made: madeAt(a.made_at, now), ...(a.note ? { note: String(a.note) } : {}), script };
+// Why one that was made didn't end as an episode: { title, under, tip, again }. again: the words of the button that
+// starts it over.
+function ended(a) {
   if (a.state === "wrong") {
     const wrong = (Array.isArray(a.wrong) ? a.wrong : []).filter(Boolean).map(String);
     return {
       title: "Not spoken: the script still has something wrong",
       under: wrong.length > 1 ? `${wrong[0]} · and ${wrong.length - 1} more` : wrong[0] ?? "",
-      tip: wrong.join("\n"), script, again: "Write it again",
+      tip: wrong.join("\n"), again: "Write it again",
     };
   }
   const under = [a.todo, a.kept ? "The script is kept." : ""].filter(Boolean).join(" ");
-  return { title: a.why || "The episode couldn't be made", under, tip: "", script, again: "Try again" };
+  return { title: a.why || "The episode couldn't be made", under, tip: "", again: "Try again" };
+}
+
+// The line for an answer:
+//   { listen: true, text }                          nothing made yet
+//   { step: 1..3, text, of, stop: true }            being made
+//   { play: true, length, made, note, script }      ready (note: something to know all the same)
+//     old: true, about                              the spec changed since: said, with where a new script goes
+//     remake: { title, under, tip, again }          making a new one didn't give one: the old one stays
+//   { title, under, tip, script, again }            wrong or failed (title in the warning colour, under it a second line)
+//   { text, stop: true }                            waiting its turn
+//   { text }                                        stopping
+// script: the script's Read / Hide button shows. stop: Stop shows. after: something to know after a stop, under the line.
+export function listenLine(a, { now = Date.now() } = {}) {
+  const script = turnsOf(a).length > 0, after = a.stopped ? { after: String(a.stopped) } : {};
+  if (a.state === "none") return { listen: true, text: ["Two voices, 6 minutes at most.", a.about].filter(Boolean).join(" "), ...after };
+  if (a.state === "waiting") return { text: `Waits for ${a.waitsFor || "another spec"} to be done`, stop: true };
+  if (a.state === "stopping") return { text: "Stopping…" };
+  const step = MADE.indexOf(a.state) + 1;
+  if (step) return { step, text: STEP_WORDS[a.state], of: `· ${step} of 3`, stop: true };
+  if (a.state === "ready") return {
+    play: true, length: length(a.seconds), made: a.old ? OLD : madeAt(a.made_at, now), ...(a.note ? { note: String(a.note) } : {}), script,
+    ...(a.old ? { old: true, about: String(a.about ?? "") } : {}), ...(a.remake ? { remake: ended(a.remake) } : {}), ...after,
+  };
+  return { ...ended(a), script, ...after };
 }

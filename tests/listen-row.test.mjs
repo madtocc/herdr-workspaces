@@ -33,11 +33,12 @@ test("each answer's words and buttons", () => {
   const now = new Date(2026, 0, 12, 18, 0).getTime();
   const line = (o) => listenLine(o, { now });
   assert.deepEqual(line({ state: "none", about: ABOUT }), { listen: true, text: `Two voices, 6 minutes at most. ${ABOUT}` });
-  assert.deepEqual(line({ state: "waiting", waitsFor: "Order emails" }), { text: "Waits for Order emails to be done" });
+  assert.deepEqual(line({ state: "waiting", waitsFor: "Order emails" }), { text: "Waits for Order emails to be done", stop: true });
+  assert.deepEqual(line({ state: "stopping" }), { text: "Stopping…" });
   assert.deepEqual(["writing", "checking", "voices"].map((state) => line({ state })), [
-    { step: 1, text: "Writing the script", of: "· 1 of 3" },
-    { step: 2, text: "A second agent checks it against the spec", of: "· 2 of 3" },
-    { step: 3, text: "Making the voices", of: "· 3 of 3" },
+    { step: 1, text: "Writing the script", of: "· 1 of 3", stop: true },
+    { step: 2, text: "A second agent checks it against the spec", of: "· 2 of 3", stop: true },
+    { step: 3, text: "Making the voices", of: "· 3 of 3", stop: true },
   ]);
   const made = new Date(2026, 0, 12, 14, 20).toISOString();
   assert.deepEqual(line({ state: "ready", seconds: 278, made_at: made, script: SCRIPT }), { play: true, length: "4:38", made: "made today 14:20", script: true });
@@ -437,4 +438,100 @@ test("a Try again that has just arrived takes no press", async () => {
   // Half a second on, it takes it.
   await screen.press(button(screen, "again"));
   assert.equal(asked(screen, "start"), 1);
+});
+
+// --- stopping, a spec that changed, and the switch ---
+
+const OLD = says({ ...READY.stdout, old: true });
+const CHANGED = "the spec changed after this was made";
+
+test("Stop, while it waits or is made: said at once, and pressed once", async () => {
+  for (const state of [{ state: "waiting", waitsFor: "Order emails" }, { state: "writing" }, { state: "voices" }]) {
+    const screen = await specs({ "herdr-ws-listen show": says(state), "herdr-ws-listen stop": { never: true } });
+    assert.deepEqual(buttons(screen), ["Stop"]);
+    await screen.press(button(screen, "stop"));
+    assert.ok(screen.has("Stopping…"), state.state);
+    assert.deepEqual(buttons(screen), [], "nothing left to press");
+    assert.deepEqual(ran(screen), [`stop ${ID} --workspace acme --json`]);
+  }
+});
+
+test("Stopping… until it's over, then what was there before", async () => {
+  const stopping = says({ state: "stopping" });
+  const screen = await specs({ "herdr-ws-listen show": [WRITING, stopping, stopping, NONE], "herdr-ws-listen stop": stopping });
+  await screen.press(button(screen, "stop"));
+  assert.ok(screen.has("Stopping…"));
+  assert.deepEqual(buttons(screen), []);
+  await screen.wait(5000);
+  await screen.wait(5000);
+  assert.deepEqual(buttons(screen), ["Listen"]);
+});
+
+test("a tab that stayed open after a stop is said under what came back", async () => {
+  const note = "A tab may still be open in Brave.";
+  for (const [answer, want] of [[{ state: "none", stopped: note }, ["Listen"]], [{ ...READY.stdout, stopped: note }, ["Play", "Read script"]]]) {
+    const screen = await specs({ "herdr-ws-listen show": says(answer) });
+    assert.ok(screen.has(note));
+    assert.deepEqual(buttons(screen), want);
+  }
+});
+
+test("an episode of a spec that changed says so, and offers a new one with where its script goes", async () => {
+  const screen = await specs({ "herdr-ws-listen show": OLD, "herdr-ws-listen start": WRITING });
+  assert.ok(screen.has(`4:38 · ${CHANGED}`));
+  assert.ok(screen.has(ABOUT));
+  assert.ok(!screen.has("made 12 Jan"));
+  assert.deepEqual(buttons(screen), ["Play", "Read script", "Make a new one"]);
+  await screen.press(button(screen, "again"));
+  assert.deepEqual(ran(screen), [`start ${ID} --workspace acme --json`]);
+  assert.ok(screen.has("Writing the script · 1 of 3"));
+  assert.deepEqual(buttons(screen), ["Stop"]);
+  // Another voice maker's words, and nothing here names one.
+  const theirs = await specs({ "herdr-ws-listen show": says({ ...OLD.stdout, about: "The script stays on this Mac." }) });
+  assert.ok(theirs.has("The script stays on this Mac.") && !theirs.has("Google"));
+});
+
+test("played past its start, the player stays and the warning has a line of its own under it", async () => {
+  const screen = await specs({ "herdr-ws-listen show": OLD }, { files: { [PLACE]: JSON.stringify({ at: 72, made_at: MADE_AT }) } });
+  assert.deepEqual(parts(screen), [...PLAYED, "again"]);
+  assert.ok(screen.has("1:12 of 4:38"));
+  assert.ok(screen.has("The spec changed after this was made"));
+  assert.ok(screen.has(ABOUT));
+  assert.equal(word(screen, "again"), "Make a new one");
+});
+
+test("a new one that didn't work out: the old one can still be played, and why is said", async () => {
+  const failed = says({ ...OLD.stdout, remake: { state: "failed", why: "Brave isn't signed in to Google", todo: "Sign in, then try again.", kept: true } });
+  const screen = await specs({ "herdr-ws-listen show": failed, "herdr-ws-listen start": WRITING });
+  assert.ok(screen.has(`4:38 · ${CHANGED}`));
+  assert.ok(screen.has("Brave isn't signed in to Google") && screen.has("Sign in, then try again. The script is kept."));
+  assert.deepEqual(buttons(screen), ["Play", "Read script", "Try again"]);
+  await screen.press(button(screen, "again"));
+  assert.equal(asked(screen, "start"), 1);
+  const wrong = await specs({ "herdr-ws-listen show": says({ ...READY.stdout, remake: { state: "wrong", wrong: ["Slice 2 sends them."] } }) }, { files: { [PLACE]: JSON.stringify({ at: 72, made_at: MADE_AT }) } });
+  assert.deepEqual(parts(wrong), [...PLAYED, "again"]);
+  assert.ok(wrong.has("Not spoken: the script still has something wrong") && wrong.has("Slice 2 sends them."));
+  assert.equal(word(wrong, "again"), "Write it again");
+});
+
+test("the spec changes while its page is open: the line is asked again and shows the mark", async () => {
+  const screen = await specs({ "herdr-ws-listen show": [READY, OLD] });
+  await screen.wait(5000);
+  assert.equal(asked(screen, "show"), 1, "not asked again while nothing changed");
+  const file = screen.host.full("~/.herdr/workspaces/acme/specs/filter-search-by-date/spec.md");
+  screen.host.files.write(file, spec("Filter search by date", "proposed").replace("where the order is.", "where the order is, and when."));
+  for (let i = 0; i < 4 && !screen.has(CHANGED); i++) await screen.wait(5000);
+  assert.ok(screen.has(`4:38 · ${CHANGED}`));
+  assert.equal(asked(screen, "show"), 2);
+});
+
+test("switched off while the page is open: the line goes, and nothing more is run", async () => {
+  const screen = await specs({ "herdr-ws-listen show": WRITING }, { shared: { "workspaces.settings": { experimental: { specs: true, listen: true } } } });
+  assert.deepEqual(buttons(screen), ["Stop"]);
+  screen.host.sharedKeys.set("workspaces.settings", { experimental: { specs: true } });
+  await screen.wait(1500);
+  assert.deepEqual(buttons(screen), []);
+  const count = screen.asked("exec", "herdr-ws-listen").length;
+  await screen.wait(5000);
+  assert.equal(screen.asked("exec", "herdr-ws-listen").length, count);
 });

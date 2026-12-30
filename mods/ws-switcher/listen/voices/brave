@@ -7,6 +7,11 @@
 //                                                       { "ok": false, "why": "…", "todo": "…" }
 // A "note" beside "ok": true is something the person should know all the same (a tab that stayed open).
 //
+// Stopping one, any voice maker: Herdr sends SIGTERM to its process. It then has 30 s to undo what it can and to end,
+// with { "ok": false, "why": "…" } and a "note" when something is left for the person to know. After that it and its
+// process group are ended for good. This one lets nothing more happen in the browser but closing the tab it opened, and
+// when Download was already pressed it takes this run's file to the Trash, by the rules it takes one by.
+//
 // Claude drives the browser through its extension: a run with the browser's tools and no others (no files, no shell, no
 // settings, no connectors), that is told nothing of the script. ../brave/hook.js decides each call, ../brave/steps.js is
 // all that runs in the page. It uses one tab that it opens and closes. It never signs in and never answers a check that a
@@ -19,12 +24,16 @@ import { fileURLToPath } from "node:url";
 import { claudeBin, envFor } from "../../connectors/claude.js";
 import { saysSignedOut, planLimit } from "../../accounts/facts.js";
 import { expectedSeconds } from "../facts.js";
+import { runFolder } from "../files.js";
 import { WHY } from "../brave/steps.js";
 import { arrived, names, secondsOf, settled } from "../brave/downloads.js";
 
 const ABOUT = "The script goes to Google AI Studio, on your account.";
 // The browser's part ends by itself after four minutes and closes its tab; a run that still hangs is stopped at five.
 const WORK_MS = Number(process.env.HERDR_LISTEN_WORK_MS) || 240e3, HARD_MS = WORK_MS + 60e3;
+// Asked to stop, it's done a little before the 30 s are over: a download that was asked for is waited for first (the
+// hook, before it closes the tab), then the agent is ended, then what arrived is looked at.
+const STOP_MS = Number(process.env.HERDR_LISTEN_STOP_MS) || 27e3, STOP_WAIT_MS = STOP_MS * 0.65, AGENT_STOP_MS = STOP_MS * 0.85;
 const STYLE = "in a design review with a peer. Brisk, conversational pace, no radio hype.";
 
 const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
@@ -40,19 +49,29 @@ if (process.argv.includes("--about")) { console.log(ABOUT); process.exit(0); }
 const script = arg("--script"), out = arg("--out");
 if (!script || !out) { console.error("brave: --script <file> --out <file>, or --about"); process.exit(2); }
 
+let stopped = 0, dir = null, child = null;
+const mark = () => { if (stopped && dir) try { fs.writeFileSync(path.join(dir, "stop"), String(stopped), { mode: 0o600 }); } catch { /* tmp */ } };
+process.on("SIGTERM", () => {
+  stopped ||= Date.now();
+  mark();
+  // An agent that hasn't ended by itself by then is ended.
+  if (child) setTimeout(() => child.kill("SIGKILL"), Math.max(0, stopped + AGENT_STOP_MS - Date.now())).unref();
+});
+const stoppedEnd = (note = "") => end({ ok: false, why: "Stopped", ...(note ? { note } : {}) });
+
 const episode = JSON.parse(fs.readFileSync(script, "utf8"));
 if (spawnSync("pgrep", ["-x", "Brave Browser"]).status !== 0) fail("closed");
 const claude = claudeBin();
 if (!claude) fail("claude");
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-listen-"));
+dir = runFolder();
 process.on("exit", () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* tmp */ } });
 const downloads = process.env.HERDR_LISTEN_DOWNLOADS || path.join(os.homedir(), "Downloads");
 // A folder that Herdr may not read is said now, before anything is sent. What's in it counts from the press on Download
 // (hook.js).
 try { names(downloads); } catch (e) { fail(e.code === "ENOENT" ? "download" : "access"); }
 const found = { downloads, least: expectedSeconds(episode) / 2, settle: Number(process.env.HERDR_LISTEN_SETTLE_MS ?? 12e3) };
-fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify({ turns: episode.turns, ...found, deadline: Date.now() + WORK_MS, until: process.env.HERDR_LISTEN_UNTIL || null,
+fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify({ turns: episode.turns, ...found, stopWait: STOP_WAIT_MS, deadline: Date.now() + WORK_MS, until: process.env.HERDR_LISTEN_UNTIL || null,
   styles: Object.fromEntries(Object.entries(episode.voices).map(([k, v]) => [k, `${v[0].toUpperCase()}${v.slice(1)} engineer ${STYLE}`])) }), { mode: 0o600 });
 
 const HOOK = fileURLToPath(new URL("../brave/hook.js", import.meta.url));
@@ -75,7 +94,10 @@ const PROMPT = [
   "Begin with tabs_context_mcp. When you're told everything is done, answer \"done\". Nobody can answer a question.",
 ].join("\n\n");
 
-const child = spawn(claude, ["-p", "--chrome", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--settings", JSON.stringify(SETTINGS),
+// A stop that came while this was getting ready is heard before anything is started.
+await sleep(20);
+if (stopped) stoppedEnd();
+child = spawn(claude, ["-p", "--chrome", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--settings", JSON.stringify(SETTINGS),
   `--disallowedTools=${NEVER}`, "--permission-mode", "dontAsk", "--disable-slash-commands", "--no-session-persistence", "--model", "haiku", "--output-format", "json"],
 { cwd: dir, env: envFor("main"), stdio: ["pipe", "pipe", "pipe"] });
 let said = "";
@@ -90,7 +112,7 @@ const code = await new Promise((resolve) => {
 
 try { run = JSON.parse(fs.readFileSync(path.join(dir, "run.json"), "utf8")); } catch { /* it never called the browser */ }
 if (process.env.HERDR_LISTEN_LOG) fs.writeFileSync(process.env.HERDR_LISTEN_LOG, JSON.stringify({ code, run, said }, null, 1));
-if (!run?.pressed) {
+if (!run?.pressed && !stopped) {
   if (run?.stop) fail(run.stop);
   if (code === "late") fail("slow");
   if (saysSignedOut(said)) fail("account");
@@ -99,15 +121,23 @@ if (!run?.pressed) {
   fail(!run ? "claude" : run.next === "tabs" ? "extension" : run.next === "wait" ? "slow" : "lost");
 }
 
+// A call to open a tab may have gone through when the agent was ended.
+const tabLeft = () => (left() || (run && run.next === "create" && !run.closed) ? LEFT : "");
 // Download was pressed, whatever the answer was. Brave writes under another name until a download is whole, so one that
 // has its name is done.
 let all = [];
-for (let i = 0; i < 60; i++) {
+for (let i = 0; run?.pressed && i < 60 && !(stopped && Date.now() > stopped + STOP_MS); i++) {
   all = arrived({ ...found, before: run.before, since: run.pressed });
   if (settled({ ...found, since: run.pressed }) && all.some((f) => f.fits)) break;
   await sleep(500);
 }
 const fit = all.filter((f) => f.fits);
+// Stopped: the file that was asked for goes to the Trash when it's surely this run's, and no other ever.
+function dropped() {
+  if (fit.length === 1 && settled({ ...found, since: run.pressed })) try { execFileSync("trash", [fit[0].file], { stdio: "ignore", timeout: 5e3 }); } catch { /* it stays in Downloads */ }
+  stoppedEnd(tabLeft());
+}
+if (stopped) dropped();
 if (fit.length > 1) fail("two");
 // One that isn't this script's length stays where it is: it may be somebody's.
 if (!fit.length) all.length ? fail(all.some((f) => f.seconds > 0) ? "short" : "sound", all.length > 1 ? "The files are still in Downloads. " : `It's still in Downloads: ${path.basename(all[0].file)}. `) : fail(run.stop ?? "download");

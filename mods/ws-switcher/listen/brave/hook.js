@@ -5,6 +5,9 @@
 // the agent can do these steps and nothing else.
 //
 //   hook.js <run folder>     the event as JSON on stdin; plan.json is maker.js's, run.json is kept here
+//
+// A file called "stop" in the run folder (the time it was asked, voices/brave writes it): nothing is let through any
+// more but closing the tab this run opened.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,9 +26,17 @@ const HOW = { tabs: () => "call tabs_context_mcp", create: () => "call tabs_crea
 const DOES = { look: "opens an empty speech dialog", blocks: "fills in the script's turns", styles: "sets how each turn is spoken", run: "makes the speech", wait: "waits for the speech, which takes a minute or two, so it's asked for again and again: that's how it's meant to go", save: "saves the speech as a file" };
 const howTo = (s) => (HOW[s.next] ? HOW[s.next](s) : `call javascript_tool with action "javascript_exec", tabId ${s.tab} and text "herdr: ${s.next}" (it ${DOES[s.next]})`);
 
+// Asked to stop: the only step left is closing the tab, when this run has one that's still its own.
+function halt(s) {
+  if (["close", "done"].includes(s.next)) return;
+  s.stop ??= "stopped";
+  s.next = s.tab == null || s.closed ? "done" : "close";
+}
+
 // Before a call: { allow: input } or { deny: words }. Changes s.
 export function before(s, plan, tool, now) {
   s.calls++; s.stops = 0;
+  if (plan.stopped) halt(s);
   // Time's up, or it goes in circles: what was opened is closed, nothing else.
   if ((now > plan.deadline + (s.next === "save" ? SAVE_MS : 0) || s.calls > CALLS_MAX) && !["close", "done"].includes(s.next)) { s.stop ??= "slow"; s.next = s.tab == null ? "done" : "close"; }
   // A try-out that stops before a step (HERDR_LISTEN_UNTIL=run: the page is filled in and nothing is sent).
@@ -39,7 +50,7 @@ export function before(s, plan, tool, now) {
   return no;
 }
 // After a call: what it gave decides the next one. Changes s and answers with the words the agent gets.
-export function after(s, tool, response, failed = false) {
+export function after(s, tool, response, failed = false, stopped = false) {
   const over = (code) => { s.stop ??= code; s.next = s.tab == null ? "done" : "close"; };
   if (tool === `${B}tabs_context_mcp`) {
     const tabs = tabsIn(response);
@@ -72,13 +83,16 @@ export function after(s, tool, response, failed = false) {
     if (!failed && /\bclosed tab\b/i.test(textIn(response))) { s.closed = true; s.next = "done"; }
     else if (++s.closing >= 2) s.next = "done";
   }
+  // A call that was under way has ended: what it gave is noted (a tab it opened), and nothing comes after it.
+  if (stopped) halt(s);
   return `Next: ${howTo(s)}.`;
 }
 
 async function main() {
   const dir = process.argv[2], file = path.join(dir, "run.json");
   const event = JSON.parse(fs.readFileSync(0, "utf8"));
-  const plan = JSON.parse(fs.readFileSync(path.join(dir, "plan.json"), "utf8"));
+  const asked = () => { try { return Number(fs.readFileSync(path.join(dir, "stop"), "utf8")) || 1; } catch { return 0; } };
+  const plan = { ...JSON.parse(fs.readFileSync(path.join(dir, "plan.json"), "utf8")), stopped: asked() };
   const load = () => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fresh(); } };
   let s = load();
   const keep = () => { fs.writeFileSync(`${file}.new`, JSON.stringify(s), { mode: 0o600 }); fs.renameSync(`${file}.new`, file); };
@@ -101,17 +115,17 @@ async function main() {
     if (r.allow && s.next === "save") { s.pressed = Date.now(); try { s.before = names(plan.downloads); } catch { s.before = null; } }
     s.times.push([r.allow ? s.next : "refused", Date.now()]);
     // The tab stays until the sound is on the Mac: closing it would cut a download that is still coming.
-    if (r.allow && event.tool_name === `${B}tabs_close_mcp` && s.pressed) for (let i = 0; i < 80 && Date.now() < plan.deadline + 45e3 && !(settled({ ...plan, since: s.pressed }) && arrived({ ...plan, before: s.before, since: s.pressed }).some((f) => f.fits)); i++) await new Promise((r) => setTimeout(r, 500));
+    if (r.allow && event.tool_name === `${B}tabs_close_mcp` && s.pressed) for (let i = 0; i < 80 && Date.now() < plan.deadline + 45e3 && !(asked() && Date.now() > asked() + plan.stopWait) && !(settled({ ...plan, since: s.pressed }) && arrived({ ...plan, before: s.before, since: s.pressed }).some((f) => f.fits)); i++) await new Promise((r) => setTimeout(r, 500));
     if (mayKeep) keep();
     say({ hookSpecificOutput: { hookEventName: name, permissionDecision: r.allow ? "allow" : "deny", ...(r.allow ? { updatedInput: r.allow } : { permissionDecisionReason: r.deny }) } });
   } else if (name === "PostToolUse" || name === "PostToolUseFailure") {
     let mine = true; try { mine = fs.readFileSync(busy, "utf8") === id; } catch { /* none noted */ }
     if (!mine) return;
     fs.rmSync(busy, { force: true });
-    const words = after(s, event.tool_name, event.tool_response ?? event.error ?? "", name === "PostToolUseFailure");
+    const words = after(s, event.tool_name, event.tool_response ?? event.error ?? "", name === "PostToolUseFailure", Boolean(asked()));
     keep();
     say({ hookSpecificOutput: { hookEventName: name, additionalContext: words } });
-  } else if (name === "Stop" && s.next !== "done" && s.stops < STOPS_MAX) {
+  } else if (name === "Stop" && (plan.stopped && halt(s), s.next !== "done") && s.stops < STOPS_MAX) {
     s.stops++; keep();
     say({ decision: "block", reason: `Not done yet. Next: ${howTo(s)}.` });
   }

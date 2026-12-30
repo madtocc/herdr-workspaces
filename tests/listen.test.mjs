@@ -1,10 +1,10 @@
 // A spec as a spoken episode (herdr-ws-listen): the script and its comparison with the spec, the cut between the script and
 // what speaks it, when a sound file counts, and the one in Brave, where the hook decides every call. In a home of its own,
 // with a stand-in for Claude, for the voice maker and for the browser: nothing is sent and nothing is heard.
-import { describe, test } from "node:test";
+import { after as afterAll, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import * as F from "../mods/ws-switcher/listen/facts.js";
 import { after, before, fresh } from "../mods/ws-switcher/listen/brave/hook.js";
 import { arrived, names } from "../mods/ws-switcher/listen/brave/downloads.js";
 import { PAGE, STEPS, answerIn, codeOf } from "../mods/ws-switcher/listen/brave/steps.js";
+import { runFolder, started, sweepRunFolders } from "../mods/ws-switcher/listen/files.js";
 
 const MOD = fileURLToPath(new URL("../mods/ws-switcher/", import.meta.url));
 const MAC = process.platform === "darwin" ? {} : { skip: "episodes are made on macOS only" };
@@ -79,6 +80,33 @@ test("a sound counts when it's there, long enough and spoken", () => {
   assert.equal(F.silent(loud.map((v, i) => (i < 8000 ? v : 0)), 8000), true, "spoken only at its start");
 });
 
+test("a sound bigger than 6 MB for 5 minutes isn't an episode, from any voice maker", () => {
+  const e = { turns: turns(8, "a".repeat(500)) }, sound = (seconds, bytes) => F.soundProblem({ there: true, seconds, bytes, isSilent: false }, e);
+  assert.equal(sound(300, 6e6), null);
+  assert.match(sound(300, 6e6 + 1), /too big for its length: 6\.0 MB for 5:00/);
+  assert.equal(sound(200, 4e6), null);
+  assert.match(sound(200, 4.1e6), /too big for its length/);
+});
+
+test("in the temp folder, only a run folder that's surely Herdr's and older than a day goes", () => {
+  const was = process.env.TMPDIR, tmp = mkdtempSync(join(tmpdir(), "listen-sweep-"));
+  process.env.TMPDIR = tmp;
+  try {
+    const folder = (name, ...files) => { const d = join(tmp, name); mkdirSync(d); for (const f of files) writeFileSync(join(d, f), "x"); return d; };
+    const two = Date.now() / 1000 - 2 * 86400, old = (d) => { utimesSync(d, two, two); return d; };
+    const made = runFolder(); writeFileSync(join(made, "episode.json"), "{}"); old(made);
+    // As the versions before left them (no mark), and a browser run's.
+    old(folder("herdr-listen-aaaaaa", "episode.json", "episode.m4a", "listen.wav"));
+    old(folder("herdr-listen-bbbbbb", "plan.json", "run.json", "busy", "stop", "plan.json.0a1b2c3d"));
+    const kept = [old(folder("herdr-listen-cccccc", "episode.json", "notes.txt")), old(folder("herdr-listen-dddddd")), old(folder("herdr-listen-eeeeee", "sub.json")),
+      folder("herdr-listen-ffffff", "episode.json"), old(folder("other-aaaaaa", "episode.json"))];
+    const elsewhere = folder("elsewhere", "episode.json"); symlinkSync(elsewhere, join(tmp, "herdr-listen-gggggg"));
+    sweepRunFolders(Date.now());
+    assert.deepEqual(readdirSync(tmp).sort(), [...kept.map((d) => d.slice(tmp.length + 1)), "elsewhere", "herdr-listen-gggggg"].sort());
+    assert.ok(existsSync(join(elsewhere, "episode.json")));
+  } finally { if (was === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = was; rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("a spec's id leads nowhere else", () => {
   for (const id of ["../x", "a/../b", "a", "a/b/c", "a/.b", ""]) assert.equal(F.keyOf(id), null);
   assert.equal(F.keyOf("acme/order-emails"), "acme__order-emails");
@@ -143,6 +171,30 @@ test("in Brave: a tab counts as closed only when it was", () => {
     after(ok, close, [{ type: "text", text }]);
     assert.deepEqual([ok.closed, ok.next], [true, "done"]);
   }
+});
+
+test("in Brave, asked to stop: nothing but the closing of its own tab, also in place of a step that's due", () => {
+  const stop = { ...PLAN, stopped: 1 }, js = `${T}javascript_tool`, at = (next, more = {}) => ({ ...fresh(), had: [], tab: 7, next, ...more });
+  for (const step of ["look", "blocks", "styles", "run", "wait", "save"]) {
+    const s = at(step), r = before(s, stop, js, 0);
+    assert.ok(!r.allow, step);
+    assert.equal(r.deny, "Not this one. Next: call tabs_close_mcp with tabId 7, the tab this job opened.");
+    assert.deepEqual(before(s, stop, `${T}tabs_close_mcp`, 0).allow, { tabId: 7 });
+  }
+  for (const [next, tool] of [["tabs", "tabs_context_mcp"], ["create", "tabs_create_mcp"]]) {
+    const s = at(next, { tab: null });
+    assert.match(before(s, stop, T + tool, 0).deny, /everything is done/);
+  }
+  assert.ok(!before(at("open"), stop, `${T}navigate`, 0).allow);
+  // A call that was under way ends: the tab it opened is noted and closed, and no step follows.
+  const opening = at("create", { tab: null });
+  assert.match(after(opening, `${T}tabs_create_mcp`, "Created new tab. Tab ID: 7", false, true), /tabs_close_mcp with tabId 7/);
+  const waiting = at("wait");
+  assert.match(after(waiting, js, said({ ok: true, next: "save" }), false, true), /tabs_close_mcp/);
+  // One the person has taken over is still left to them.
+  const moved = at("wait");
+  after(moved, js, said({ ok: false, stop: "moved" }), false, true);
+  assert.equal(moved.next, "done");
 });
 
 // AI Studio's page with a clock of its own. page(at, did) says what it shows: { buttons: [[text, disabled]], notices: [] },
@@ -287,9 +339,15 @@ const KEY = `ghp_${"a1B2c3D4e5".repeat(4)}`;
 // --- the whole way, in a home of its own ---
 
 const NODE = process.execPath;
+// A test that fails halfway leaves a stand-in that never answers, and its job: they're ended here, by their ids.
+const worlds = [];
+afterAll(() => { for (const w of worlds) w.end(); });
+const there = (pid) => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
+const until = async (f) => { for (let i = 0; i < 80; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
 function world({ voice = "stand-in", listen = true, answers = [GOOD, { wrong: [], unnamed: [] }], sound = {} } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "hl-"))), at = (...p) => join(home, ...p);
-  for (const d of ["bin", ".herdr/voices", ".herdr/workspaces/acme/specs/order-emails", ".herdr/workspaces/acme/specs/refunds", "Downloads"]) mkdirSync(at(d), { recursive: true });
+  // tmp: the temp folder of everything run here, so a job's run folders and its sweep stay inside this world.
+  for (const d of ["bin", "tmp", ".herdr/voices", ".herdr/workspaces/acme/specs/order-emails", ".herdr/workspaces/acme/specs/refunds", "Downloads"]) mkdirSync(at(d), { recursive: true });
   writeFileSync(at(".herdr/settings.jsonc"), JSON.stringify({ experimental: { specs: true, listen }, listen: { voice } }));
   writeFileSync(at(".herdr/workspaces/acme/workspace.jsonc"), JSON.stringify({ name: "Acme", root: at("acme"), folders: [], decisions: { keep: "out" } }));
   for (const [slug, title] of [["order-emails", "Order emails"], ["refunds", "Refunds"]]) writeFileSync(at(`.herdr/workspaces/acme/specs/${slug}/spec.md`), `---\ntitle: "${title}"\nstatus: proposed\ndecisions: []\ndocuments: []\n---\n\n# ${title}\n\n## Problem\n\nA shop sends one email.\n`);
@@ -300,6 +358,8 @@ const fs = require("fs"), at = (f) => ${JSON.stringify(home)} + "/" + f;
 const n = fs.existsSync(at("calls.jsonl")) ? fs.readFileSync(at("calls.jsonl"), "utf8").split("\\n").filter(Boolean).length : 0;
 fs.appendFileSync(at("calls.jsonl"), JSON.stringify({ args: process.argv.slice(2), prompt: fs.readFileSync(0, "utf8") }) + "\\n");
 const a = JSON.parse(fs.readFileSync(at("answers.json"), "utf8"));
+// hold: the numbers of the calls that never answer.
+if (fs.existsSync(at("hold")) && JSON.parse(fs.readFileSync(at("hold"), "utf8")).includes(n)) { fs.appendFileSync(at("agents"), process.pid + "\\n"); setInterval(() => {}, 1000); return; }
 const end = () => console.log(JSON.stringify([{ type: "system" }, { type: "result", subtype: "success", is_error: false, structured_output: a[Math.min(n, a.length - 1)] }]));
 fs.existsSync(at("slow")) ? setTimeout(end, 1500) : end();
 `, { mode: 0o755 });
@@ -309,7 +369,13 @@ const fs = require("fs"), cp = require("child_process"), arg = (k) => process.ar
 if (process.argv.includes("--about")) { console.log(${JSON.stringify(about)}); process.exit(0); }
 const o = JSON.parse(fs.existsSync(${JSON.stringify(at("sound.json"))}) ? fs.readFileSync(${JSON.stringify(at("sound.json"))}, "utf8") : "{}");
 fs.appendFileSync(${JSON.stringify(at("spoken.jsonl"))}, JSON.stringify({ by: ${JSON.stringify(name)}, args: process.argv.slice(2), script: JSON.parse(fs.readFileSync(arg("--script"), "utf8")) }) + "\\n");
-if (o.hangs) { fs.appendFileSync(${JSON.stringify(at("hanging"))}, process.pid + "\\n"); setInterval(() => {}, 1000); return; }
+// keen: asked to end, it delivers all the same.
+const deliver = () => {
+if (o.keen) fs.appendFileSync(${JSON.stringify(at("asked-to-end"))}, process.pid + "\\n");
+// tidy: asked to end, it takes a moment and says what's left; stubborn: it doesn't end.
+if (o.tidy || o.stubborn) process.on("SIGTERM", () => { fs.appendFileSync(${JSON.stringify(at("asked-to-end"))}, process.pid + "\\n");
+  if (o.tidy) setTimeout(() => { console.log(JSON.stringify({ ok: false, why: "Stopped", note: "A tab may still be open in Brave." })); process.exit(1); }, 700); });
+if (o.hangs || o.tidy || o.stubborn) { fs.appendFileSync(${JSON.stringify(at("hanging"))}, process.pid + "\\n"); setInterval(() => {}, 1000); return; }
 if (o.why) { console.log(JSON.stringify({ ok: false, why: o.why, todo: o.todo })); process.exit(1); }
 if (!o.none) {
   const rate = 8000, n = rate * (o.seconds ?? 40), b = Buffer.alloc(44 + n * 2);
@@ -320,16 +386,37 @@ if (!o.none) {
   cp.execFileSync("afconvert", ["-f", "m4af", "-d", "aac", arg("--script") + ".wav", arg("--out")]);
 }
 console.log(JSON.stringify({ ok: true, seconds: 40 }));
+process.exit(0);
+};
+if (o.keen) { process.on("SIGTERM", deliver); fs.appendFileSync(${JSON.stringify(at("hanging"))}, process.pid + "\\n"); setInterval(() => {}, 1000); }
+else deliver();
 `, { mode: 0o755 });
   maker("stand-in", "The script stays on this computer.");
   maker("other", "The script goes to another service.");
   if (Object.keys(sound).length) writeFileSync(at("sound.json"), JSON.stringify(sound));
-  const env = { ...process.env, HOME: home, PATH: `${at("bin")}:/usr/bin:/bin:/usr/sbin:/sbin`, HERDR_WS_HOME: "" };
+  const env = { ...process.env, HOME: home, TMPDIR: at("tmp"), HERDR_LISTEN_GRACE_MS: "3000", PATH: `${at("bin")}:/usr/bin:/bin:/usr/sbin:/sbin`, HERDR_WS_HOME: "" };
   delete env.HERDR_WS_HOME;
   const cmd = (what, id = "acme/order-emails") => JSON.parse(spawnSync(NODE, [join(MOD, "bin/herdr-ws-listen"), what, id, "--workspace", "acme"], { encoding: "utf8", env }).stdout);
   const lines = (f) => (existsSync(at(f)) ? readFileSync(at(f), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
   const settle = async (id) => { for (let i = 0; i < 150; i++) { const s = cmd("show", id); if (!F.BUSY.includes(s.state)) return s; await new Promise((r) => setTimeout(r, 200)); } throw new Error("it never ended"); };
-  return { home, at, env, cmd, lines, settle, write: (f, v) => writeFileSync(at(f), typeof v === "string" ? v : JSON.stringify(v)) };
+  const write = (f, v) => writeFileSync(at(f), typeof v === "string" ? v : JSON.stringify(v));
+  const dir = (id = "order-emails") => at(".herdr/listen/acme", `acme__${id}`);
+  const spec = (more = "", front = "status: proposed", id = "order-emails") => write(`.herdr/workspaces/acme/specs/${id}/spec.md`, `---\ntitle: "Order emails"\n${front}\ndecisions: []\ndocuments: []\n---\n\n# Order emails\n\n## Problem\n\nA shop sends one email.\n${more}`);
+  const pids = (f) => (existsSync(at(f)) ? readFileSync(at(f), "utf8").trim().split("\n").filter(Boolean).map(Number) : []);
+  // Run folders left in this world's temp folder.
+  const runs = () => readdirSync(at("tmp")).filter((n) => n.startsWith("herdr-listen-"));
+  // Nothing of a job goes on: no process of it, no lock, no run folder, no word left for it.
+  const quiet = async (what, id = "order-emails") => {
+    assert.ok(await until(() => ![...pids("agents"), ...pids("hanging")].some(there) && !existsSync(join(dir(id), ".making")) && !existsSync(at(".herdr/listen/.turn")) && !runs().length), `${what}: ${JSON.stringify({ runs: runs(), agents: pids("agents").filter(there), voices: pids("hanging").filter(there) })}`);
+    assert.ok(!existsSync(join(dir(id), ".stop.json")) && !existsSync(join(dir(id), "episode.m4a.new")), what);
+  };
+  const end = () => {
+    const jobs = ["order-emails", "refunds"].flatMap((id) => { try { return [JSON.parse(readFileSync(join(dir(id), ".making/owner.json"), "utf8")).pid]; } catch { return []; } });
+    for (const pid of [...jobs, ...pids("agents"), ...pids("hanging")]) try { process.kill(pid, "SIGKILL"); } catch { /* ended */ }
+  };
+  const w = { home, at, env, cmd, lines, settle, write, dir, spec, pids, runs, quiet, end };
+  worlds.push(w);
+  return w;
 }
 
 describe("the whole way", { concurrency: 5 }, () => {
@@ -428,8 +515,6 @@ test("a job that was killed is said, and the next press starts anew", MAC, async
   assert.equal((await w.settle()).state, "ready");
 });
 
-const there = (pid) => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
-const until = async (f) => { for (let i = 0; i < 80; i++) { if (f()) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
 test("a job that ends takes its voice maker along, also when it was killed outright; the kept script is spoken next", MAC, async () => {
   for (const signal of ["SIGTERM", "SIGKILL"]) {
     const w = world({ sound: { hangs: true } });
@@ -502,9 +587,9 @@ const call = (tool, answer) => { const p = pre(tool); if (p.permissionDecision !
 const said = (o) => "HERDR:" + JSON.stringify(o);
 const G = (n) => "Generated Audio December 29, 2026 - 7_" + n + "PM.wav";
 const DL = ${JSON.stringify(w.at("Downloads"))} + "/";
-const wav = (f, seconds) => { const n = 24000 * seconds, b = Buffer.alloc(44 + n * 2);
+const wav = (f, seconds, noise) => { const n = 24000 * seconds, b = Buffer.alloc(44 + n * 2);
   b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(24000, 24); b.writeUInt32LE(48000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(n * 2, 40);
-  for (let k = 0; k < n; k++) b.writeInt16LE(Math.round(Math.sin(k / 4) * 8000), 44 + k * 2);
+  for (let k = 0; k < n; k++) b.writeInt16LE(Math.round(noise ? (Math.random() - 0.5) * 16000 : Math.sin(k / 4) * 8000), 44 + k * 2);
   fs.writeFileSync(${JSON.stringify(w.at("Downloads"))} + "/" + f, b); };
 const open = () => { call("tabs_context_mcp", "No tab group"); call("tabs_context_mcp", JSON.stringify({ availableTabs: [{ tabId: 7 }] })); call("navigate", "Navigated"); };
 const upTo = (...steps) => { for (const n of steps) call("javascript_tool", said({ ok: true, next: n })); };
@@ -514,7 +599,7 @@ console.log("{}");
 `, { mode: 0o755 });
   const script = w.at("episode.json"), out = w.at("out.m4a");
   writeFileSync(script, JSON.stringify(F.episodeFrom(GOOD, "Order emails")));
-  const run = async (settle = 0) => { const c = spawn(NODE, [join(MOD, "listen/voices/brave"), "--script", script, "--out", out], { env: { ...w.env, HERDR_LISTEN_SETTLE_MS: String(settle) } }); let t = "", e = "";
+  const run = async (settle = 0, started = () => {}) => { const c = spawn(NODE, [join(MOD, "listen/voices/brave"), "--script", script, "--out", out], { env: { ...w.env, HERDR_LISTEN_SETTLE_MS: String(settle) } }); let t = "", e = ""; started(c);
     c.stdout.on("data", (d) => { t += d; }); c.stderr.on("data", (d) => { e += d; }); await new Promise((r) => c.on("close", r)); return t ? JSON.parse(t) : { e }; };
   const dir = (d) => (existsSync(w.at(d)) ? readdirSync(w.at(d)).sort() : []);
   return { w, out, run, dir };
@@ -568,5 +653,333 @@ test("the one in Brave: what went wrong is said in words that fit", MAC, async (
   const all = await Promise.all(Object.values(cases).map((b) => played(b).run()));
   assert.deepEqual(all.map((r) => r.why ?? r), Object.keys(cases));
   assert.deepEqual(all.map((r) => /A tab may still be open/.test(r.todo)), [false, true, false, false, true]);
+});
+
+// --- stopping ---
+
+const OK = { wrong: [], unnamed: [] };
+const TWICE = { answers: [GOOD, OK, { turns: turns(10) }, OK] };
+const lasts = (w, state) => until(() => w.cmd("show").state === state);
+const stoppedNow = async (w) => { assert.equal(w.cmd("stop").state, "stopping"); assert.ok(await until(() => w.cmd("show").state !== "stopping")); return w.cmd("show"); };
+// An episode that's there, ready, before the next one is asked for.
+async function made(opts) { const w = world(opts); w.cmd("start"); const s = await w.settle(); assert.equal(s.state, "ready"); return { w, s }; }
+const sum = (f) => readFileSync(f).toString("base64");
+
+test("Stop while it's written or compared: the agent ends at once, nothing is left, and nothing was made", MAC, async () => {
+  for (const [call, state] of [[0, "writing"], [1, "checking"]]) {
+    const w = world();
+    w.write("hold", [call]);
+    w.cmd("start");
+    assert.ok(await until(() => w.pids("agents").length && w.cmd("show").state === state), state);
+    const began = Date.now();
+    const s = await stoppedNow(w);
+    assert.ok(Date.now() - began < 2500, `${state}: at once, not after the 3 s a voice maker gets`);
+    assert.deepEqual(s, { ok: true, about: "The script stays on this computer.", state: "none" });
+    await w.quiet(state);
+    assert.equal(w.lines("spoken.jsonl").length, 0);
+    assert.equal(w.lines("calls.jsonl").length, call + 1, "no further agent");
+    assert.equal(w.cmd("start").state, "writing", "a later press isn't stopped by it");
+  }
+});
+
+test("Stop in the voices: the voice maker is asked to end, a second press does nothing, what it says is told, and the script is kept", MAC, async () => {
+  const w = world({ sound: { tidy: true } });
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("hanging").length));
+  assert.equal(w.cmd("stop").state, "stopping");
+  assert.equal(w.cmd("stop").state, "stopping");
+  assert.equal(w.cmd("start").state, "stopping", "nothing new beside the one that's ending");
+  assert.ok(await until(() => w.cmd("show").state !== "stopping"));
+  const s = w.cmd("show");
+  assert.deepEqual([s.state, s.stopped, w.pids("asked-to-end").length], ["none", "A tab may still be open in Brave.", 1]);
+  await w.quiet("voices");
+  w.write("sound.json", {});
+  assert.equal(w.cmd("start").state, "writing");
+  assert.equal((await w.settle()).state, "ready");
+  assert.equal(w.lines("calls.jsonl").length, 2, "the script that had passed wasn't written again");
+});
+
+test("a voice maker that doesn't end when it's asked to is ended after its time", MAC, async () => {
+  const w = world({ sound: { stubborn: true } });
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("hanging").length));
+  const began = Date.now();
+  const s = await stoppedNow(w);
+  assert.ok(Date.now() - began >= 2500, "it had its time");
+  assert.deepEqual([s.state, s.stopped, w.pids("asked-to-end").length], ["none", undefined, 1]);
+  await w.quiet("stubborn");
+});
+
+test("Stop while it waits its turn: it just ends, and the one being made goes on", MAC, async () => {
+  const w = world({ answers: [GOOD, OK] });
+  w.write("slow", "");
+  w.cmd("start");
+  w.cmd("start", "acme/refunds");
+  assert.ok(await until(() => w.cmd("show", "acme/refunds").state === "waiting"));
+  assert.equal(w.cmd("stop", "acme/refunds").state, "stopping");
+  assert.ok(await until(() => w.cmd("show", "acme/refunds").state === "none"));
+  assert.ok(await until(() => !existsSync(join(w.dir("refunds"), ".making"))));
+  assert.equal((await w.settle()).state, "ready");
+  assert.equal(w.lines("spoken.jsonl").length, 1);
+});
+
+test("Stop in the first moment, before the job has its lock: it ends before anything is asked", MAC, async () => {
+  const w = world();
+  // As a press leaves it, with the job held where it starts: stopped before it has run a line.
+  mkdirSync(w.dir(), { recursive: true });
+  const job = spawn(NODE, [join(MOD, "bin/herdr-ws-listen"), "job", "acme/order-emails", "--workspace", "acme"], { env: w.env, detached: true, stdio: "ignore" });
+  job.kill("SIGSTOP");
+  const pid = job.pid;
+  writeFileSync(join(w.dir(), "job.json"), JSON.stringify({ state: "writing" }));
+  writeFileSync(join(w.dir(), ".begun.json"), JSON.stringify({ pid, started: started(pid) }));
+  assert.ok(!existsSync(join(w.dir(), ".making")), "it isn't there yet");
+  assert.equal(w.cmd("stop").state, "stopping");
+  job.kill("SIGCONT");
+  assert.ok(await until(() => !there(pid)));
+  assert.equal(w.cmd("show").state, "none");
+  assert.equal(w.lines("calls.jsonl").length, 0);
+  await w.quiet("first moment");
+});
+
+test("a sound that's delivered after Stop doesn't count", MAC, async () => {
+  const w = world({ sound: { keen: true } });
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("hanging").length));
+  assert.equal((await stoppedNow(w)).state, "none");
+  assert.equal(w.pids("asked-to-end").length, 1);
+  assert.ok(!existsSync(join(w.dir(), "episode.m4a")));
+  await w.quiet("keen");
+});
+
+test("a word to stop that was meant for another job stops nothing", MAC, async () => {
+  const w = world();
+  w.write("slow", "");
+  w.cmd("start");
+  writeFileSync(join(w.dir(), ".stop.json"), JSON.stringify({ pid: 1, started: "long ago" }));
+  assert.ok(F.BUSY.includes(w.cmd("show").state));
+  assert.equal((await w.settle()).state, "ready");
+});
+
+test("Stop when nothing is being made, or it has just become ready: the episode stays", MAC, async () => {
+  const { w, s } = await made();
+  assert.deepEqual(w.cmd("stop"), s);
+  assert.ok(!existsSync(join(w.dir(), ".stop.json")));
+  assert.equal(world().cmd("stop").state, "none");
+});
+
+test("with an episode there: it stays until a new one is whole, through a stop and a failure, and the new script is kept", MAC, async () => {
+  const { w, s } = await made(TWICE);
+  const before = [sum(s.file), readFileSync(join(w.dir(), "script.json"), "utf8")];
+  const unchanged = (what) => assert.deepEqual([sum(s.file), readFileSync(join(w.dir(), "script.json"), "utf8")], before, what);
+  w.spec("\nAnd a receipt.\n");
+  assert.equal(w.cmd("show").old, true);
+
+  // Stopped while it's written.
+  w.write("hold", [2]);
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("agents").length));
+  unchanged("writing");
+  const one = await stoppedNow(w);
+  assert.deepEqual([one.state, one.seconds, one.old, one.script], ["ready", s.seconds, true, s.script]);
+  unchanged("stopped while writing");
+  await w.quiet("writing");
+
+  // The voices fail: the old one can be played, and why is said.
+  w.write("hold", []);
+  w.write("answers.json", [GOOD, OK, GOOD, OK, { turns: turns(10) }, OK]);
+  w.write("sound.json", { why: "Nobody is signed in", todo: "Sign in." });
+  w.cmd("start");
+  assert.ok(await lasts(w, "ready"));
+  const failed = w.cmd("show");
+  assert.deepEqual([failed.remake, failed.script], [{ state: "failed", why: "Nobody is signed in", todo: "Sign in.", kept: true }, s.script]);
+  unchanged("failed");
+
+  // Stopped in the voices: the old one, its script, and the new script for the next press.
+  w.write("sound.json", { tidy: true });
+  const asked = w.lines("calls.jsonl").length;
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("hanging").length));
+  const two = await stoppedNow(w);
+  assert.deepEqual([two.state, two.remake, two.script, two.stopped], ["ready", undefined, s.script, "A tab may still be open in Brave."]);
+  unchanged("stopped in the voices");
+  w.write("sound.json", {});
+  w.cmd("start");
+  assert.ok(await until(() => w.cmd("show").state === "ready" && w.cmd("show").script.length === 10));
+  const fresh = w.cmd("show");
+  assert.deepEqual([fresh.old, fresh.stopped, w.lines("calls.jsonl").length], [undefined, undefined, asked], "spoken from the kept script");
+  assert.deepEqual(readdirSync(w.dir()).sort(), ["episode.m4a", "script.json", "state.json"]);
+});
+
+test("the spec changed: what it says counts, not its front matter, also while the episode is being made", MAC, async () => {
+  const { w } = await made();
+  assert.equal(w.cmd("show").old, undefined);
+  w.spec("", "status: accepted\naccepted_by: you\naccepted_at: 2026-12-30");
+  assert.equal(w.cmd("show").old, undefined, "accepted, not changed");
+  w.spec("\nAnd a receipt.\n");
+  assert.equal(w.cmd("show").old, true);
+  w.spec();
+  assert.equal(w.cmd("show").old, undefined, "as it was again");
+  w.write(".herdr/workspaces/acme/specs/order-emails/spec.md", "no front matter, not a spec");
+  assert.equal(w.cmd("show").state, "ready");
+
+  const later = world({ sound: { seconds: 40 } });
+  const f = later.at(".herdr/voices/stand-in");
+  writeFileSync(f, readFileSync(f, "utf8").replace("if (o.why)", `fs.appendFileSync(${JSON.stringify(later.at(".herdr/workspaces/acme/specs/order-emails/spec.md"))}, "\\nAnd a receipt.\\n");\nif (o.why)`));
+  later.cmd("start");
+  const s = await later.settle();
+  assert.deepEqual([s.state, s.old], ["ready", true]);
+});
+
+test("switched off while one is made: it's stopped the same way, nothing is deleted, and on again everything is there", MAC, async () => {
+  const { w, s } = await made(TWICE);
+  const before = sum(s.file), settings = readFileSync(w.at(".herdr/settings.jsonc"), "utf8");
+  w.write(".herdr/listen/.player.json", { ws: "acme", id: "acme/order-emails", seconds: s.seconds, at: 3, wrote: 1, playing: false, made_at: s.made_at });
+  const player = () => JSON.parse(spawnSync(NODE, [join(MOD, "bin/herdr-ws-listen"), "player"], { encoding: "utf8", env: w.env }).stdout).player;
+  assert.equal(player().at, 3);
+  w.spec("\nAnd a receipt.\n");
+  w.write("sound.json", { tidy: true });
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("hanging").length));
+  // Half written: says nothing.
+  w.write(".herdr/settings.jsonc", "{ \"experimental\": ");
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal(w.pids("asked-to-end").length, 0);
+  w.write(".herdr/settings.jsonc", { experimental: { specs: true } });
+  await w.quiet("switched off");
+  assert.equal(w.pids("asked-to-end").length, 1);
+  assert.equal(sum(s.file), before);
+  for (const verb of ["show", "start"]) assert.match(w.cmd(verb).error, /Listen is off/, verb);
+  assert.equal(player(), null);
+  w.write(".herdr/settings.jsonc", settings);
+  assert.equal(player().at, 3);
+  const back = w.cmd("show");
+  assert.deepEqual([back.state, back.old, back.script], ["ready", true, s.script]);
+});
+
+// herdr-ws-spec's own delete, run as the person. Its Trash is a folder of this world.
+function deletes(w) {
+  w.write("bin/trash", `#!/bin/sh\nmkdir -p "${w.at("Trash")}" && mv "$1" "${w.at("Trash")}/"\n`);
+  spawnSync("chmod", ["+x", w.at("bin/trash")]);
+  const env = { ...w.env };
+  for (const k of Object.keys(env)) if (/^(HC_|CLAUDE|CODEX|AI_AGENT)/.test(k)) delete env[k];
+  const r = spawnSync(NODE, [join(MOD, "bin/herdr-ws-spec"), "spec", "delete", "acme/order-emails", "--me", "--workspace", "acme", "--json"], { encoding: "utf8", env });
+  const j = JSON.parse(r.stdout);
+  assert.deepEqual([j.ok, j.problems], [true, []], r.stdout + r.stderr);
+}
+const DECLINED = "status: declined";
+
+test("a deleted spec's episode and script go too, and what plays of it ends; a withdrawn one keeps it", MAC, async () => {
+  const { w } = await made();
+  w.write("player", `#!${NODE}\nsetTimeout(() => {}, 30000);\n`);
+  spawnSync("chmod", ["+x", w.at("player")]);
+  Object.assign(w.env, { HERDR_LISTEN_PLAYER: w.at("player"), HERDR_LISTEN_VOLUME: "0" });
+  const playing = w.cmd("play").player;
+  assert.ok(playing.playing && there(playing.pid));
+  w.spec("", "status: declined\nwithdrawn_at: 2026-12-30");
+  assert.ok(existsSync(join(w.dir(), "episode.m4a")), "withdrawn keeps it");
+  deletes(w);
+  assert.ok(!existsSync(w.dir()));
+  assert.ok(!existsSync(w.at(".herdr/listen/.player.json")) && await until(() => !there(playing.pid)));
+});
+
+test("a spec deleted while its episode is made: the job is stopped and the folder goes", MAC, async () => {
+  for (const sound of [null, { tidy: true }, { stubborn: true }]) {
+    const w = world(sound ? { sound } : {});
+    if (!sound) w.write("hold", [0]);
+    w.cmd("start");
+    assert.ok(await until(() => w.pids(sound ? "hanging" : "agents").length));
+    w.spec("", DECLINED);
+    deletes(w);
+    assert.ok(!existsSync(join(w.dir(), "script.json")) && !existsSync(join(w.dir(), "next.json")), "the script goes at once");
+    assert.ok(await until(() => !existsSync(w.dir())), JSON.stringify(sound));
+    await w.quiet("deleted");
+  }
+});
+
+test("a job that's ended from outside leaves no run folder", MAC, async () => {
+  const w = world({ sound: { hangs: true } });
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("hanging").length));
+  assert.equal(w.runs().length, 1);
+  process.kill(JSON.parse(readFileSync(join(w.dir(), ".making/owner.json"), "utf8")).pid, "SIGTERM");
+  assert.ok(await until(() => !w.runs().length && !there(w.pids("hanging")[0])), w.runs().join());
+});
+
+// The browser played, with a moment in it where it waits to be asked to stop.
+const HERE = `const stopHere = () => { fs.writeFileSync(HOMEDIR + "/here", ""); for (let i = 0; i < 200 && !fs.existsSync("stop"); i++) cp.execSync("sleep 0.05"); };
+const refused = (tool = "javascript_tool") => { const p = pre(tool); if (p.permissionDecision !== "deny" || !/tabs_close_mcp|everything is done/.test(p.permissionDecisionReason)) throw new Error("not refused: " + JSON.stringify(p)); };`;
+async function asksToStop(body, { env = {}, settle = 0 } = {}) {
+  const b = played("");
+  const claude = readFileSync(b.w.at("bin/claude"), "utf8").replace('console.log("{}");', `${HERE.replace("HOMEDIR", JSON.stringify(b.w.home))}\n${body}\nfs.writeFileSync(${JSON.stringify(b.w.at("done"))}, "");\nconsole.log("{}");`);
+  writeFileSync(b.w.at("bin/claude"), claude);
+  Object.assign(b.w.env, env);
+  let child = null;
+  const answer = b.run(settle, (c) => { child = c; });
+  assert.ok(await until(() => existsSync(b.w.at("here"))), "it got there");
+  const began = Date.now();
+  child.kill("SIGTERM");
+  const got = await answer;
+  return { ...b, got, took: Date.now() - began, done: existsSync(b.w.at("done")), runs: b.dir("tmp").filter((n) => n.startsWith("herdr-listen-")) };
+}
+const STOPPED = { ok: false, why: "Stopped" };
+
+test("the one in Brave, stopped before Run or while it waits: Run is never pressed, and its tab is closed", MAC, async () => {
+  for (const [name, body] of [
+    ["before Run", 'open(); upTo("blocks", "styles", "run"); stopHere(); refused(); close();'],
+    ["while it waits", 'open(); upTo("blocks", "styles", "run", "wait"); stopHere(); refused(); close();'],
+    ["before there's a tab", 'call("tabs_context_mcp", "No tab group"); stopHere(); refused("tabs_context_mcp");'],
+  ]) {
+    const r = await asksToStop(body);
+    assert.deepEqual([r.got, r.done, r.runs], [STOPPED, true, []], name);
+  }
+});
+
+test("the one in Brave, stopped after Download: this run's file goes to the Trash, and no other", MAC, async () => {
+  const pressed = `${WHOLE} call("javascript_tool", () => { wav(G(57), 40); return said({ ok: true, next: "close" }); }); stopHere(); close();`;
+  const r = await asksToStop(pressed);
+  assert.deepEqual([r.got, r.dir("Downloads"), r.dir("Trash").length, existsSync(r.out)], [STOPPED, [], 1, false]);
+  // Pressed, and the answer never told.
+  const lost = await asksToStop(`${WHOLE} pre("javascript_tool"); wav(G(57), 40); stopHere(); lost("javascript_tool", "Request timed out"); close();`);
+  assert.deepEqual([lost.got, lost.dir("Downloads")], [STOPPED, []]);
+  // Too soon after the press to tell whose it is, when its time is up: it stays.
+  const early = await asksToStop(pressed, { env: { HERDR_LISTEN_STOP_MS: "3000" }, settle: 20000 });
+  assert.deepEqual([early.got.why, early.dir("Downloads").length, early.dir("Trash")], ["Stopped", 1, []]);
+  // No file comes: the tab is closed all the same, within its time.
+  const none = await asksToStop(`${WHOLE} call("javascript_tool", said({ ok: true, next: "close" })); stopHere(); close();`, { env: { HERDR_LISTEN_STOP_MS: "6000" } });
+  assert.deepEqual([none.got, none.done], [STOPPED, true]);
+  // Two that fit: nobody can tell, both stay.
+  const both = await asksToStop(`${WHOLE} call("javascript_tool", () => { wav(G(51), 60); wav(G(57), 40); return said({ ok: true, next: "close" }); }); stopHere(); close();`);
+  assert.deepEqual([both.got, both.dir("Downloads").length, both.dir("Trash")], [STOPPED, 2, []]);
+});
+
+test("the one in Brave, stopped while it gets ready: no agent is started", MAC, async () => {
+  const { w, run } = played("");
+  w.write("bin/pgrep", "#!/bin/sh\nkill -TERM $PPID\nexit 0\n");
+  assert.deepEqual(await run(), STOPPED);
+  assert.ok(!existsSync(w.at("asked.json")));
+});
+
+test("the one in Brave, stopped with a tab it can't close in time: it ends all the same, and says so", MAC, async () => {
+  const r = await asksToStop('open(); upTo("blocks", "styles", "run"); stopHere(); cp.execSync("sleep 20");', { env: { HERDR_LISTEN_STOP_MS: "2000" } });
+  assert.deepEqual([r.got, r.done, r.runs], [{ ...STOPPED, note: "A tab may still be open in Brave." }, false, []]);
+  assert.ok(r.took < 6000, `${r.took} ms`);
+});
+
+test("the one in Brave: 5 minutes of its sound are under 6 MB", MAC, async () => {
+  const { w, out, run } = played(`${WHOLE} call("javascript_tool", () => { wav(G(57), 40, true); return said({ ok: true, next: "close" }); }); close();`);
+  assert.equal((await run()).ok, true);
+  const fiveMinutes = statSync(out).size * (300 / 40);
+  assert.ok(fiveMinutes < 6e6, `${fiveMinutes} bytes`);
+});
+
+test("a voice maker's sound that's too big is refused", MAC, async () => {
+  const w = world();
+  const f = w.at(".herdr/voices/stand-in");
+  // Loud noise as it is, never made small: 16,000 samples of 4 bytes a second.
+  writeFileSync(f, readFileSync(f, "utf8").replace(`cp.execFileSync("afconvert", ["-f", "m4af", "-d", "aac", arg("--script") + ".wav", arg("--out")]);`, `cp.execFileSync("afconvert", ["-f", "WAVE", "-d", "LEI32@16000", arg("--script") + ".wav", arg("--out")]);`));
+  w.cmd("start");
+  const s = await w.settle();
+  assert.equal(s.state, "failed");
+  assert.match(s.why, /too big for its length/);
 });
 });

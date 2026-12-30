@@ -88,7 +88,7 @@ import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styl
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
 import { buildRowLines } from "./buildfacts.js";
-import { LISTEN_EVERY, listenShows, listenArgs, listenBusy, listenRead, listenLine, turnsOf, length, soundIsOf, soundOf, hasPlayer } from "./listenfacts.js";
+import { LISTEN_EVERY, OLD, listenShows, listenArgs, listenBusy, listenRead, listenLine, turnsOf, length, soundIsOf, soundOf, hasPlayer } from "./listenfacts.js";
 import { PLAYER_FILE, SPEED_FILE, listenOn, placeFile, parsed, stateFrom, rateOf, placeAt, movedTo, jumpTo, nextRate, stamp } from "./playfacts.js";
 import { specsDraw, detailDraw, SPECS_CEILING } from "./speclistfacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier, drawnOf } from "./longlistfacts.js";
@@ -267,7 +267,8 @@ export default class Specs extends View {
     this.listenShown = null; // the spec key whose Listen line is on the screen
     this.listenDue = false;  // that line's answer is to be asked
     this.listenAt = 0;       // when a command last started
-    this.listenWant = null;  // { key, id, ws }: Listen pressed, its start not run yet
+    this.listenWant = null;  // { verb: "start" | "stop", key, id, ws }: pressed, not run yet
+    this.listenSaid = null;  // { title, text } of the shown spec when its line was last looked at
     this.listenOpen = new Set(); // spec keys whose script is open
     this.sound = null;       // what plays or is paused (.player.json), as last read
     this.lefts = {};         // spec key -> where its episode was left (its place.json), as last read
@@ -1912,14 +1913,20 @@ export default class Specs extends View {
     return s && listenShows(s) ? s : null;
   }
 
-  // Runs what's due, one command at a time: a pressed start, else show when a spec has just been shown, and every 2 s
-  // the window is seen while its episode is being made.
+  // Runs what's due, one command at a time: a pressed start or stop, else show when a spec has just been shown or says
+  // something else than it did, and every 2 s the window is seen while its episode is being made.
   listenLook(cx) {
-    const s = this.listenSpec(), key = s ? specKey(s) : null;
-    if (key !== this.listenShown) { this.listenShown = key; this.listenDue = Boolean(key); cx.notify(); }
+    const s = this.listenSpec(), key = s ? specKey(s) : null, show = key ? this.specShows[key] : null;
+    const said = show ? { title: show.title, text: show.text } : null;
+    if (key !== this.listenShown) { this.listenShown = key; this.listenDue = Boolean(key); this.listenSaid = said; cx.notify(); }
+    else if (said) {
+      // A spec that changed while its page is open may have made its episode an old one.
+      if (this.listenSaid && (said.title !== this.listenSaid.title || said.text !== this.listenSaid.text)) this.listenDue = true;
+      this.listenSaid = said;
+    }
     if (this.listening) return;
     const want = this.listenWant;
-    if (want) { this.listenWant = null; this.askListen("start", want, cx); return; }
+    if (want) { this.listenWant = null; this.askListen(want.verb, want, cx); return; }
     if (!key || window()?.visible === false) return;
     if (this.listenDue || (listenBusy(this.episodes[key]) && Date.now() - this.listenAt >= LISTEN_EVERY)) this.askListen("show", { key, id: s.id, ws: this.workspace }, cx);
   }
@@ -1937,20 +1944,20 @@ export default class Specs extends View {
       if (gen === this.gen && now && specKey(now) === key) {
         const { answer, error } = listenRead(r);
         if (answer) { this.episodes[key] = answer; this.noteChange(); if (answer.state === "ready") await this.readSound(cx); }
-        // A read that failed keeps the last answer. A refused start says why, then the line is read again.
-        else if (verb === "start") { this.error = error; this.listenDue = true; }
+        // A read that failed keeps the last answer. A refused start or stop says why, then the line is read again.
+        else if (verb !== "show") { this.error = error; this.listenDue = true; }
         cx.notify();
       }
       this.listenLook(cx);
     });
   }
 
-  // A start for this spec is running, or waits for the command that is.
-  starting(key) { return this.listenWant?.key === key || (this.listening?.verb === "start" && this.listening.key === key); }
+  // A start or a stop for this spec is running, or waits for the command that is.
+  pending(verb, key) { return (this.listenWant?.verb === verb && this.listenWant.key === key) || (this.listening?.verb === verb && this.listening.key === key); }
 
-  listenStart(s, cx) {
-    if (this.starting(specKey(s))) return;
-    this.listenWant = { key: specKey(s), id: s.id, ws: this.workspace };
+  listenPress(verb, s, cx) {
+    if (this.pending(verb, specKey(s))) return;
+    this.listenWant = { verb, key: specKey(s), id: s.id, ws: this.workspace };
     this.listenLook(cx);
     cx.notify();
   }
@@ -2077,7 +2084,7 @@ export default class Specs extends View {
 
   listenSig(key) {
     const a = this.listenShown === key ? this.episodes[key] : null;
-    return a ? `${listenBusy(a) ? "made" : a.state},${this.listenOpen.has(key)},${this.soundError ?? ""}` : "";
+    return a ? `${listenBusy(a) ? "made" : a.state},${this.listenOpen.has(key)},${this.soundError ?? ""},${a.old ?? ""},${a.remake?.state ?? ""},${a.stopped ?? ""}` : "";
   }
 
   // The line under the head, and the script under it while it's open. Nothing until the command has answered once.
@@ -2091,37 +2098,57 @@ export default class Specs extends View {
     const player = Boolean(sound) && !sound.error && hasPlayer(sound);
     const B = (id, text, fn, o) => this.button(t, `specs-listen-${id}-${key}`, text, this.guarded(fn), o);
     // A button that starts it: … while its command is on the way, as the head's do.
-    const starting = this.starting(key);
-    const start = (id, text, o = {}) => B(id, starting ? `${text}…` : text, (cx) => this.listenStart(s, cx), { ...o, act: true, widths: [text, `${text}…`] });
+    const starting = this.pending("start", key);
+    const start = (id, text, o = {}) => B(id, starting ? `${text}…` : text, (cx) => this.listenPress("start", s, cx), { ...o, act: true, widths: [text, `${text}…`] });
+    // Pressed, Stop says so at once: the line has no button until it's over.
+    if (line.stop && this.pending("stop", key)) line = { text: "Stopping…" };
+    const stop = () => B("stop", "Stop", (cx) => this.listenPress("stop", s, cx), { quiet: true });
     const open = this.listenOpen.has(key) && line.script;
     const script = () => B("script", open ? "Hide script" : "Read script", (cx) => this.listenScript(key, cx), { quiet: true, widths: ["Read script", "Hide script"] });
     const words = () => div().flex_1().min_w(0).text_size(12.5).line_height("14px");
-    const out = [];
+    // What didn't work out: a title in the warning colour, and under it what to do.
+    const why = (x) => v_flex().id(`specs-listen-why-${key}`).flex_1().min_w(0).gap(1).when(Boolean(x.tip), (el) => el.tooltip(x.tip))
+      .child(div().text_size(12.5).line_height("17px").font_medium().text_color(t.working).child(x.title))
+      .when(Boolean(x.under), (el) => el.child(div().text_size(12).line_height("16px").text_color(t.muted).child(x.under)));
+    const muted = (text) => div().text_size(12).line_height("16px").text_color(t.muted).child(text);
+    // Where the script of a new one goes, in the voice maker's own words, is beside the button that sends it.
+    const again = () => start("again", "Make a new one");
+    const out = [], under = [];
     if (line.listen) out.push(start("start", "Listen", { icon: "mods/ws-specs/listen.svg" }), words().text_color(t.muted).child(line.text));
     else if (line.step) out.push(
       h_flex().w(58).gap(3).flex_none().children([1, 2, 3].map((n) => {
         const bar = div().flex_1().h(4).rounded(2).bg(n < line.step ? t.muted : n === line.step ? t.accent : t.input);
         return n === line.step ? bar.loop("opacity", { from: 0.4, to: 1, period: 1500 }) : bar;
       })),
-      h_flex().flex_1().min_w(0).gap(5).text_size(12.5).child(div().min_w(0).truncate().child(line.text)).child(div().flex_none().text_color(t.muted).child(line.of)));
-    else if (player) out.push(...this.playerParts(t, s, key, a, sound, line.note), ...(line.script ? [script()] : []));
-    else if (line.play) out.push(
-      this.playButton(t, s, key, a, sound),
-      h_flex().flex_1().min_w(0).gap(5).text_size(12.5)
-        .when(Boolean(line.length), (el) => el.child(div().flex_none().font_medium().child(line.length)))
-        .when(Boolean(line.made), (el) => el.child(div().min_w(0).truncate().text_color(t.muted).child(line.length ? `· ${line.made}` : line.made)))
-        .when(Boolean(line.note), (el) => el.child(div().id(`specs-listen-note-${key}`).flex_1().min_w(0).truncate().text_color(t.working).tooltip(line.note).child(`· ${line.note}`))),
-      ...(line.script ? [script()] : []));
-    else if (line.title) out.push(
-      v_flex().id(`specs-listen-why-${key}`).flex_1().min_w(0).gap(1).when(Boolean(line.tip), (el) => el.tooltip(line.tip))
-        .child(div().text_size(12.5).line_height("17px").font_medium().text_color(t.working).child(line.title))
-        .when(Boolean(line.under), (el) => el.child(div().text_size(12).line_height("16px").text_color(t.muted).child(line.under))),
-      ...(line.script ? [script()] : []), start("again", line.again));
-    else out.push(words().text_color(t.muted).child(line.text));
+      h_flex().flex_1().min_w(0).gap(5).text_size(12.5).child(div().min_w(0).truncate().child(line.text)).child(div().flex_none().text_color(t.muted).child(line.of)),
+      stop());
+    else if (line.play) {
+      if (player) out.push(...this.playerParts(t, s, key, a, sound, line.note), ...(line.script ? [script()] : []));
+      else out.push(
+        this.playButton(t, s, key, a, sound),
+        v_flex().flex_1().min_w(0).gap(1)
+          .child(h_flex().min_w(0).gap(5).text_size(12.5)
+            .when(Boolean(line.length), (el) => el.child(div().flex_none().font_medium().child(line.length)))
+            .when(Boolean(line.made), (el) => el.child(div().min_w(0).truncate().text_color(line.old ? t.working : t.muted).child(line.length ? `· ${line.made}` : line.made)))
+            .when(Boolean(line.note), (el) => el.child(div().id(`specs-listen-note-${key}`).flex_1().min_w(0).truncate().text_color(t.working).tooltip(line.note).child(`· ${line.note}`))))
+          .when(Boolean(line.old && !line.remake && line.about), (el) => el.child(muted(line.about))),
+        ...(line.script ? [script()] : []), ...(line.old && !line.remake ? [again()] : []));
+      // The player stays as it is, and what's wrong with a new one, or with this one's age, has a line of its own.
+      if (line.remake) under.push(why(line.remake), start("again", line.remake.again));
+      else if (line.old && player) under.push(
+        v_flex().flex_1().min_w(0).gap(1)
+          .child(div().text_size(12.5).line_height("17px").text_color(t.working).child(`${OLD[0].toUpperCase()}${OLD.slice(1)}`))
+          .when(Boolean(line.about), (el) => el.child(muted(line.about))),
+        again());
+    } else if (line.title) out.push(why(line), ...(line.script ? [script()] : []), start("again", line.again));
+    else out.push(words().text_color(t.muted).child(line.text), ...(line.stop ? [stop()] : []));
     // Unpinned, nothing draws a line between the head and this one.
     const top = !this.roomToPin();
-    const rows = [h_flex().id(`specs-listen-${key}`).flex_none().min_h(43).py(7).gap(player ? 8 : 10).items_center().border_b(1).border_color(t.border)
-      .when(top, (el) => el.mt(14).border_t(1)).when(this.dw > 0, (el) => el.w(this.dw)).children(out)];
+    const row = (id, children) => h_flex().id(id).flex_none().min_h(43).py(7).items_center().border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw)).children(children);
+    const extra = under.length || line.after;
+    const rows = [row(`specs-listen-${key}`, out).gap(player ? 8 : 10).when(!extra, (el) => el.border_b(1)).when(top, (el) => el.mt(14).border_t(1))];
+    if (under.length) rows.push(row(`specs-listen-under-${key}`, under).gap(10).when(!line.after, (el) => el.border_b(1)));
+    if (line.after) rows.push(div().id(`specs-listen-after-${key}`).flex_none().pb(8).border_b(1).border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw)).child(muted(line.after)));
     if (open) rows.push(v_flex().flex_none().pt(12).pb(3).border_b(1).border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw))
       .children(turnsOf(a).map((turn) => h_flex().flex_none().gap(12).pb(9).items_start()
         .child(div().w(62).flex_none().text_size(12).line_height("19px").text_color(t.dim).child(String(turn.who ?? "")))
