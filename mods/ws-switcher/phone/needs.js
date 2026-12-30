@@ -182,7 +182,7 @@ export class Needs {
     const began = (x) => Math.max(x.at ?? 0, [...sessions.by.values()].flat().find((s) => s.id === runOf(x)?.terminal)?.since ?? 0);
     const blocked = here(bell.blocked.filter((x) => x.kind === "run" && !waiting.has(runOf(x)?.terminal)));
     const all = { allow: here(bell.allow), prs: here(bell.prs) }, v = this.away.view(all, on, listAt), allow = v.shown.allow, hidden = all.allow.filter((x) => !allow.includes(x));
-    const ranOf = (list) => list.map((x) => { const r = runOf(x), a = x.bell?.allow; return { key: x.key, status: x.status, runId: r?.id ?? null, terminal: r?.terminal ?? null, times: r?.times ?? null, first: r?.first ?? (r?.times > 1 ? null : r?.at ?? null), ws: x.workspace, name: x.name, since: x.at ?? null, ...(a && { thing: `allow:${a.name}:${a.part}` }) }; });
+    const ranOf = (list) => list.map((x) => { const r = runOf(x), a = x.bell?.allow, asked = x.bell?.asked ?? null; return { key: x.key, status: x.status, runId: r?.id ?? null, terminal: r?.terminal ?? null, times: r?.times ?? (asked === null ? null : 1), first: asked ?? r?.first ?? (r?.times > 1 ? null : r?.at ?? null), ws: x.workspace, name: x.name, since: x.at ?? null, ...(a && { thing: `allow:${a.name}:${a.part}` }) }; });
     const waitingFor = (list) => ranOf(list.map((x) => ({ ...x, status: "waiting" })));
     return { blocked, allow, prs: v.shown.prs, ran: [...ranOf(blocked), ...waitingFor(allow)], runs: mine, all, off: { ran: waitingFor(hidden) }, began, runOf, listAt };
   }

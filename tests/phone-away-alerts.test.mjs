@@ -73,6 +73,22 @@ describe("what's put away and the alerts", { skip: process.platform === "win32" 
     await until(() => w.rings().length === rung + 2);
   });
 
+  test("a check nobody allowed rings as it's asked about, and not again when it comes due", async (t) => {
+    const w = await world(), { d } = w, file = `${d.h}/.herdr/runner/state.json`, was = JSON.parse(fs.readFileSync(file, "utf8")), askedAt = Date.now();
+    t.after(w.end);
+    const later = { name: "monthly", check: "test -f made", allowed: false, checkAllowed: false, scriptAllowed: true, enabled: true, askedAt };
+    const wrote = (runs, one = later) => put(file, { ...was, automationsAt: Date.now(), automations: { acme: [...was.automations.acme, one] }, runs: [...runs, ...was.runs] });
+    wrote([]);
+    await until(() => w.rings().length === 1);
+    assert.ok(w.names().includes("monthly"), w.names().join());
+    wrote([{ id: "r9", ws: "acme", name: "monthly", status: "waiting", check: true, times: 1, at: Date.now(), cmd: later.check }]);
+    await wait(2500);
+    assert.equal(w.rings().length, 1, "it came due: the same one");
+    // Another line in its file is asked about anew.
+    wrote([], { ...later, check: "test -f other", askedAt: askedAt + 5000 });
+    await until(() => w.rings().length === 2);
+  });
+
   test("an archived workspace's later things don't ring, and stand without a ring once brought back", async (t) => {
     const w = await world(), { d } = w;
     t.after(w.end);

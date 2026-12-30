@@ -86,7 +86,7 @@
 // meta.json is looked at again every few seconds.
 //
 // Published (shared), for the ws-automations screen:
-//   workspaces.automations       { <workspace>: [automation, …] }, each with `next`:
+//   workspaces.automations       { <workspace>: [automation, …] }, each with `next` and `askedAt` (waitsSince()):
 //                                its own (scope "workspace"), then the global ones it
 //                                doesn't replace (scope "global"; `enabled` is for
 //                                that workspace, `everywhere` is the file's). One with `once: true`
@@ -473,7 +473,7 @@ export class Runner {
     this.convAsked = new Set(); // run ids whose conversation has been looked up
     this.state = {
       last: {}, base: {}, seen: 0, runs: [], github: {}, printed: {}, allowed: {}, asked: {}, spaces: {},
-      allowedScripts: {}, askedScripts: {}, githubReview: {}, githubMerged: {}, githubCi: {}, githubLabeled: {},
+      allowedScripts: {}, askedScripts: {}, askedAt: {}, githubReview: {}, githubMerged: {}, githubCi: {}, githubLabeled: {},
       ranOnce: {}, // <ws>/<name> of a `once: true` one that ran and turned itself off: { at: its run's, set: when it was noted }
     };
     this.fileTurns = new Map(); // an automation's file -> the last change waiting to be made to it (inTurn())
@@ -620,6 +620,14 @@ export class Runner {
   // Its script may run: it isn't a shell automation, or you allowed the script as it's written now.
   allowedScript(ws, a) { return a.run !== "shell" || this.state.allowedScripts[this.akey(ws, a)] === a.body; }
   allowed(ws, a) { return this.checkAllowed(ws, a) && this.allowedScript(ws, a); }
+  // Since when what waits here to be allowed has been asked about (ask()), or null: allowed, or first seen a moment
+  // ago, when the screen's own Save may still allow it. With it the automation is a row in the bell and Needs you,
+  // also before it has ever been due (notif.js buildItems).
+  waitsSince(ws, a) {
+    const k = this.akey(ws, a), s = this.state;
+    const asked = (!this.checkAllowed(ws, a) && s.asked[k] === a.check) || (!this.allowedScript(ws, a) && s.askedScripts[k] === a.body);
+    return asked ? s.askedAt[k] ?? null : null;
+  }
   // An allow from the screen (Create, Save, Allow this check or script) or the inbox:
   // { workspace, name, check?, script? }, each the text as it's written now. True when it took one.
   allow(ask) {
@@ -1017,7 +1025,7 @@ export class Runner {
     this.cx = cx;
     if (!this.restored) {
       this.state = { ...this.state, ...((await this.store.read()) ?? {}) };
-      for (const k of ["allowedScripts", "askedScripts", "githubReview", "githubMerged", "githubCi", "githubLabeled", "ranOnce"]) this.state[k] ??= {};
+      for (const k of ["allowedScripts", "askedScripts", "askedAt", "githubReview", "githubMerged", "githubCi", "githubLabeled", "ranOnce"]) this.state[k] ??= {};
       this.restored = true;
       // What was waiting or running when the last runner stopped doesn't carry on: its queue and
       // its scripts went with it.
@@ -1127,6 +1135,9 @@ export class Runner {
       if (gone.length) { this.state.runs = this.state.runs.filter((r) => there.has(r.ws)); this.dropLogs(gone.map((r) => r.logFile)); }
       for (const map of [this.state.last, this.state.base, this.state.allowed, this.state.asked, this.state.allowedScripts, this.state.askedScripts]) for (const k of Object.keys(map)) if (!k.startsWith("*/") && !there.has(k.split("/")[0])) delete map[k];
     }
+    // When it was asked goes with having asked; one asked before that was noted counts from now.
+    for (const k of Object.keys(this.state.askedAt)) if (!(k in this.state.asked) && !(k in this.state.askedScripts)) delete this.state.askedAt[k];
+    for (const k of [...Object.keys(this.state.asked), ...Object.keys(this.state.askedScripts)]) this.state.askedAt[k] ??= now;
     if (this.logsSwept === false) { this.logsSwept = true; await this.sweepLogs(now); }
     const gate = this.gate(now);
     // Off, or just back on: what came due meanwhile doesn't run late.
@@ -1232,13 +1243,13 @@ export class Runner {
       const def = this.def(ws);
       out[ws] = autos.map((a) => ({
         ...a, next: this.next(ws, a, now), allowed: this.allowed(ws, a),
-        checkAllowed: this.checkAllowed(ws, a), scriptAllowed: this.allowedScript(ws, a),
+        checkAllowed: this.checkAllowed(ws, a), scriptAllowed: this.allowedScript(ws, a), askedAt: this.waitsSince(ws, a),
         warning: this.warningOf(ws, a, def),
         ...(a.once && !a.enabled && this.state.ranOnce[`${ws}/${a.name}`] ? { ranOnce: this.state.ranOnce[`${ws}/${a.name}`].at } : {}),
       }));
     }
     if (JSON.stringify(out) !== JSON.stringify(shared("workspaces.automations") ?? null)) setShared("workspaces.automations", out);
-    const globals = this.globals.map((a) => ({ ...a, allowed: this.allowed("*", a), checkAllowed: this.checkAllowed("*", a), scriptAllowed: this.allowedScript("*", a) }));
+    const globals = this.globals.map((a) => ({ ...a, allowed: this.allowed("*", a), checkAllowed: this.checkAllowed("*", a), scriptAllowed: this.allowedScript("*", a), askedAt: this.waitsSince("*", a) }));
     if (JSON.stringify(globals) !== JSON.stringify(shared("workspaces.automations.global") ?? null)) setShared("workspaces.automations.global", globals);
     if (JSON.stringify(this.state.runs) !== JSON.stringify(shared("workspaces.automation.runs") ?? null)) setShared("workspaces.automation.runs", this.state.runs);
     // When this one wrote them (putawayfacts.js listTimes): after its load, and whenever what it has is another. Not
@@ -1259,7 +1270,9 @@ export class Runner {
       const [ws, a] = autoOf(k);
       if (!a || a.check !== u.check || this.checkAllowed(ws, a) || this.state.asked[k] === a.check) continue;
       this.state.asked[k] = a.check;
+      this.state.askedAt[k] = now;
       this.save();
+      this.publish();
       notify({
         title: `Allow ${a.name}'s check?`,
         body: `In ${where(ws)}. Before each start, Herdr would run: ${cut(a.check)}. It doesn't start until you allow that in Automations.`,
@@ -1272,7 +1285,9 @@ export class Runner {
       const [ws, a] = autoOf(k);
       if (!a || a.run !== "shell" || a.body !== u.script || this.allowedScript(ws, a) || this.state.askedScripts[k] === a.body) continue;
       this.state.askedScripts[k] = a.body;
+      this.state.askedAt[k] = now;
       this.save();
+      this.publish();
       notify({
         title: `Allow ${a.name}'s script?`,
         body: `In ${where(ws)}. It runs this ${shellOf(a)} script, with no agent: ${cut(a.body.replace(/\s*\n\s*/g, "; "))}. It doesn't run until you allow it in Automations.`,
