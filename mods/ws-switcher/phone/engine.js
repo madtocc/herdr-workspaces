@@ -248,10 +248,11 @@ export class Engine {
     });
     c.s.on("error", () => {});
     c.s.on("close", () => { if (!c.over) this.lost("not-running"); });
-    c.call = (method, params = {}) => new Promise((ok, no) => {
+    // at(result): at once, before the next line is read. What waits for the promise comes behind all that arrived with the answer.
+    c.call = (method, params = {}, at = () => {}) => new Promise((ok, no) => {
       if (!ASKS.includes(method)) throw new Error(`${method} isn't asked from here`);
       const id = ++c.n, t = setTimeout(() => { if (c.calls.delete(id)) no(new Error(`no answer to ${method}`)); }, 10000);
-      c.calls.set(id, { ok: (r) => { clearTimeout(t); ok(r); }, no: (e) => { clearTimeout(t); no(e); } });
+      c.calls.set(id, { ok: (r) => { clearTimeout(t); try { at(r); } catch (e) { return no(e); } ok(r); }, no: (e) => { clearTimeout(t); no(e); } });
       c.s.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
     return c;
@@ -271,9 +272,9 @@ export class Engine {
         this.hear = { ...hear, calls: new Map(), s: { destroy() {} } }; // tried again when it's silent for long
         return this.set("unknown");
       }
-      const first = await hear.call("events.subscribe", {});
+      // Its changes follow on this very line, so the list is taken before them, or it'd be laid over what's newer.
+      await hear.call("events.subscribe", {}, (first) => this.take(first?.terminals));
       if (this.hear !== hear) return;
-      this.take(first?.terminals);
       this.ask = this.dial(path);
       await this.ask.call("hello", {});
       await this.readSpaces();
