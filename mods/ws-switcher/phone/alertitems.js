@@ -51,6 +51,8 @@ export class AlertItems {
       else if (x.kind === "agent") { const r = records.get(nameOf(x.id, x.made)), is = r?.state === "error" ? "failed" : r?.state === "asks" || x.ask ? "asks" : null; if (is && r) items.push(this.agent(item, "asks", is, x, r, is === "failed" ? String(r.since) : null, r.ask === "trust")); }
       else items.push(paper(x));
     }
+    // An agent's one-time read, under the switch for questions. No word of what it would read is in it.
+    for (const r of this.reads.shows?.list(on) ?? []) if (r.state === "pending") items.push(item("asks", "agent", "asks", { ws: r.ws, id: r.id, title: this.reads.shows.who(r), since: r.at }, { key: `read ${r.ws}/${r.id}`, to: { kind: "read", ws: r.ws, read: r.id } }));
     for (const x of off) hidden.push(paper(x));
     for (const x of ran) { const one = run(x); if (one) items.push(one); }
     for (const x of offBell.ran) { const one = run(x); if (one) hidden.push(one); }

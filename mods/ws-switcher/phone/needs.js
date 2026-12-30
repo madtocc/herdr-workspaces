@@ -204,6 +204,7 @@ export class Needs {
         prs: named(bell.prs, (x) => ({ title: short(x.title || x.card, 160), number: Number.isInteger(x.number) ? x.number : null, url: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(x.url ?? "") ? x.url : null, why: short(x.reason, 80), ...this.mark("prs", x) })),
         try: { n: Object.values(tries).reduce((a, b) => a + b, 0), ws: tries },
       },
+      reads: this.reads.shows?.rows(on) ?? [],
       away: { n: v.hidden.count, ...(v.state.broken && { broken: true }), ...((v.hidden.things.length || v.hidden.workspaces.length) && { some: true }), sum: hex(JSON.stringify(underHidden(v))), ws: awayWs },
     };
   }

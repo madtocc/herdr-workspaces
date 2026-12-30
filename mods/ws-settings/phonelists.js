@@ -190,7 +190,9 @@ const STARTED = {
 };
 // A workspace that was made. how: its folder's name; the workspace's own isn't there.
 const madeWords = ({ how }) => (text(how) ? `Made a workspace, in ${how}` : null);
-const otherWords = ({ what, on, how }) => (what === "workspace" ? madeWords({ how }) : text(on) ? of(STARTED, what)?.(on, how) ?? null : null);
+// An agent's one-time read that was allowed or refused. on: the read in words, with the limit it was allowed with; item: the account's name.
+const readWords = ({ on, item, how }) => (text(on) ? `${how === "deny" ? "Said no to reading" : "Allowed reading"} ${on}${how !== "deny" && text(item) ? `, with ${item}` : ""}` : null);
+const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? of(STARTED, what)?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };

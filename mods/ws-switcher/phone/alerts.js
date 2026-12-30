@@ -43,7 +43,8 @@ const within = (promise, ms, late = null) => { let t; return Promise.race([promi
 const said = (e) => e?.code ?? e?.name ?? "?"; // never an error's own text: it may quote what it was about
 const isBool = (x) => typeof x === "boolean";
 const keyOf = (id, made) => `agent ${id} ${made}`;
-const asksOf = (x) => x.what === "agent" && x.is === "asks"; // it has words on a screen
+const isSession = (x) => x.what === "agent" && x.to.kind === "session"; // and not what an agent asks for in a file (readshow.js)
+const asksOf = (x) => isSession(x) && x.is === "asks"; // it has words on a screen
 
 // Not found, and its workspace's list isn't read yet: that isn't "gone".
 const unreadIn = (now, x) => x.kind === "specs" && now.unread.includes(x.ws);
@@ -408,13 +409,13 @@ export class Alerts {
     const { gate, engine, sessions } = this.reads;
     for (let i = 0; i < 5; i++) {
       if (engine.state !== "running") return null;
-      const now = this.found(), on = new Set(gate.look().on.map((w) => w.id)), at = this.items.map((x) => (x.what === "agent" && on.has(x.ws) ? sessions.at(x.to.session, x.to.made) : null));
+      const now = this.found(), on = new Set(gate.look().on.map((w) => w.id)), at = this.items.map((x) => (isSession(x) && on.has(x.ws) ? sessions.at(x.to.session, x.to.made) : null));
       if (now && !at.includes(undefined)) {
         const is = new Map(now.items.map((x) => [x.key, x]));
         return this.items.flatMap((x, n) => {
           const y = is.get(x.key);
           if (!y && on.has(x.ws) && unreadIn(now, x)) return [x];
-          if (!y || y.ws !== x.ws || y.is !== x.is || (x.what === "agent" && at[n]?.ws !== x.ws)) return [];
+          if (!y || y.ws !== x.ws || y.is !== x.is || (isSession(x) && at[n]?.ws !== x.ws)) return [];
           // It asks something else by now: the words would be wrong, and the next round has the new ones.
           return [{ ...y, k: x.k, v: x.v, ...(x.ask && y.stamp === x.stamp && { ask: x.ask }) }];
         });
