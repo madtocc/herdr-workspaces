@@ -6,7 +6,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
-import { ANN, MAC, StandIn, home, mac, number, sha, until } from "./phone-start-world.mjs";
+import { ANN, MAC, StandIn, home, mac, number, sha, sure, until } from "./phone-start-world.mjs";
 import { GoesOn } from "../mods/ws-switcher/phone/goeson.js";
 import { CardStarts } from "../mods/ws-switcher/phone/cardstarts.js";
 import { SpecStarts } from "../mods/ws-switcher/phone/specstart.js";
@@ -47,7 +47,7 @@ export async function world({ before = () => {}, ...o } = {}) {
     async begin(more = {}) { w.m = part(h, { ...o, ...more }); w.l = w.m.line(); await until(() => w.m.reads.engine.state === "running"); return w; },
     page: (args = {}, line = w.l, phone = ANN) => until(async () => { const r = await w.m.ask(line, "spec_starts", args, phone); return r.state !== "reading" && r; }, 60000),
     // is(page): what it has to say before it's gone by, where a busy Mac may say less for a moment.
-    async asks(idea, { place, sig, phone = ANN, is = () => true, ...more } = {}) { const p = partsFor(await until(async () => { const r = await w.page(place ? { place } : {}, w.l, phone); return is(r) && r; }, 60000), idea, { phone: phone.id, ...more }); return { n: p.n, text: messageOf(p).toString("base64"), task: idea, ...(sig && { sig }) }; },
+    async asks(idea, { place, sig, phone = ANN, is = () => true, ...more } = {}) { const p = partsFor(await until(async () => { const r = await sure(() => w.page(place ? { place } : {}, w.l, phone), (r) => r.who?.asks); return is(r) && r; }, 60000), idea, { phone: phone.id, ...more }); return { n: p.n, text: messageOf(p).toString("base64"), task: idea, ...(sig && { sig }) }; },
     send: ({ n: _n, ...a }, line = w.l, phone = ANN) => w.m.ask(line, "start", a, phone),
     // "busy" is a file that wasn't read within two seconds, as when this program stood still, and nothing was begun: the person presses again on the same page.
     async presses(a, line = w.l, phone = ANN) {
@@ -59,6 +59,8 @@ export async function world({ before = () => {}, ...o } = {}) {
       }
     },
     starts: async (idea, more) => w.presses(await w.asks(idea, more), w.l, more?.phone),
+    // What's said once it's over: a busy Mac says "running" first.
+    async ends(idea, more) { const { n, r } = await w.starts(idea, more); return r.is === "running" ? w.end(n) : r; },
     did: (n) => w.m.ask(w.m.line(), "start_did", { act: n }),
     end: (n, on = ["running"]) => until(async () => { const r = await w.did(n); return !on.includes(r.is) && r; }, 20000),
     // What the agent of a start got: its command as the window would have it, the launcher's own flags for the task and the preset's text taken out.

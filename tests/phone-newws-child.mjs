@@ -67,11 +67,11 @@ export function world({ workspaces, folders = [], off = [], ...more }) {
 
 // Whatever changes something on the disk, by the name of its function, tells `told(what, where)` first when it's `before`, else right after.
 export function watching(told, before = false) {
-  const was = {}, back = () => Object.assign(fs, was), others = new Set(); // what the conversations' list writes by itself comes at any moment
+  const was = {}, back = () => Object.assign(fs, was), others = new Set(); // what the conversations' list writes by itself, its folder too, comes at any moment
   for (const n of ["mkdirSync", "rmdirSync", "unlinkSync", "rmSync", "renameSync", "linkSync", "writeFileSync", "writeSync", "openSync"]) {
     was[n] = fs[n];
     fs[n] = (at, ...a) => {
-      if ((typeof at === "string" && at.includes("/phone/history/")) || others.has(at)) { const r = was[n](at, ...a); if (n === "openSync") others.add(r); return r; }
+      if ((typeof at === "string" && /\/phone\/history(\/|$)/.test(at)) || others.has(at)) { const r = was[n](at, ...a); if (n === "openSync") others.add(r); return r; }
       const makes = n !== "openSync" || a[0] === "wx" || (typeof a[0] === "number" && (a[0] & fs.constants.O_CREAT) !== 0);
       if (makes && before) told(n, at, a[0]);
       const r = was[n](at, ...a);

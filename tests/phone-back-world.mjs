@@ -2,7 +2,7 @@
 // with an empty line for messages, as Claude Code draws it; a card; and the Mac's part with Lives and Backs, as worker.js puts them together.
 import fs from "node:fs";
 import path from "node:path";
-import { ANN, StandIn, frame, home, mac, number, sha, until } from "./phone-start-world.mjs";
+import { ANN, StandIn, TIMES as STARTS, frame, home, mac, number, sha, until } from "./phone-start-world.mjs";
 import { Backs } from "../mods/ws-switcher/phone/back.js";
 import { CardPut } from "../mods/ws-switcher/phone/cardput.js";
 import { CardStarts } from "../mods/ws-switcher/phone/cardstarts.js";
@@ -67,7 +67,7 @@ export class Streams extends StandIn {
 // The Mac's part on a home. w: { unread }: its switches can't be read.
 export function part(h, w = {}) {
   try { for (const [pid, t] of JSON.parse(fs.readFileSync(`${h}/fronts.json`, "utf8"))) if (!fronts.has(pid)) fronts.set(pid, t); } catch {}
-  const m = mac(h), sock = `${h}/e.sock`, refuses = (id) => m.shut.get(id) ?? null, fits = { look() {}, stop() {}, off() {}, has: () => false, hold: async () => {}, release: async () => {} };
+  const m = mac(h, { times: { ...STARTS, answer: 20000 } }), sock = `${h}/e.sock`, refuses = (id) => m.shut.get(id) ?? null, fits = { look() {}, stop() {}, off() {}, has: () => false, hold: async () => {}, release: async () => {} };
   const { options } = m.reads.gate;
   m.reads.gate.options = () => (w.unread ? { ...options(), off: null } : options());
   const lives = new Lives({ gate: m.reads.gate, socket: () => sock, refuses, typing: () => ({ ok: true }), colorsFile: `${h}/colors.json`, fits, chat: m.reads.chatlive, reports: (s) => m.reads.engine.reports(s), questions: (s) => m.reads.engine.questions(s) });

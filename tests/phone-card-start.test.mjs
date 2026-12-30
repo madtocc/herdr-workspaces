@@ -17,7 +17,7 @@ const child = (w, point, text) => new Promise((done) => { const c = spawn(proces
 
 describe("a card started from a phone", { concurrency: 4 }, () => {
 test("a worktree, its script, the agent and the card: each once, in that order", async () => {
-  const w = await world({}, (w) => w.script(`echo "$HERDR_BRANCH $PWD" >> "$HOME/script.log"; until [ -e "$HOME/go-on" ]; do sleep 0.05; done`)), a = await w.asks();
+  const w = await world({ times: { answer: 2000 } }, (w) => w.script(`echo "$HERDR_BRANCH $PWD" >> "$HOME/script.log"; until [ -e "$HOME/go-on" ]; do sleep 0.05; done`)), a = await w.asks();
   w.e.on("run", () => { w.atRun = { ran: w.ran().length, owed: w.owed().length, file: w.text(), step: w.m.file().trim().split("\n").at(-1), lock: fs.readFileSync(`${w.h}/.herdr/starting/acme/ACM-14`, "utf8").split("\n") }; });
   // The script goes on once the test lets it, so no answer hangs on how fast this Mac is.
   const r = await w.send(a), at = await until(async () => { const x = await w.did(a.n); return x.step === "setup" && x; }, 15000);
@@ -201,8 +201,8 @@ for (const [point, never, ran] of [["before tree", null, 1], ["after tree", "tre
   await w.m.ends();
   assert.equal(await child(w, point, a.text), "SIGKILL");
   await w.begin();
-  const first = point === "in script" ? await w.send(await w.asks({ way: "folder" })) : null;
-  if (first) assert.deepEqual([first.why, first.held.starting?.step], ["held", "setup"], "it runs on, and nothing starts beside it");
+  const first = point === "in script" ? await w.pressed({ way: "folder" }) : null;
+  if (first) assert.deepEqual([first.why, first.held?.starting?.step], ["held", "setup"], "it runs on, and nothing starts beside it");
   if (first) { const now = await w.did(a.n); assert.deepEqual([now.is, now.step], ["running", "setup"]); put(`${w.h}/go`, ""); await until(() => w.who() === null, 9000); }
   const r = await w.did(a.n);
   if (never === null) assert.deepEqual(r, { is: "never" });
@@ -212,9 +212,8 @@ for (const [point, never, ran] of [["before tree", null, 1], ["after tree", "tre
   if (never === "" || never === "in") return assert.ok(w.e.runs.length <= 1);
   assert.equal(w.e.runs.length, 0);
   await until(() => w.who() === null, 9000);
-  const b = await w.asks();
-  await w.send(b);
-  assert.equal((await w.end(b.n)).is, "in");
+  const b = await w.pressed();
+  assert.deepEqual([b.is, b.why], ["in", undefined]);
   assert.deepEqual([w.e.runs.length, w.ran()], [1, Array(ran).fill("ran")]);
   await until(() => w.field("terminal")); // it's written behind the answer
 });
