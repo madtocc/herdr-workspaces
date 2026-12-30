@@ -506,7 +506,8 @@ function cardOf(file, e) {
 // features (Settings > Features; a missing key is on). Each item:
 //   { id, group: "needs"|"updates", tone, title, detail, ws, wsName, wsColor, place, at, unread, pinned,
 //     gone, goneNote, fallbackLabel, target, allow?, reply?, investigate?, hand?, handNote? }
-// allow (a check or a script nobody allowed): { ws, name, part, text, shell, folder } (allowOf); reply (an
+// allow (a check or a script nobody allowed): { ws, name, part, text, shell, folder } (allowOf), with asked: since when
+// the runner has asked about it (null when an older one didn't say); reply (an
 // agent waiting on you): { address, name } (replyOf). The list opens either in place on its row.
 // investigate (a run that ended badly: failed, timed out, no outcome, its check failed; its tab closed):
 // { ws, runId }, for its Investigate button (a reviewer told about the run, started by the switcher).
@@ -550,6 +551,16 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       if (!newestEnded.has(k) || (newestEnded.get(k).at ?? 0) < (r.at ?? 0)) newestEnded.set(k, r);
     }
     const once = new Set(); // a global automation's row said once for every workspace
+    const rowed = new Set(); // what waits to be allowed and has its row from its newest run ("*/<name>": a global one)
+    // A check or a script nobody allowed. allow: what the row's Allow would allow, as the runner's record has it
+    // now (allowOf). A shell automation's script (made outside Herdr, or changed on disk) goes before its check.
+    const allowRow = (a, { ws, id, at, cmd }) => {
+      const global = a.scope === "global", script = a.scriptAllowed === false;
+      return { id, group: "needs", tone: "blocked", title: script ? `Allow ${a.name}'s script?` : `Allow ${a.name}'s check?`,
+        detail: script ? "Added outside Herdr · waiting for approval" : `${a.check ?? cmd ?? ""} · waiting for approval`,
+        ...(global ? { ws: null, wsName: "", wsColor: null, place: "Every workspace · Automations" } : { ...wsInfo(ws), place: "Automations" }),
+        at, asked: a.askedAt ?? null, target: { kind: "automation", ws: global ? "*" : ws, name: a.name }, allow: allowOf(a, { ws, def: defOf(ws), global, script }) };
+    };
     for (const r of runs ?? []) {
       if (!r || typeof r !== "object") continue;
       const a = ((automations ?? {})[r.ws] ?? []).find((x) => x.name === r.name) ?? null;
@@ -628,14 +639,10 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       const everyGo = global ? { kind: "automation", ws: "*", name: r.name } : auto;
       if (r.status === "waiting" && a.allowed !== true) {
         if (global) { if (once.has(`waiting/${r.name}`)) continue; once.add(`waiting/${r.name}`); }
-        // A shell automation's script nobody allowed (made outside Herdr, or changed on disk) before its check.
-        const script = a.scriptAllowed === false;
+        rowed.add(`${global ? "*" : r.ws}/${r.name}`);
         // Each wait is a row of its own, so a closed one comes back at the next: one workspace's by its
         // run id, an every-workspace one's by its entry's minute (as a miss's).
-        // allow: what the row's Allow would allow, as the runner's record has it now (allowOf).
-        add({ id: global ? `run:*/${r.name}:waiting:${Math.floor((r.at ?? 0) / 60e3)}` : `run:${r.id}`, group: "needs", tone: "blocked", title: script ? `Allow ${r.name}'s script?` : `Allow ${r.name}'s check?`,
-          detail: script ? "Added outside Herdr · waiting for approval" : `${a.check ?? r.cmd ?? ""} · waiting for approval`, ...every, at: r.at ?? now, target: everyGo,
-          allow: allowOf(a, { ws: r.ws, def: defOf(r.ws), global, script }) });
+        add(allowRow(a, { ws: r.ws, id: global ? `run:*/${r.name}:waiting:${Math.floor((r.at ?? 0) / 60e3)}` : `run:${r.id}`, at: r.at ?? now, cmd: r.cmd }));
         continue;
       }
       if (now - (r.at ?? 0) >= EXPIRE_MS) continue;
@@ -657,6 +664,17 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
         const key = `missed/${r.name}/${Math.floor((r.at ?? 0) / 60e3)}`;
         if (global) { if (once.has(key)) continue; once.add(key); }
         add({ id: global ? `run:*/${r.name}:missed:${Math.floor((r.at ?? 0) / 60e3)}` : `run:${r.id}`, group: "updates", tone: "blocked", title: `${r.name} didn't run`, detail: trimDot(r.why ?? "Missed while Herdr was closed"), ...every, at: r.at ?? now, target: everyGo });
+      }
+    }
+    // What waits to be allowed and hasn't been held back by it yet (askedAt: the runner asked about it): a row from
+    // then on, not only once its first start was missed. Closed, it's a row again when it comes due (its run's, above).
+    for (const [ws, autos] of Object.entries(obj(automations))) {
+      for (const a of Array.isArray(autos) ? autos : []) {
+        if (!a || a.allowed !== false || typeof a.askedAt !== "number" || a.enabled === false) continue;
+        const key = `${a.scope === "global" ? "*" : ws}/${a.name}`;
+        if (rowed.has(key)) continue;
+        rowed.add(key);
+        add(allowRow(a, { ws, id: `allow:${key}:${a.askedAt}`, at: a.askedAt }));
       }
     }
   }
