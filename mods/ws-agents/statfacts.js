@@ -13,6 +13,7 @@
 //                title from annotations/<id>.pbtxt, else its first prompt (agyTitle()).
 //   Pi           what the launcher's extension (ws-switcher/pi/herdr-stats.ts) keeps in
 //                the same place, from Pi's own numbers (getContextUsage(), its entries).
+//   Codex        its rollout file (~/.codex/sessions/…), for a phone (ws-switcher/phone/numread.js).
 
 // "claude-fable-5-2" -> "Fable 5.2", "claude-sonnet-4-5-20250929[1m]" -> "Sonnet 4.5".
 // Anything else is shown as it is.
@@ -201,6 +202,41 @@ export function agyFacts(scan) {
     cost: null,
     lines: null,
     at: Math.max(reply?.at ?? 0, last?.at ?? 0) || null,
+  };
+}
+
+// A Codex rollout file's new lines, as claudeScan() reads Claude's: the model and effort of the newest turn
+// (turn_context), and the newest count of what's in its context with the window's size (token_count). A
+// compaction doesn't say what it kept, so after one nothing is known until the next count.
+export function codexScan(text, state = {}) {
+  const out = { model: state.model ?? null, effort: state.effort ?? null, count: state.count ?? null };
+  for (const line of String(text).split("\n")) {
+    if (!line.includes('"turn_context"') && !line.includes('"token_count"') && !/"(?:compacted|context_compacted|ContextCompaction)"/.test(line)) continue;
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    const p = o?.payload ?? {};
+    if (o?.type === "turn_context") {
+      if (p.model) { out.model = String(p.model); out.effort = typeof p.effort === "string" ? p.effort : null; }
+    } else if (o?.type === "compacted" || (o?.type === "event_msg" && (p.type === "context_compacted" || p.item?.type === "ContextCompaction"))) out.count = null;
+    else if (o?.type === "event_msg" && p.type === "token_count" && p.info) {
+      const used = Number(p.info.last_token_usage?.total_tokens), size = Number(p.info.model_context_window);
+      if (used > 0) out.count = { used, size: size > 0 ? size : null, at: time(o.timestamp) };
+    }
+  }
+  return out;
+}
+
+// One Codex conversation's facts.
+export function codexFacts(scan) {
+  const { model = null, effort = null, count = null } = scan ?? {};
+  return {
+    app: "codex",
+    model,
+    name: model ? modelName(model) : null,
+    effort,
+    used: count?.used ?? null,
+    size: count?.size ?? null,
+    pct: count?.size ? Math.round((count.used / count.size) * 100) : null,
+    at: count?.at ?? null,
   };
 }
 

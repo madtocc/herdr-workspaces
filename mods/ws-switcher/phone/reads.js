@@ -2,11 +2,11 @@
 // call behind the gate (gate.js). Files answer with Herdr closed; the sessions come from its engine, which is never
 // started from here.
 //
-// Only while a phone is there: the engine's connections, the watch on ~/.herdr/workspaces and the reading of specs all
-// begin with the first line and end a minute after the last. Before that and after it one thing here runs: once a minute the
+// Only while a phone is there: the engine's connections and the reading of specs begin with the first line and end a minute after
+// the last. The watch on ~/.herdr/workspaces begins with it too, and on macOS it stays (shut()). Before that and after it one thing here runs: once a minute the
 // engine is asked for a moment which session holds which conversation, so that it's written down (holds.js). And the first
 // time Phone is on, all conversations are read (histread.js), so a phone finds them there. While alerts are on (guard()) the
-// engine's connections and the watch stay open with no phone there too (guard.js), and specs are read when what waits in
+// engine's connections stay open with no phone there too (guard.js), and the watch counts, and specs are read when what waits in
 // them changed (alertawake.js). Nothing else is.
 
 import fs from "node:fs";
@@ -35,9 +35,11 @@ import { ChatLives } from "./chatlive.js";
 import { Settings } from "./settings.js";
 import { briefOf } from "./setfacts.js";
 import { parseJsonc } from "../specfacts.js";
+import { mayOpen } from "./neverfacts.js";
 
 const LINGER = 60000;  // after the last line
 const QUIET = 300;     // ms without a change in a workspace's files before it's read again
+const CLOSES = process.platform !== "darwin"; // whether a watch is closed that nobody needs (shut())
 const MINUTE = 60000;  // how often it's looked who holds what, with no phone there
 
 export class Reads {
@@ -46,7 +48,7 @@ export class Reads {
   constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {}, chats = {} }) {
     this.homes = new Homes(home);
     this.gate = new Gate({ options, homes: this.homes, log });
-    this.engine = new Engine({ socket, log, titles: () => this.on, onChange: () => { if (this.guards.same()) return; this.holds.moved(); this.moved(); } });
+    this.engine = new Engine({ socket, home, mayRead: (t) => this.lines > 0 && this.sessions.stands(t.id) === "on", opens: (t, at, above) => mayOpen(this.files.fence, this.sessions.place?.(t.id), at, above), log, titles: () => this.on, onChange: () => { if (this.guards.same()) return; this.holds.moved(); this.moved(); } });
     this.guards = new Guard(this);
     this.awake = new Awake(this);
     this.needs = new Needs({ home, appHome, reads: this });
@@ -122,11 +124,23 @@ export class Reads {
   // What a phone needs and alerts do: the engine and the watch. What's open already stays as it is.
   open() {
     this.engine.start();
-    if (!this.watcher) try { this.watcher = fs.watch(this.homes.root, { recursive: true }, (_e, f) => this.touch(f)); this.watcher.on("error", (e) => { this.log("watching the workspaces:", String(e.message)); this.watcher = null; }); } catch (e) { this.log("the workspaces can't be watched:", String(e.message)); }
+    let at = null;
+    try { at = fs.realpathSync(this.homes.root); } catch {}
+    if (this.eye && at && at !== this.eyeAt) { if (CLOSES) this.eye.close(); this.eye = null; } // ~/.herdr leads to another folder by now: nobody hears the old one
+    if (!this.eye) try {
+      const eye = fs.watch(this.homes.root, { recursive: true }, (_e, f) => { if (this.eye === eye) this.touch(f); });
+      Object.assign(this, { eye, eyeAt: at });
+      eye.unref();
+      eye.on("error", (e) => { if (this.eye !== eye) return; this.log("watching the workspaces:", String(e.message)); this.eye = null; });
+    } catch (e) { this.log("the workspaces can't be watched:", String(e.message)); }
   }
+  // On macOS the watch isn't closed, here or at the end: close() waits for the system's file events (fseventsd), for seconds or for good, and nobody is
+  // answered as long. So there's one from the first phone on. With nobody there it only wakes touch(), and what's kept isn't trusted by it. The program ends
+  // by process.exit(), which closes nothing; one that ends because nothing is left to do would wait for it. Every other system closes it: nothing waits
+  // there, and an open one keeps the program going, whatever unref() says (Linux, Node 22).
+  get watcher() { return this.on || this.guards.on ? this.eye ?? null : null; }
   shut() {
-    this.watcher?.close();
-    this.watcher = null;
+    if (CLOSES) { this.eye?.close(); this.eye = null; }
     this.letGo();
   }
   letGo() { if (!this.on && !this.guards.on && !this.borrowed) this.engine.stop(); }

@@ -128,9 +128,9 @@ export class Talk {
   get key() { return `${this.a.session} ${this.a.made}`; }
   get session() { return { id: this.a.session, made: this.a.made, conv: this.a.conv }; }
   // Whether the session holds that conversation, or none for conv null: true, false, or null when it can't be told. words:
-  // also by what stands on the screen, which only a message needs: an answer's own question stands there. by: the screen is read by
+  // also by what stands on the screen, which only a message and /compact need: an answer's own question stands there. by: the screen is read by
   // the one this act began on, which goes on when its line has dropped and the stand is closed.
-  async holds(words = this.name === "message") {
+  async holds(words = this.name === "message" || this.name === "compact") {
     if (this.a.conv === null && this.all.now() - (this.all.firsts.get(this.key) ?? -Infinity) < FIRST) return false;
     try {
       const w = await this.chat.who({ ...this.session, words, by: this.live });

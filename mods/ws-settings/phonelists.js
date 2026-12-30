@@ -91,6 +91,7 @@ function didWords(e, whole = false) {
     case "typed": return `Typed in ${on}${e.until && clock(e.until) !== clock(e.at) ? ` until ${clock(e.until)}` : ""}`;
     case "message": return `Sent a message to ${on}`;
     case "interrupted": return `Interrupted ${on}`;
+    case "compacted": return `Compacted ${on}`;
     case "closed": return `Closed ${on}`;
     case "step": {
       const some = n === 1 ? "a step" : `${n} steps`;
@@ -176,6 +177,20 @@ function shareWords({ on, item, of: part, from }) {
 }
 // A start or a continued conversation. on: the agent's or preset's name. how: the folder's name, none for the workspace's own.
 const startWords = (verb, { on, how }) => (text(on) ? `${verb} ${on} in ${text(how) || "the workspace's folder"}` : null);
+// The other starts, one sentence each. on and how as above. A name that somebody gave to a space or Scratch isn't in them.
+const folder = (how) => text(how) || "the workspace's folder";
+const STARTED = {
+  spec: (on, how) => `Started ${on} to shape a spec, in ${folder(how)}`,
+  hand: (on, how) => `Handed work to ${on}, in ${folder(how)}`,
+  second: (on, how) => `Asked ${on} for a second opinion, in ${folder(how)}`,
+  fork: (on, how) => `Forked a ${on} conversation, in ${folder(how)}`,
+  terminal: (_on, how) => `Opened a terminal, in ${folder(how)}`,
+  space: (on, how) => `Made a space with ${on}, in ${folder(how)}`,
+  scratch: (on) => `Started ${on} in Scratch`,
+};
+// A workspace that was made. how: its folder's name; the workspace's own isn't there.
+const madeWords = ({ how }) => (text(how) ? `Made a workspace, in ${how}` : null);
+const otherWords = ({ what, on, how }) => (what === "workspace" ? madeWords({ how }) : text(on) ? of(STARTED, what)?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };
@@ -190,7 +205,7 @@ function buildWords({ on, item, slices }, whole) {
 // can tell any more whether it was written, so it only "may have" been.
 export function thingWords(e, face, whole = false) {
   const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e)
-    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : null;
+    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : otherWords(e);
   return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.

@@ -13,7 +13,11 @@ const { message, more } = tell;
 const DAY = 24 * 3600000, STEP = "- [ ] Pull the list down\n  - Didn't work (2026-12-27): it stays empty\n", TWO = `${STEP}- [ ] Turn the phone\n  - Didn't work (2026-12-27): it flickers\n`;
 const ends = [];
 after(async () => { for (const f of ends.reverse()) await f(); });
-const make = async (o) => { const w = await world(o); ends.push(() => w.stop()); return w; };
+// A start is answered once it's decided, and one that ends is looked at until it did, however long a busy Mac takes for both. looks: ms, for one that nobody hears of.
+const calmly = (w, looks = 60000) => Object.assign(w.m.start.times, { answer: 60000, looks });
+// What's sent to an agent that's free: the answer waits for what became of it, where a phone's says `waits` after 4.5 seconds.
+const goes = async (w, ...a) => { const { times } = w.backs, { answer } = times; times.answer = 60000; try { return await w.send(...a); } finally { times.answer = answer; } };
+const make = async (o) => { const w = await world(o); ends.push(() => w.stop()); if (w.m) calmly(w, 1500); return w; };
 const is = async (w, act, phone) => (await w.did1(act, phone)).is, back = async (w, phone) => (await w.ask("card", { card: CARD }, phone)).back;
 const older = (w, ms) => { for (const r of w.backs.list) r.at -= ms; w.backs.keep(); };
 // The program anew, on what's on the disk by then.
@@ -24,7 +28,7 @@ describe("sending what doesn't work, second review", { concurrency: 6 }, () => {
 test("one that went in stays so when its workspace was off or its phone removed, and isn't typed again", async () => {
   for (const cut of ["off", "removed"]) {
     const w = await make(), t = await w.agent(), act = number();
-    assert.equal((await w.send({ act })).is, "in");
+    assert.equal((await goes(w, { act })).is, "in");
     if (cut === "off") w.off("acme"); else w.m.shut.set(ANN.id, "removed");
     w.backs.look();
     w.off(); w.m.shut.clear();
@@ -77,11 +81,11 @@ test("a damaged file: what may have gone in is unsure, once for each card, and n
     ["one entry", (s) => { const o = JSON.parse(s); o.list[0].act = "?"; return JSON.stringify(o); }], ["an entry's state", (s) => s.replace('"state":"in"', '"state":"on"')],
   ]) {
     const w = await make(), t = await w.agent(), act = number(), who = { session: t.address, made: t.created_ms, name: "Claude Code", steps: 1 };
-    assert.equal((await w.send({ act })).is, "in");
+    assert.equal((await goes(w, { act })).is, "in");
     await anew(w, () => fs.writeFileSync(w.file, harm(fs.readFileSync(w.file, "utf8"))));
     await anew(w);
     assert.deepEqual([await w.send({ act }), await w.send({ act }), await is(w, act), await is(w, number()), w.e.got.length], [{ is: "unsure", ...who }, { is: "unsure", ...who }, "unsure", "unsure", 1], what);
-    assert.equal((await w.send()).is, "in", "pressed again by the person, it goes in");
+    assert.equal((await goes(w)).is, "in", "pressed again by the person, it goes in");
     assert.equal(w.e.got.length, 2);
   }
 });
@@ -91,7 +95,7 @@ test("a damaged file, and a step marked on a later day: that list can't have gon
   await w.agent();
   await anew(w, () => fs.writeFileSync(w.file, "{"));
   w.card({ steps: "- [ ] Turn the phone\n  - Didn't work (2099-01-01): it flickers\n" });
-  assert.equal((await w.send({ act })).is, "in");
+  assert.equal((await goes(w, { act })).is, "in");
 });
 
 test("what somebody types on the Mac around the paste isn't sent along", async () => {
@@ -116,7 +120,7 @@ test("what somebody types on the Mac around the paste isn't sent along", async (
 test("a paste drawn as it is goes in, and a phone's ordinary message goes in as it did", async () => {
   const w = await make(), t = await w.agent(), { typed } = w.e;
   w.e.folds = false;
-  assert.equal((await w.send()).is, "in");
+  assert.equal((await goes(w)).is, "in");
   w.e.typed = function (c, ch, kind, bytes) { typed.call(this, c, ch, kind, bytes); if (bytes.length > 9) t.line += "x"; };
   const a = { session: t.address, made: t.created_ms }, l = w.m.line(), { mark } = await w.lives.askedOf(ANN, a, l);
   assert.equal((await w.lives.with(ANN, a, l, false, (v) => message(v, { mark, text: "hello there" }, { done() {} }))).is, "in");
@@ -143,10 +147,10 @@ test("the same list from another phone within 30 seconds of its going in answers
     await wait(4 * TIMES.rests);
     assert.equal(w.e.got.length, 1);
     w.e.onEnter = () => {};
-    assert.equal((await w.send({ was })).is, "in");
+    assert.equal((await goes(w, { was })).is, "in");
     assert.equal(w.e.got.length, 2, "the same phone means it");
     older(w, 31000);
-    assert.equal((await w.send({ was }, BEN)).is, "in");
+    assert.equal((await goes(w, { was }, BEN)).is, "in");
     assert.equal(w.e.got.length, 3, "later it's another one");
   }
 });
@@ -156,7 +160,7 @@ test("another phone that hears that it went in doesn't push out what waits by no
   w.e.onEnter = (x) => w.e.says(x, "working");
   await w.send({ was });
   assert.equal((await w.send({ was, act })).is, "waits");
-  assert.equal((await w.send({ was }, BEN)).is, "in");
+  assert.equal((await goes(w, { was }, BEN)).is, "in");
   assert.equal(await is(w, act), "waits");
   w.e.says(t, "idle");
   assert.equal((await ended(w, act)).is, "in");
@@ -226,7 +230,7 @@ test("a card whose number begins with ! or -: a blank stands in front", async ()
     const w = await make();
     await w.agent();
     fs.writeFileSync(w.cardFile, card().replace("id: ACM-12", `id: "${id}"`));
-    assert.equal((await w.send()).is, "in");
+    assert.equal((await goes(w)).is, "in");
     assert.ok(w.e.got[0].text.startsWith(` ${id}, Bills`), w.e.got[0].text.slice(0, 30));
   }
 });
@@ -289,9 +293,10 @@ test("another start was over between the look and the lock: it's asked once more
   const w = await make(), line = w.m.line(), { locks } = w.m.start, { take } = locks;
   w.card({ terminal: null });
   const { task } = await w.send(), a = await w.m.asks(w.l, "agent claude", { task }), b = await w.m.asks(line, "agent claude", { task, phone: BEN });
+  // The first is held at the lock until the second has looked and is there too; that one goes on once the first is through.
   let n = 0;
-  locks.take = async (...x) => { if (n++) await until(async () => w.kept()[0].state === "in" && await w.cards.starting("acme", CARD) === null); return take(...x); };
-  const [one, two] = await Promise.all([w.m.ask(w.l, "start", a), wait(60).then(() => w.m.ask(line, "start", b, BEN))]);
+  locks.take = async (...x) => { if (n++) await until(async () => w.kept()[0].state === "in" && await w.cards.starting("acme", CARD) === null, 20000); else await until(() => n > 1, 20000); return take(...x); };
+  const [one, two] = await Promise.all([w.m.ask(w.l, "start", a), until(() => n, 20000).then(() => w.m.ask(line, "start", b, BEN))]);
   assert.deepEqual([one.is, two.why, two.open?.session, w.e.runs.length], ["in", "held", one.session, 1]);
   await until(async () => await w.cards.starting("acme", CARD) === null);
 });
@@ -308,12 +313,15 @@ test("the card's lock and a start with its words: held by the Mac, by nobody any
   w.e.answers = "refuse";
   assert.deepEqual([(await of({ task })).why, await until(async () => await lock() === null)], ["engine", true]);
   w.e.answers = "ok";
+  await until(() => !w.m.start.runs.size); // the one with the other task isn't looked at any more
+  calmly(w);
   w.e.plays = (x) => setTimeout(() => w.e.ends(x, 1, "not signed in"), 450);
   await of({ task });
   await until(() => !w.m.start.runs.size);
   await until(async () => await lock() === null);
   w.e.plays = () => {};
   // The engine never says whether it runs: nobody may start another one for a while.
+  calmly(w, 1500);
   w.e.answers = "lost";
   w.e.once("run", () => setTimeout(() => { for (const s of w.e.socks) s.destroy(); }, 30));
   assert.equal((await of({ task })).is, "unsure");
@@ -337,6 +345,7 @@ test("a card that can't be written names its agent later: until then the lock st
 
 test("a start that didn't run, and one that ended at once, leave it on offer, and the next one is named", async () => {
   const w = await make(), act = number();
+  calmly(w);
   w.card({ terminal: null });
   const { task } = await w.send({ act });
   w.e.answers = "refuse";

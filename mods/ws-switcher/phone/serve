@@ -20,4 +20,6 @@ node=$(places | while IFS= read -r n; do [ -n "$n" ] && good "$n" && { printf '%
 # None: said to a phone and to the page, and nothing starts again until Herdr opens.
 [ -n "$node" ] || { mkdir -p "$here/run"; printf no-node > "$here/run/why"; exit 0; }
 printf '%s\n' "$node" > "$here/node"
+# 16 threads for files and not 4: one that never answers holds one of them (disk.js). main.js takes it out again, so no other program gets it.
+export UV_THREADPOOL_SIZE=16
 exec "$node" "$here/app/current/phone/main.js"

@@ -24,6 +24,7 @@ import { cutAt } from "./chatrows.js";
 import { base, dotted, hide, kindIn, locksIn, sizeOf, unslashed } from "./chatwords.js";
 import { isSecretName, mask } from "./secret.js";
 import { picturesIn } from "../picfacts.js";
+import { typedIn } from "../startwords.js";
 
 const PIECE = 60000;          // characters of a text at a time
 const ROOM = 62 * 1024;       // bytes of an answer, without its small fields
@@ -244,10 +245,12 @@ export async function wholeOf(c, x) {
   const t = c.agent.textAt(await lineAt(c, at), at.i);
   return typeof t === "string" ? t : null;
 }
-// The same as it was written: without the lines that name a phone's pictures.
+// The same as it was written: without the lines that name a phone's pictures, and without the Mac's words around an idea.
 export async function writtenOf(c, x) {
   const t = await wholeOf(c, x);
-  return t !== null && (x.is === "me" || x.is === "put") ? picturesIn(t, c.rows.pictured).text : t;
+  if (t === null || (x.is !== "me" && x.is !== "put")) return t;
+  const { text } = picturesIn(t, c.rows.pictured);
+  return typedIn(text) ?? text;
 }
 export async function restOf(c, { row, from = 0, show = false }) {
   const x = c.rows.found(row), yes = show === true;

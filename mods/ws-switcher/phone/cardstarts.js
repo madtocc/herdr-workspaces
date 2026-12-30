@@ -11,16 +11,15 @@
 // herdr-ws-spec runs without `hc` on its PATH, which would start the engine. What it says is kept for a moment for the page, and
 // asked anew for the start. An answer that nobody understands is `unread` and never "no spec": else a withdrawn one could be built.
 
-import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { no, short, under } from "./homes.js";
-import { realOf, same } from "./fence.js";
+import { same } from "./fence.js";
 import { gitPath } from "./git.js";
 import { agentFor } from "./boardrows.js";
 import { Look } from "./starts.js";
-import { told } from "./goeson.js";
+import { ask, needed, told } from "./disk.js";
 import { cardStarter } from "../startcard.js";
 import { loadScripts, isSetUp, scriptsFile, allowedFile } from "../treescripts.js";
 import { boardOf } from "../boardplan.js";
@@ -56,12 +55,12 @@ export class CardStarts {
   // reads: reads.js. starts: starts.js. goesOn: goeson.js, which knows a folder's key and the lock's program. times: for a test.
   constructor({ reads, starts, goesOn, home, appHome, log = () => {}, times = {} }) {
     Object.assign(this, { reads, starts, goesOn, home, appHome, log, times: { answer: ANSWER, runs: RUNS, kept: KEPT, failed: FAILED, ...times }, kept: new Map() });
-    const text = async (file) => { const t = await told(fs.promises.readFile(file, "utf8")); if (t === undefined) throw new Error("it can't be read"); return t; };
+    const text = async (file) => { const t = await needed(ask("text", file)); if (t === undefined) throw new Error("it can't be read"); return t; };
     this.io = { home: () => home, readTextFile: text, exec: (cmd, args) => this.exec(cmd, args) };
     this.spec = `${appHome}/mods/ws-switcher/bin/herdr-ws-spec`; // what startcard.js calls it
     const starter = (fresh) => cardStarter({
       ...this.io, exec: (cmd, args) => this.exec(cmd, args, fresh), appHome: () => appHome, writeTextFile: async () => { throw new Error("nothing is written here"); }, platform: () => "darwin",
-      isThere: async (p) => Boolean(await told(fs.promises.stat(p))), launcher: () => true, knownAgents: async () => [], presetsFor: () => [], specInfo: async () => null,
+      isThere: async (p) => Boolean(await needed(ask("stat", p))), launcher: () => true, knownAgents: async () => [], presetsFor: () => [], specInfo: async () => null,
     });
     Object.assign(this, { starter: starter(false), anew: starter(true) });
     Object.assign(this, { builds: new CardBuilds(this), longest: TASK_LONGEST, busy, off: () => no("not_there") });
@@ -179,7 +178,7 @@ export class CardStarts {
   // The whole text of a spec that's found, as it was when herdr-ws-spec read it, or null.
   async specText({ info, look }) {
     if (info?.state !== "found" || !info.file) return null;
-    const text = await told(fs.promises.readFile(info.file, "utf8"));
+    const text = await told(ask("text", info.file));
     if (typeof text !== "string" || !look.same()) throw busy();
     return text;
   }
@@ -218,7 +217,7 @@ export class CardStarts {
   // A folder by its path: { key, at, name, own? }, or { no }. Of one that isn't the workspace's nothing is said but that. tree: a
   // worktree, which may have been made a moment ago: then the lists of them, up to 10 seconds old, are read again.
   async place(ws, p, places, tree = false) {
-    const at = await told(realOf(p)), is = at && await told(fs.promises.stat(at));
+    const at = await told(ask("real", p)), is = at && await told(ask("stat", at));
     if (at === undefined || is === undefined) throw busy();
     if (!at) return { no: [ws.root, ...places.map((x) => x.at)].some((d) => d && under(path.resolve(p), d)) ? "gone" : "outside" };
     let its = await this.goesOn.place([ws.id], at);
@@ -248,7 +247,7 @@ export class CardStarts {
   // { script, no }: the line that would run in it, exactly as it's allowed on the Mac.
   async script(ws, { name: repo, repo: main, path: at, there }, look) {
     for (const f of [scriptsFile(this.io, ws.id), allowedFile(this.io)]) await look.mark(f);
-    const s = await loadScripts(this.io, ws.id).catch(() => null);
+    const s = await loadScripts(this.io, ws.id).catch((e) => { if (e?.word === "busy") throw e; return null; });
     if (!s || s.error) return { script: null, no: "script" };
     const { line, allowed } = s.scriptOf(repo, "setup");
     if (!line || (there && await isSetUp(this.io, at))) return { script: null, no: null };
@@ -312,7 +311,7 @@ export class CardStarts {
         const began = Date.now(), out = await this.runs(ws, args), file = json(out.stdout)?.file;
         if (typeof file === "string") await k.look.mark(file);
         // One that was saved while it was read is read again.
-        if (i < 3 && typeof file === "string" && (await told(fs.promises.stat(file)))?.mtimeMs >= began - 50) { k.look = new Look(); continue; }
+        if (i < 3 && typeof file === "string" && (await told(ask("stat", file)))?.mtimeMs >= began - 50) { k.look = new Look(); continue; }
         Object.assign(k, { at: Date.now(), over: true, good: out.code === 0 });
         return { out, look: k.look };
       }
@@ -326,21 +325,21 @@ export class CardStarts {
     const { papers } = this.reads;
     return run(papers.node, [papers.bin, "--workspace", ws, ...args], { cwd: this.home, env: { HOME: this.home, PATH: await papers.path() }, timeout: this.times.runs });
   }
-  // What startcard.js and treescripts.js run here, and nothing else.
-  async exec(cmd, args, fresh = false) {
+  // What startcard.js and treescripts.js run here, and nothing else. PATH: the person's, for a Git that needs their programs.
+  async exec(cmd, args, fresh = false, timeout = this.times.runs, PATH = null) {
     if (cmd === this.spec) { const i = args.indexOf("--workspace"); return (await this.says(args[i + 1], args.toSpliced(i, 2), fresh)).out; }
-    const git = await gitPath(), env = { HOME: this.home, LC_ALL: "C", PATH: [git && path.dirname(git), await this.reads.papers.path()].filter(Boolean).join(":") };
-    if (cmd === "git" && git) return run(git, [...GIT, ...args], { cwd: "/", env, timeout: this.times.runs });
+    const git = await gitPath(), env = { HOME: this.home, LC_ALL: "C", PATH: [git && path.dirname(git), PATH, await this.reads.papers.path()].filter(Boolean).join(":") };
+    if (cmd === "git" && git) return run(git, [...GIT, ...args], { cwd: "/", env, timeout });
     if (cmd === "sh") return run("/bin/sh", args, { cwd: "/", env, timeout: this.times.runs });
     return { code: 127, stdout: "", stderr: "" };
   }
-  async git(at, args) { const r = await this.exec("git", ["-C", at, ...args]); if (r.code === null) throw busy(); return r; }
+  async git(at, args, timeout, PATH) { const r = await this.exec("git", ["-C", at, ...args], false, timeout, PATH); if (r.code === null) throw busy(); return r; }
   // What's checked out there, or null.
   async branch(at) { const r = await this.git(at, ["symbolic-ref", "--quiet", "--short", "HEAD"]), b = r.stdout.replace(/\n$/, ""); return r.code === 0 && isBranch(b) ? b : null; }
   // The git folder that all worktrees of its repo share, by its real path.
-  async common(at) { const r = await this.git(at, ["rev-parse", "--path-format=absolute", "--git-common-dir"]); return r.code === 0 ? (await told(realOf(r.stdout.replace(/\n$/, "")))) ?? "" : ""; }
+  async common(at) { const r = await this.git(at, ["rev-parse", "--path-format=absolute", "--git-common-dir"]); return r.code === 0 ? (await needed(ask("real", r.stdout.replace(/\n$/, "")))) ?? "" : ""; }
 }
 // The same of a folder's git folder, as the fence has it: a worktree's is an entry of its repo's worktrees.
-const commonOf = (git) => (path.basename(path.dirname(git)) === "worktrees" ? path.dirname(path.dirname(git)) : git);
+export const commonOf = (git) => (path.basename(path.dirname(git)) === "worktrees" ? path.dirname(path.dirname(git)) : git);
 // code: null when it didn't end by itself.
 const run = (file, args, { timeout, ...o }) => new Promise((done) => execFile(file, args, { ...o, timeout, killSignal: "SIGKILL", maxBuffer: 64e6 }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : null) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") })));

@@ -74,6 +74,16 @@ export function pickSource({ def = null, own = null, ownBroken = false, installe
   return { start: o, shown: o, def: d, from: "own", why: null };
 }
 
+// pickSource() of what was read: pick, the one for every workspace as prdrafter.js parsePrSetting() has it; status, herdr-ws-spec
+// status's answer; installed as there. The view (launch.js) and the phone's start (ws-switcher phone/specstart.js) ask it.
+export function pickFrom({ pick, status, installed = null, key = "spec" }) {
+  const own = status?.agents?.[key] ?? null;
+  // Its own can't be read: a file that doesn't parse (whether it had one isn't known), or a block with a
+  // mistake where it has one (readable, or there but the mistake itself: status' agentsUnread).
+  const ownBroken = Boolean(status?.parseError || (status?.configError && (own || (status.agentsUnread ?? []).includes(key))));
+  return { ...pickSource({ def: pick, own, ownBroken, installed }), own };
+}
+
 // The gear's Agents row's lines under its picker: [{ text, tone }]. key: "spec" | "decision"; src:
 // pickSource's answer; presetOwn: the preset's own pick; name: the workspace's.
 export function agentRowLines(key, src, presetOwn, name) {
@@ -213,6 +223,9 @@ export function freeBranch(name, taken) {
 
 // The branch Start a spec starts with: spec/<slug>, spec/new while nothing's typed.
 export const specBranch = (text) => `spec/${slugText(text) || "new"}`;
+// What the tab of a spec's agent is called: by its branch or its slug, or START_TAB when a new one is kept out of the repos.
+export const tabName = (s) => String(s ?? "spec").replace(/^spec\//, "").slice(0, 40) || "spec";
+export const START_TAB = "Start spec";
 // Recheck's branch for a spec whose slug is `slug` (taken names get -2 … from freeBranch()).
 export const recheckBranch = (slug) => `spec/${String(slug ?? "").replace(/^.*\//, "") || "spec"}-recheck`;
 

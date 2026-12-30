@@ -174,7 +174,7 @@ export function joined(intervals) {
 export const workOf = (t) => turnsOf(t).reduce((ms, [a, b]) => ms + (b - a), 0);
 
 // --- Claude Code ---
-// Its transcript is read line by line without parsing the big ones (scan.js finds
+// Its transcript is read line by line without parsing the big ones (totalsLine() finds
 // these pieces in the bytes): an assistant line's message id, model, usage object (its
 // JSON) and time; a user line's time and whether it's a prompt (not a tool's result
 // or a meta line); a cost-state line's total. One message is written on several
@@ -281,6 +281,78 @@ export function agyHead(head) {
     if (v != null) o[k] = Number(v);
   }
   return o;
+}
+
+// --- A line of any of them ---
+// One whole line of a transcript, data[a, b), into a running state.
+// Claude's lines can be megabytes (a tool's output, a big file written): only the
+// pieces needed are found in the bytes and parsed, never the whole line.
+// The pieces are made at the first line: Herdr's window loads this file too, and has no Buffer.
+let USAGE, STAMP, TOOL_RESULT, ANSWERS, META, COMPACT_SUMMARY, COST_STATE;
+const HEAD_BYTES = 640, PARENT_UUID = 0x70;
+function pieces() {
+  [USAGE, STAMP, TOOL_RESULT, ANSWERS, META, COMPACT_SUMMARY, COST_STATE] = ['"usage":{', '"timestamp":"', '"toolUseResult":', '"toolUseResult":{"questions":', '"isMeta":true', '"isCompactSummary":true', '{"type":"cost-state"'].map((s) => Buffer.from(s));
+}
+export function totalsLine(provider, data, a, b, t, folders = null) {
+  if (!USAGE) pieces();
+  if (provider === "claude") {
+    // Only user and assistant lines ({"parentUuid":…) and cost-state lines count; the
+    // rest (snapshots, requests kept for debugging) are passed over unread.
+    if (data[a + 2] !== PARENT_UUID && data.compare(COST_STATE, 0, COST_STATE.length, a, Math.min(b, a + COST_STATE.length)) !== 0) return;
+    const head = data.toString("utf8", a, Math.min(b, a + HEAD_BYTES));
+    const kind = claudeKind(head);
+    if (!kind) return;
+    const line = data.subarray(a, b);
+    if (kind === "cost") { claudeCost(t, JSON.parse(line.toString("utf8")).totalCostUSD); return; }
+    if (kind === "assistant") {
+      const { model, id } = claudeHeadFacts(head);
+      // The message's usage is its last object of that name; the line's time comes after it.
+      const u = line.lastIndexOf(USAGE);
+      const end = u >= 0 ? objectEnd(line, u + USAGE.length - 1) : -1;
+      const usage = end > 0 ? JSON.parse(line.toString("utf8", u + USAGE.length - 1, end + 1)) : null;
+      claudeAssistant(t, { id, model, usage, at: stampAt(line, Math.max(0, end)) });
+      return;
+    }
+    // A user line: a prompt, or a tool's result (part of the agent's turn), except your
+    // answers to its questions (AskUserQuestion): the wait for them is yours, so they
+    // start a turn like a prompt. Claude's own notes (meta lines: a command's output,
+    // what it adds to a prompt) and a compaction's summary (written when a turn needed
+    // room, or on /compact between turns) are neither.
+    const s = line.indexOf(STAMP);
+    const r = line.indexOf(TOOL_RESULT, Math.max(0, s)), tool = r >= 0;
+    if (!tool && (line.indexOf(META) >= 0 || line.indexOf(COMPACT_SUMMARY) >= 0)) return;
+    const answer = tool && line.compare(ANSWERS, 0, ANSWERS.length, r, Math.min(line.length, r + ANSWERS.length)) === 0;
+    claudeUser(t, { prompt: answer || !tool, at: stampAt(line, Math.max(0, s)) });
+  } else if (provider === "antigravity") {
+    // Its steps' fields come before their content, which can be big.
+    const o = agyHead(data.toString("utf8", a, Math.min(b, a + HEAD_BYTES)));
+    agyLine(t, o.type === "PLANNER_RESPONSE" && o.input_tokens == null && b - a < (1 << 20) ? JSON.parse(data.toString("utf8", a, b)) : o);
+  } else if (provider === "pi") piLine(t, JSON.parse(data.toString("utf8", a, b)));
+  else if (provider === "codex") {
+    const o = JSON.parse(data.toString("utf8", a, b)), dir = folders && (o.type === "session_meta" || o.type === "turn_context") ? o.payload?.cwd : null;
+    if (typeof dir === "string" && dir && !folders.includes(dir)) folders.push(dir);
+    codexLine(t, o);
+  }
+}
+// Where the JSON object starting at buf[i] ('{') ends (its '}'), or -1.
+function objectEnd(buf, i) {
+  let depth = 0, str = false;
+  for (let j = i; j < buf.length; j++) {
+    const c = buf[j];
+    if (str) { if (c === 92) j++; else if (c === 34) str = false; continue; }
+    if (c === 34) str = true;
+    else if (c === 123) depth++;
+    else if (c === 125 && --depth === 0) return j;
+  }
+  return -1;
+}
+// The first "timestamp" at or after `from` in a line, as ms.
+function stampAt(line, from) {
+  const i = line.indexOf(STAMP, from);
+  if (i < 0) return null;
+  const s = i + STAMP.length, e = line.indexOf(34, s);
+  const t = e > s && e - s < 40 ? Date.parse(line.toString("utf8", s, e)) : NaN;
+  return Number.isFinite(t) ? t : null;
 }
 
 // --- Totals ---

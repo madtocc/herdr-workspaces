@@ -281,13 +281,16 @@ test("a number is one press, whichever it was: a setting, a signed change, an ac
 });
 
 test("what takes long to look up: an answer within its time, then the event; what has no signature hears so at once", async () => {
-  let slow = 0;
-  const starts = (s) => ({ list: (...a) => s.list(...a), last: s.last, one: async (...a) => { await wait(slow); return s.one(...a); } });
-  const { e, m, l } = await world({ starts, times: { answer: 400, early: 100, looks: 600, each: 50 } }), a = await signed(m, l), b = await m.asks(l, "own reviewer"), took = async (args) => { const t = performance.now(), r = await m.ask(l, "start", args); return [r.is, r.why, performance.now() - t < 700]; };
-  slow = 1500;
-  assert.deepEqual(await took({ ...a, sig: undefined }), ["no", "signature", true]);
-  assert.deepEqual(await took(b), ["running", undefined, true]);
-  assert.deepEqual(await took(a), ["running", undefined, true]);
+  // The look-up takes until it's let go, so whatever is answered before that didn't wait for it.
+  let held = null, looks = 0, go;
+  const starts = (s) => ({ list: (...a) => s.list(...a), last: s.last, one: async (...a) => { looks++; await held; return s.one(...a); } });
+  const { e, m, l } = await world({ starts, times: { answer: 400, early: 100, looks: 600, each: 50 } }), a = await signed(m, l), b = await m.asks(l, "own reviewer"), says = async (args) => { let r = null; m.ask(l, "start", args).then((x) => { r = x; }); await until(() => r); return [r.is, r.why, looks]; };
+  held = new Promise((r) => { go = r; });
+  assert.deepEqual(await says({ ...a, sig: undefined }), ["no", "signature", 0], "nothing is looked up for it");
+  assert.deepEqual(await says(b), ["running", undefined, 1]);
+  assert.deepEqual(await says(a), ["running", undefined, 2]);
+  assert.deepEqual([m.events(l), e.runs.length], [[], 0]);
+  go();
   await until(() => m.events(l).length >= 2);
   assert.deepEqual([m.events(l).slice(0, 2).map((o) => o.is), e.runs.length], [["in", "in"], 2]);
 });

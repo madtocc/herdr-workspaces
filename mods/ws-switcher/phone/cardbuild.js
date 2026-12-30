@@ -156,7 +156,7 @@ export class CardBuilds {
   // Who builds here by the Mac's setting: { pick, named }. One that isn't here, or that's set to run on another program than its own, is
   // only named. Nothing that's picked on a phone is kept as that setting.
   async picks(ws, who, status, look) {
-    const { starts, home } = this.cards, file = `${home}/.herdr/settings.jsonc`, settingsText = (await look.text(file)) ?? null;
+    const { starts, home } = this.cards, file = `${home}/.herdr/settings.jsonc`, settingsText = (await look.needs(file)) ?? null;
     const presets = await starts.presets(ws, look), agents = (await starts.agents(starts.window(), look)).map((a) => ({ ...a, installed: true }));
     const src = buildSourceFrom({ settingsText, status, presets, agents });
     if (src.unread) throw this.cards.busy();

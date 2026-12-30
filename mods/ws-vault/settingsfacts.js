@@ -13,7 +13,7 @@
 // Plan usage limits panel's Customize in ws-status: only what someone turned on or off).
 // And the quick answers a Reply shows over its box (Settings > Agents, Quick replies: the top-level "quickReplies").
 // And whether Workspaces looks for its own updates by itself (Settings > Updates, the "updates" block).
-// And how every workspace that hasn't chosen its own builds a spec's slices in one repo (the "specs" block,
+// And how every workspace that hasn't chosen its own builds a spec's slices (the "specs" block,
 // written by herdr-ws-spec set style --every, from Specs' gear).
 // Copied in ws-settings (the screen), ws-agents (which reads it into shared "workspaces.settings"
 // for the mods that only draw), ws-switcher (its runners, in the sidebar and the background
@@ -1175,13 +1175,13 @@ function editUsageSetting(s, key, on) {
 
 // --- Specs: every workspace's build style ("specs": { "buildStyle" }, herdr-ws-spec set style --every) ---
 
-// How a spec whose slices are all in one repo is built in every workspace that hasn't chosen its own (Specs' gear,
+// How a spec of two slices or more is built in every workspace that hasn't chosen its own (Specs' gear,
 // "buildStyle" in its workspace.jsonc's decisions block): "slices", one slice at a time (the default), or "together".
 export const SPECS_BUILD_STYLES = ["slices", "together"];
 // The block's comment, written with it when the file has none.
 const SPECS_NOTE = [
-  "  // Specs: how a spec whose slices are all in one repo is built, in every workspace that hasn't chosen its own in",
-  "  // Specs' gear: \"slices\" (one slice at a time) or \"together\" (on one branch).",
+  "  // Specs: how a spec of two slices or more is built, in every workspace that hasn't chosen its own in",
+  "  // Specs' gear: \"slices\" (one slice at a time) or \"together\" (on one branch per repo).",
 ];
 
 // Every workspace's build style as the file says it: { style, set, odd, error }. style is "slices" unless the file
