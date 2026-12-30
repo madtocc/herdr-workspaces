@@ -1098,6 +1098,7 @@ says how), or by hand:
    `herdr-ws-icon` changes Herdr's icon (Settings > App icon),
    `herdr-ws-spec` lists, checks and records a workspace's decisions (Specs),
    `herdr-ws-inbox` lists what's waiting for you (`--all` for every workspace),
+   `herdr-ws-quiet` tells an agent when a helper it started has gone quiet (Settings > Agents),
    `herdr-ws-phone` is the Mac's part of Herdr on your phone (Settings > Phone runs it) and
    `herdr-ws-browser` is their headless browser (all but `herdr-ws-icon` need Node 20 or newer;
    the browser also `herdr-ws-browser engine install` once):
@@ -1113,6 +1114,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-spec ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-inbox ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-quiet ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-connector ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-phone ~/.local/bin/
    ```
