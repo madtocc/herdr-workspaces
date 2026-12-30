@@ -15,7 +15,7 @@ import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, home, appHome, notify, readTextFile, settings, window as win } from "herdr";
 import { exec } from "./posix.js";
 import { phoneView, workspacesView, offOf, looseOf, WORKSPACES, WORKSPACES_ABOUT, codeStep, listed, takenOut, leftWords, FRESH, ADMIN_URL, GET_TAILSCALE_URL } from "./phonefacts.js";
-import { kept, didView, lookedView, readingView, onlineNow, pager, DID, DID_ABOUT, DID_STEP, LOOKED, LOOKED_ABOUT } from "./phonelists.js";
+import { ALLOWED, allowedText, kept, didView, lookedView, readingView, onlineNow, pager, DID, DID_ABOUT, DID_STEP, LOOKED, LOOKED_ABOUT } from "./phonelists.js";
 import { group, page, card, row, cell, box, textLink } from "./look.js";
 import { alertsView } from "./alertview.js";
 import { alertPage, askedOf } from "./alertpage.js";
@@ -503,6 +503,18 @@ const opens = (t, id, name, v, onClick) => row(t, id, name, v.line, v.bad, svg("
 const wayBack = (t, view) => h_flex().id("wsx-ph-back").gap(4).items_center().self_start().text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => closePicking(view, cx))
   .child(svg("mods/workspace-chrome/chevron-left.svg").size(13).flex_none().text_color(t.muted)).child("Phone");
 
+// The texts that one line allowed, read when they're asked for. One line's at a time.
+const keyOf = (r) => `${r.time} ${r.phone} ${r.allowed.map((x) => x.sum).join(" ")}`;
+function showAllowed(view, r, cx) {
+  const ph = view.wsx.ph, key = keyOf(r);
+  if (ph.allowed?.key === key) { ph.allowed = null; return cx.notify(); }
+  cx.spawn(async (cx) => {
+    const texts = await Promise.all(r.allowed.map(async ({ title, sum }) => { const raw = await readTextFile(`${dir()}/allowed/${sum}.txt`).catch(() => null); return { title, ...(raw === null ? { text: null } : allowedText(raw, sum)) }; }));
+    ph.allowed = { key, texts };
+    cx.notify();
+  });
+}
+
 // The page of one list. l: its heading, the lines under it, `id` for its elements, and how wide the time is.
 function listPage(t, view, v, l) {
   const ph = view.wsx.ph, defs = shared("workspaces.defs") ?? [], blank = ph.blank;
@@ -517,8 +529,8 @@ function listPage(t, view, v, l) {
     return h_flex().flex_grow(1).flex_basis(260).min_w(0).gap_x(5).when(narrow, (el) => el.flex_wrap()).child(words).child(div().flex_none().text_color(t.muted).child(r.without));
   };
   const line = (r) => {
-    const m = r.ws ? markOf(r.ws) : null;
-    return h_flex().id(`wsx-ph-${l.id}-${r.id}`).w_full().min_h(32).px(16).py(5).gap(12).items_start().text_size(12.5).line_height("20px")
+    const m = r.ws ? markOf(r.ws) : null, open = r.allowed && ph.allowed?.key === keyOf(r) ? ph.allowed.texts : null;
+    const it = h_flex().id(`wsx-ph-${l.id}-${r.id}`).w_full().min_h(32).px(16).py(5).gap(12).items_start().text_size(12.5).line_height("20px")
       .child(div().w(l.time).flex_none().text_color(t.muted).child(r.time))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap_x(12).items_center()
         .child(what(r))
@@ -527,6 +539,12 @@ function listPage(t, view, v, l) {
             .when(Boolean(m), (el) => el.child(h_flex().size(14).flex_none().rounded(4).bg(m.color ?? t.muted).items_center().justify_center().text_size(8.5).font_bold().text_color("#ffffff").child([...r.place][0]?.toUpperCase() ?? "?")))
             .child(div().flex_1().min_w(0).truncate().child(r.place)))
           .child(div().w(100).flex_none().truncate().child(r.phone))));
+    // Behind a yes for a check or a script: the very text it was for.
+    return !r.allowed ? it : v_flex().w_full().child(it).child(v_flex().w_full().pl(16 + l.time + 12).pr(16).pb(7).gap(6).items_start()
+      .child(textLink(t, `wsx-ph-${l.id}-${r.id}-allowed`, open ? ALLOWED.hide : ALLOWED.show, (_e, cx) => showAllowed(view, r, cx)))
+      .children((open ?? []).map((x, i) => v_flex().w_full().gap(4).child(small(t, x.title)).child(x.text === null ? small(t, ALLOWED.gone)
+        : div().id(`wsx-ph-${l.id}-${r.id}-text-${i}`).w_full().max_h(260).overflow_y_scroll().px(10).py(8).rounded(7).border_1().border_color(t.border).bg(t.background).font_family("JetBrains Mono").text_size(12).line_height("17px").text_color(t.foreground).child(x.text))
+        .when(Boolean(x.more), (el) => el.child(small(t, x.more))))));
   };
   const p = pager(v, ph.most), turn = (k) => (_e, cx) => { Object.assign(ph, { most: k.most, from: k.from }); if (k.act !== "show") fromTop(view, cx); cx.notify(); };
   const more = p && h_flex().id(`wsx-ph-${l.id}-more`).w_full().px(16).py(9).gap(4).items_center().text_size(12).text_color(t.muted).when(Boolean(p.text), (el) => el.child(p.text))

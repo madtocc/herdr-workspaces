@@ -30,12 +30,7 @@ export function tryLimit(ms) {
   return ms > 0 ? Math.min(ms, TRY_MAX) : TRY_MAX;
 }
 
-// A script running in the background stops by itself at its timeout, and at 10 minutes whatever
-// that says (check.js' SCRIPT_MAX): the limit its row names ("running · stops at 2 min").
-export const SCRIPT_MAX = 600e3;
-export function scriptStops(timeoutMs) {
-  return timeoutMs > 0 ? Math.min(timeoutMs, SCRIPT_MAX) : SCRIPT_MAX;
-}
+export { SCRIPT_MAX, scriptStops } from "./autofacts.js";
 
 // After a rename: the automations that run after the old name (their When names it), said so nothing
 // is silent. "" when none.

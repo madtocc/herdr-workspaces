@@ -5,20 +5,10 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { PHONE, auto, home, part, put, runner, state, takes, text } from "./phone-autos-world.mjs";
+import { fits, like } from "./phone-autos-fits.mjs";
 
-const EX = JSON.parse(fs.readFileSync(new URL("./phone-autos-examples.json", import.meta.url), "utf8")), V = JSON.parse(fs.readFileSync(new URL("./phone-act-vectors.json", import.meta.url), "utf8"));
-const kind = (v) => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Whether an answer has the very fields that the contract's examples have, and values of a kind that one of them has there.
-const EITHER = /\.(next|model|last|trouble|said|note|took|first|code|folder|opens|out|check|missing|at)$/; // null, or what an example has
-function fits(is, examples, at = "answer") {
-  if (EITHER.test(at) && (is === null || examples.every((e) => e === null))) return;
-  const kinds = new Set(examples.map(kind));
-  assert.ok(kinds.has(kind(is)), `${at} is ${kind(is)}, the examples say ${[...kinds]}`);
-  const same = examples.filter((e) => kind(e) === kind(is));
-  if (kind(is) === "list") { const all = same.flat(); if (all.length) for (const [i, x] of is.entries()) fits(x, all, `${at}[${i}]`); }
-  if (kind(is) === "object") { const keys = new Set(same.flatMap(Object.keys)); assert.deepEqual(Object.keys(is).filter((k) => !keys.has(k)), [], `${at}: a field nobody knows`); for (const k of same.map(Object.keys).reduce((a, b) => a.filter((x) => b.includes(x)))) assert.ok(k in is, `${at}.${k} is missing`); for (const k of Object.keys(is)) fits(is[k], same.filter((e) => k in e).map((e) => e[k]), `${at}.${k}`); }
-}
-const like = (call, not = /-off|\.off/) => Object.entries(EX).filter(([n, x]) => n.startsWith(`${call}.`) && !not.test(n) && x.answer?.ok && typeof x.answer.ok === "object").map(([, x]) => x.answer.ok);
+const V = JSON.parse(fs.readFileSync(new URL("./phone-act-vectors.json", import.meta.url), "utf8"));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const T = Date.now() - 3600000, id = (min, tail) => `${T + min * 60000}-${tail}`;
 const run = (min, tail, o) => ({ id: id(min, tail), ws: "acme", name: "backup", at: T + min * 60000, why: "The 02:00 schedule", status: "started", kind: "shell", closed: T + min * 60000 + 41000, finishedAt: T + min * 60000 + 41000, durationMs: 41000, exitCode: 0, outcome: "done", summary: "Copied 1,204 files", closedWhy: "finished", ...o });
 const pub = (o) => ({ scope: "workspace", description: "", summary: "daily at 02:00", next: T + 9e7, enabled: true, error: null, warning: null, checkAllowed: true, scriptAllowed: true, trigger: { kind: "at" }, run: "agent", body: "Look at it", ...o });

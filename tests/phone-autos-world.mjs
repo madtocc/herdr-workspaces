@@ -14,9 +14,10 @@ export const PHONE = { id: "p0123456789", name: "Phone" };
 export const text = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
 export function put(f, t) { fs.mkdirSync(f.replace(/\/[^/]*$/, ""), { recursive: true }); fs.writeFileSync(f, typeof t === "string" ? t : JSON.stringify(t)); }
 
-export function home() {
-  const h = fs.realpathSync(fs.mkdtempSync("/tmp/p6-autos."));
-  homes.push(h);
+// at: one that somebody else made, and takes away again.
+export function home({ at } = {}) {
+  const h = at ?? fs.realpathSync(fs.mkdtempSync("/tmp/p6-autos."));
+  if (!at) homes.push(h);
   for (const ws of ["acme", "blog"]) { fs.mkdirSync(`${h}/work/${ws}/app`, { recursive: true }); put(`${h}/.herdr/workspaces/${ws}/workspace.jsonc`, { name: ws, root: `${h}/work/${ws}` }); }
   put(`${h}/.herdr/phone/hostkey`, "ssh-ed25519 AAAA\n");
   fs.mkdirSync(`${h}/.herdr/workspaces/.inbox`, { recursive: true });

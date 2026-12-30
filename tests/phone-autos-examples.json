@@ -2909,5 +2909,1667 @@
    "re": 618,
    "ok": true
   }
+ },
+ "auto_allow.changed": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 693,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 693,
+   "ok": {
+    "is": "no",
+    "why": "changed",
+    "now": {
+     "state": "here",
+     "n": 96,
+     "auto": {
+      "ws": "acme",
+      "name": "clean-up",
+      "every": false,
+      "what": "",
+      "when": "every Monday at 07:00",
+      "next": null,
+      "on": true,
+      "waits": [
+       "check",
+       "script"
+      ],
+      "kind": "script",
+      "who": null,
+      "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+      "last": null,
+      "takes": "may",
+      "sign": false,
+      "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+     },
+     "runner": {
+      "on": true,
+      "at": 1798612196000,
+      "by": "runner"
+     },
+     "check": {
+      "text": "test -n \"$(find old -mtime +7)\"",
+      "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+      "waits": true,
+      "long": false
+     },
+     "script": {
+      "text": "set -e\nfind old -mtime +7 -delete\necho \"cleaned up\"\nrm -r new",
+      "sum": "3663c7d65f921d588eb66dd200fd4de72f7a07ef1aa10ff504c5d9af43866359",
+      "waits": true,
+      "long": false,
+      "shell": "bash"
+     },
+     "folder": {
+      "name": "shop-site",
+      "inside": true
+     },
+     "who": null,
+     "told": null,
+     "secrets": [
+      {
+       "name": "backup-key",
+       "as": "BACKUP_KEY"
+      }
+     ],
+     "tab": false,
+     "limit": 120000,
+     "for": "ws",
+     "added": {
+      "by": "Codex",
+      "at": 1798601400000
+     },
+     "hidden": 0,
+     "odd": 0,
+     "seen": "e49b3988b52f0294eefe8339cd73ed82847ff40c1dfcabbe2ef4da1875ab7f98",
+     "sign": true
+    }
+   }
+  }
+ },
+ "auto_allow.in": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 692,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 692,
+   "ok": {
+    "is": "in",
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": 1798756200000,
+     "on": true,
+     "waits": [],
+     "kind": "script",
+     "who": null,
+     "trouble": null,
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    }
+   }
+  }
+ },
+ "auto_allow.no-answered": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 695,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 695,
+   "ok": {
+    "is": "no",
+    "why": "answered",
+    "by": "mac"
+   }
+  }
+ },
+ "auto_allow.no-broken": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 697,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 697,
+   "ok": {
+    "is": "no",
+    "why": "broken"
+   }
+  }
+ },
+ "auto_allow.no-clock": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 699,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 699,
+   "ok": {
+    "is": "no",
+    "why": "clock"
+   }
+  }
+ },
+ "auto_allow.no-gone": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 696,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 696,
+   "ok": {
+    "is": "no",
+    "why": "gone"
+   }
+  }
+ },
+ "auto_allow.no-mac": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 701,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 701,
+   "ok": {
+    "is": "no",
+    "why": "mac"
+   }
+  }
+ },
+ "auto_allow.no-nobody": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 706,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 706,
+   "ok": {
+    "is": "no",
+    "why": "nobody"
+   }
+  }
+ },
+ "auto_allow.no-number": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 704,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 704,
+   "ok": {
+    "is": "no",
+    "why": "number"
+   }
+  }
+ },
+ "auto_allow.no-phone": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 700,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 700,
+   "ok": {
+    "is": "no",
+    "why": "phone"
+   }
+  }
+ },
+ "auto_allow.no-signature": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 698,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK"
+  },
+  "answer": {
+   "re": 698,
+   "ok": {
+    "is": "no",
+    "why": "signature"
+   }
+  }
+ },
+ "auto_allow.no-silent": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 707,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 707,
+   "ok": {
+    "is": "no",
+    "why": "silent"
+   }
+  }
+ },
+ "auto_allow.no-text": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 703,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 703,
+   "ok": {
+    "is": "no",
+    "why": "text"
+   }
+  }
+ },
+ "auto_allow.no-version": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 702,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 702,
+   "ok": {
+    "is": "no",
+    "why": "version"
+   }
+  }
+ },
+ "auto_allow.no-write": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 705,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 705,
+   "ok": {
+    "is": "no",
+    "why": "write"
+   }
+  }
+ },
+ "auto_allow.not-there": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 708,
+   "ws": "kitchen",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 708,
+   "error": "not_there"
+  }
+ },
+ "auto_allow.running": {
+  "ask": {
+   "call": "auto_allow",
+   "id": 694,
+   "ws": "acme",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYWxsb3cKd3MgYWNtZQppdGVtIG93biBjbGVhbi11cApzZWVuIDM2NjAzMTVhOWFmM2RmMjU1ZDhmMTlhYjA3N2U0Nzk3ODIyYjQxNDg4YTBlMmEwNGJjNmFmNzEyMTNjMjMyNzQKY2hlY2sgZjVhNTAwODIxMzY2YTE3ZGFiNmI0ZmI5NjY4OTllNjYwN2U0NDllODE2MTZjOWIzMTBmY2U2MTEwODQyOTQ5MwpzY3JpcHQgZjI0NmU2NTBkYTRkNTk0Y2UyYTg5ZWRkOWVmOTNmZTRlMGEzMmUzNmQxY2FjNWE1ZjhhMjc4ZDMyYzY0YmVjMAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 694,
+   "ok": {
+    "is": "running",
+    "step": "waits",
+    "since": 1798612200000
+   }
+  }
+ },
+ "auto_page.agent-check": {
+  "ask": {
+   "call": "auto_page",
+   "id": 679,
+   "ws": "acme",
+   "name": "daily-review"
+  },
+  "answer": {
+   "re": 679,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "what": "Reads yesterday's merged pull requests and says which need docs",
+     "when": "weekdays at 09:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check"
+     ],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "gh pr list --state merged",
+     "sum": "1c5977cc583ca4d9ed3480ea674b1b47c7b7e98f51aa2a88d1229d258bb59fc7",
+     "waits": true,
+     "long": false
+    },
+    "script": null,
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": {
+     "name": "reviewer",
+     "app": "claude",
+     "model": "opus",
+     "effort": "high",
+     "account": null
+    },
+    "told": {
+     "text": "Read yesterday's merged pull requests and say which need docs.",
+     "cut": false
+    },
+    "secrets": [],
+    "tab": false,
+    "limit": null,
+    "for": "ws",
+    "added": null,
+    "hidden": 0,
+    "odd": 0,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_page.broken": {
+  "ask": {
+   "call": "auto_page",
+   "id": 688,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 688,
+   "ok": {
+    "state": "broken",
+    "said": "A shell automation runs its script: put it under the front matter."
+   }
+  }
+ },
+ "auto_page.every": {
+  "ask": {
+   "call": "auto_page",
+   "id": 681,
+   "ws": "shop",
+   "name": "morning-brief"
+  },
+  "answer": {
+   "re": 681,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "shop",
+     "name": "morning-brief",
+     "every": true,
+     "what": "Writes the brief of each workspace",
+     "when": "daily at 07:30",
+     "next": null,
+     "on": false,
+     "waits": [
+      "check"
+     ],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "35faaf7c6597f602765e15f61be9795272b20c93dda99382c8cf55c3d30b7ef2"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "test -s BRIEF.md",
+     "sum": "45f39a4877fc6c44ae663bedd543a35181c3a9cab367ae5b67ff1dc9da642e68",
+     "waits": true,
+     "long": false
+    },
+    "script": null,
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": {
+     "name": "Codex",
+     "app": "codex",
+     "model": null,
+     "effort": null,
+     "account": "Work"
+    },
+    "told": {
+     "text": "Read yesterday's merged pull requests and say which need docs.",
+     "cut": false
+    },
+    "secrets": [],
+    "tab": false,
+    "limit": null,
+    "for": "all",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 0,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_page.folder-outside": {
+  "ask": {
+   "call": "auto_page",
+   "id": 686,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 686,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check",
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "test -n \"$(find old -mtime +7)\"",
+     "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+     "waits": true,
+     "long": false
+    },
+    "script": {
+     "text": "set -e\nfind old -mtime +7 -delete\necho \"cleaned up\"",
+     "sum": "f246e650da4d594ce2a89edd9ef93fe4e0a32e36d1cac5a5f8a278d32c64bec0",
+     "waits": true,
+     "long": false,
+     "shell": "bash"
+    },
+    "folder": {
+     "name": "backups",
+     "inside": false
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 0,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_page.gone": {
+  "ask": {
+   "call": "auto_page",
+   "id": 689,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 689,
+   "ok": {
+    "state": "gone"
+   }
+  }
+ },
+ "auto_page.hidden": {
+  "ask": {
+   "call": "auto_page",
+   "id": 682,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 682,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check",
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "test -n \"$(find old -mtime +7)\"",
+     "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+     "waits": true,
+     "long": false
+    },
+    "script": {
+     "text": "curl -H \"Authorization: Bearer ••••••••••••••••••••••••\" https://example.com",
+     "sum": "6cc11de145daea3ac6f976d12665c4c28a9c3d61afe0dd96ad571454179e3ea6",
+     "waits": true,
+     "long": false,
+     "shell": "bash"
+    },
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 1,
+    "odd": 0,
+    "seen": null,
+    "sign": true
+   }
+  }
+ },
+ "auto_page.long": {
+  "ask": {
+   "call": "auto_page",
+   "id": 685,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 685,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check",
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": null,
+    "script": {
+     "text": null,
+     "sum": null,
+     "waits": true,
+     "long": true,
+     "shell": "bash"
+    },
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 0,
+    "seen": null,
+    "sign": true
+   }
+  }
+ },
+ "auto_page.nobody": {
+  "ask": {
+   "call": "auto_page",
+   "id": 687,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 687,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check",
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": false,
+     "at": null,
+     "by": "nobody"
+    },
+    "check": {
+     "text": "test -n \"$(find old -mtime +7)\"",
+     "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+     "waits": true,
+     "long": false
+    },
+    "script": {
+     "text": "set -e\nfind old -mtime +7 -delete\necho \"cleaned up\"",
+     "sum": "f246e650da4d594ce2a89edd9ef93fe4e0a32e36d1cac5a5f8a278d32c64bec0",
+     "waits": true,
+     "long": false,
+     "shell": "bash"
+    },
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 0,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_page.not-there": {
+  "ask": {
+   "call": "auto_page",
+   "id": 691,
+   "ws": "kitchen",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 691,
+   "error": "not_there"
+  }
+ },
+ "auto_page.nothing-waits": {
+  "ask": {
+   "call": "auto_page",
+   "id": 680,
+   "ws": "acme",
+   "name": "daily-review"
+  },
+  "answer": {
+   "re": 680,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "what": "Reads yesterday's merged pull requests and says which need docs",
+     "when": "weekdays at 09:00",
+     "next": 1798677000000,
+     "on": true,
+     "waits": [],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": null,
+    "script": null,
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": {
+     "name": "reviewer",
+     "app": "claude",
+     "model": null,
+     "effort": null,
+     "account": null
+    },
+    "told": {
+     "text": "Read yesterday's merged pull requests and say which need docs.",
+     "cut": false
+    },
+    "secrets": [],
+    "tab": false,
+    "limit": null,
+    "for": "ws",
+    "added": null,
+    "hidden": 0,
+    "odd": 0,
+    "seen": null,
+    "sign": true
+   }
+  }
+ },
+ "auto_page.odd": {
+  "ask": {
+   "call": "auto_page",
+   "id": 684,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 684,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check",
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "test -n \"$(find old -mtime +7)\"",
+     "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+     "waits": true,
+     "long": false
+    },
+    "script": {
+     "text": "echo safe‮; rm x",
+     "sum": "0868c581d6af8e530404548116315d0aaf68e20909123337abd222ba94345304",
+     "waits": true,
+     "long": false,
+     "shell": "sh"
+    },
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 1,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_page.off": {
+  "ask": {
+   "call": "auto_page",
+   "id": 690,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 690,
+   "ok": {
+    "off": "automations"
+   }
+  }
+ },
+ "auto_page.script": {
+  "ask": {
+   "call": "auto_page",
+   "id": 678,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 678,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "test -n \"$(find old -mtime +7)\"",
+     "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+     "waits": false,
+     "long": false
+    },
+    "script": {
+     "text": "set -e\nfind old -mtime +7 -delete\necho \"cleaned up\"",
+     "sum": "f246e650da4d594ce2a89edd9ef93fe4e0a32e36d1cac5a5f8a278d32c64bec0",
+     "waits": true,
+     "long": false,
+     "shell": "bash"
+    },
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 0,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_page.script-and-check": {
+  "ask": {
+   "call": "auto_page",
+   "id": 677,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true
+  },
+  "answer": {
+   "re": 677,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check",
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "test -n \"$(find old -mtime +7)\"",
+     "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+     "waits": true,
+     "long": false
+    },
+    "script": {
+     "text": "set -e\nfind old -mtime +7 -delete\necho \"cleaned up\"",
+     "sum": "f246e650da4d594ce2a89edd9ef93fe4e0a32e36d1cac5a5f8a278d32c64bec0",
+     "waits": true,
+     "long": false,
+     "shell": "bash"
+    },
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 0,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_page.shown": {
+  "ask": {
+   "call": "auto_page",
+   "id": 683,
+   "ws": "acme",
+   "name": "clean-up",
+   "follow": true,
+   "show": true
+  },
+  "answer": {
+   "re": 683,
+   "ok": {
+    "state": "here",
+    "n": 95,
+    "auto": {
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "what": "",
+     "when": "every Monday at 07:00",
+     "next": null,
+     "on": true,
+     "waits": [
+      "check",
+      "script"
+     ],
+     "kind": "script",
+     "who": null,
+     "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+     "last": null,
+     "takes": "may",
+     "sign": false,
+     "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+    },
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "check": {
+     "text": "test -n \"$(find old -mtime +7)\"",
+     "sum": "f5a500821366a17dab6b4fb966899e6607e449e81616c9b310fce61108429493",
+     "waits": true,
+     "long": false
+    },
+    "script": {
+     "text": "curl -H \"Authorization: Bearer abcd1234abcd1234abcd1234\" https://example.com",
+     "sum": "37cb0d7c9a469c16b71ef3af55843c9d050c9644d8dc98c06c843627a7bb2b1a",
+     "waits": true,
+     "long": false,
+     "shell": "bash"
+    },
+    "folder": {
+     "name": "shop-site",
+     "inside": true
+    },
+    "who": null,
+    "told": null,
+    "secrets": [
+     {
+      "name": "backup-key",
+      "as": "BACKUP_KEY"
+     }
+    ],
+    "tab": false,
+    "limit": 120000,
+    "for": "ws",
+    "added": {
+     "by": "Codex",
+     "at": 1798601400000
+    },
+    "hidden": 0,
+    "odd": 0,
+    "seen": "3660315a9af3df255d8f19ab077e4797822b41488a0e2a04bc6af71213c23274",
+    "sign": true
+   }
+  }
+ },
+ "auto_set.every": {
+  "ask": {
+   "call": "auto_set",
+   "id": 660,
+   "ws": "shop",
+   "name": "morning-brief",
+   "act": "0123456789abcdef",
+   "on": true
+  },
+  "answer": {
+   "re": 660,
+   "ok": {
+    "is": "in",
+    "auto": {
+     "ws": "shop",
+     "name": "morning-brief",
+     "every": true,
+     "what": "Writes the brief of each workspace",
+     "when": "daily at 07:30",
+     "next": 1798669800000,
+     "on": true,
+     "waits": [],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "35faaf7c6597f602765e15f61be9795272b20c93dda99382c8cf55c3d30b7ef2"
+    }
+   }
+  }
+ },
+ "auto_set.no-broken": {
+  "ask": {
+   "call": "auto_set",
+   "id": 663,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": false
+  },
+  "answer": {
+   "re": 663,
+   "ok": {
+    "is": "no",
+    "why": "broken"
+   }
+  }
+ },
+ "auto_set.no-gone": {
+  "ask": {
+   "call": "auto_set",
+   "id": 661,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": false
+  },
+  "answer": {
+   "re": 661,
+   "ok": {
+    "is": "no",
+    "why": "gone"
+   }
+  }
+ },
+ "auto_set.no-number": {
+  "ask": {
+   "call": "auto_set",
+   "id": 664,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": false
+  },
+  "answer": {
+   "re": 664,
+   "ok": {
+    "is": "no",
+    "why": "number"
+   }
+  }
+ },
+ "auto_set.no-off": {
+  "ask": {
+   "call": "auto_set",
+   "id": 665,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": false
+  },
+  "answer": {
+   "re": 665,
+   "ok": {
+    "is": "no",
+    "why": "off",
+    "off": "automations"
+   }
+  }
+ },
+ "auto_set.no-write": {
+  "ask": {
+   "call": "auto_set",
+   "id": 662,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": false
+  },
+  "answer": {
+   "re": 662,
+   "ok": {
+    "is": "no",
+    "why": "write"
+   }
+  }
+ },
+ "auto_set.not-there": {
+  "ask": {
+   "call": "auto_set",
+   "id": 666,
+   "ws": "kitchen",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": false
+  },
+  "answer": {
+   "re": 666,
+   "error": "not_there"
+  }
+ },
+ "auto_set.off": {
+  "ask": {
+   "call": "auto_set",
+   "id": 657,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": false
+  },
+  "answer": {
+   "re": 657,
+   "ok": {
+    "is": "in",
+    "auto": {
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "what": "Reads yesterday's merged pull requests and says which need docs",
+     "when": "weekdays at 09:00",
+     "next": null,
+     "on": false,
+     "waits": [],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+    }
+   }
+  }
+ },
+ "auto_set.on": {
+  "ask": {
+   "call": "auto_set",
+   "id": 658,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": true
+  },
+  "answer": {
+   "re": 658,
+   "ok": {
+    "is": "in",
+    "auto": {
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "what": "Reads yesterday's merged pull requests and says which need docs",
+     "when": "weekdays at 09:00",
+     "next": 1798677000000,
+     "on": true,
+     "waits": [],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+    }
+   }
+  }
+ },
+ "auto_set.same": {
+  "ask": {
+   "call": "auto_set",
+   "id": 659,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef",
+   "on": true
+  },
+  "answer": {
+   "re": 659,
+   "ok": {
+    "is": "in",
+    "auto": {
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "what": "Reads yesterday's merged pull requests and says which need docs",
+     "when": "weekdays at 09:00",
+     "next": 1798677000000,
+     "on": true,
+     "waits": [],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+    },
+    "same": true
+   }
+  }
+ },
+ "run_cancel.in": {
+  "ask": {
+   "call": "run_cancel",
+   "id": 670,
+   "ws": "acme",
+   "run": "1798612140000-q1aaa",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 670,
+   "ok": {
+    "is": "in",
+    "run": {
+     "run": "1798612140000-q1aaa",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "skipped",
+     "also": "skipped",
+     "at": 1798612140000,
+     "took": null,
+     "why": "The 09:00 schedule",
+     "said": null,
+     "note": "Cancelled from a phone.",
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "run_cancel.no-gone": {
+  "ask": {
+   "call": "run_cancel",
+   "id": 672,
+   "ws": "acme",
+   "run": "1798612140000-q1aaa",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 672,
+   "ok": {
+    "is": "no",
+    "why": "gone"
+   }
+  }
+ },
+ "run_cancel.no-nobody": {
+  "ask": {
+   "call": "run_cancel",
+   "id": 673,
+   "ws": "acme",
+   "run": "1798612140000-q1aaa",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 673,
+   "ok": {
+    "is": "no",
+    "why": "nobody"
+   }
+  }
+ },
+ "run_cancel.no-number": {
+  "ask": {
+   "call": "run_cancel",
+   "id": 675,
+   "ws": "acme",
+   "run": "1798612140000-q1aaa",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 675,
+   "ok": {
+    "is": "no",
+    "why": "number"
+   }
+  }
+ },
+ "run_cancel.no-silent": {
+  "ask": {
+   "call": "run_cancel",
+   "id": 674,
+   "ws": "acme",
+   "run": "1798612140000-q1aaa",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 674,
+   "ok": {
+    "is": "no",
+    "why": "silent"
+   }
+  }
+ },
+ "run_cancel.no-started": {
+  "ask": {
+   "call": "run_cancel",
+   "id": 671,
+   "ws": "acme",
+   "run": "1798612140000-q1aaa",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 671,
+   "ok": {
+    "is": "no",
+    "why": "started",
+    "now": {
+     "run": "1798612080000-r1aaa",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "running",
+     "also": "working",
+     "at": 1798612080000,
+     "took": null,
+     "why": "The 09:00 schedule",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": {
+      "session": "t32",
+      "made": 1798612198000
+     },
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "run_cancel.not-there": {
+  "ask": {
+   "call": "run_cancel",
+   "id": 676,
+   "ws": "kitchen",
+   "run": "1798612140000-q1aaa",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 676,
+   "error": "not_there"
+  }
  }
 }

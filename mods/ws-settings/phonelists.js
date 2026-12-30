@@ -202,8 +202,26 @@ function buildWords({ on, item, slices }, whole) {
   return `Started ${some} of ${cardNamed(item, whole)}: ${on}${names ? `, ${names}` : ""}`;
 }
 // An automation: what was done with it.
-const AUTO = { run: (n) => `Ran ${n}`, "run-text": (n) => `Ran ${n} with words of their own` };
+const AUTO = {
+  run: (n) => `Ran ${n}`, "run-text": (n) => `Ran ${n} with words of their own`, on: (n) => `Turned ${n} on`, off: (n) => `Turned ${n} off`,
+  cancel: (n) => `Cancelled a run of ${n}`, stop: (n) => `Stopped a run of ${n}`,
+  "allow-check": (n) => `Allowed ${n}'s check`, "allow-script": (n) => `Allowed ${n}'s script`, "allow-both": (n) => `Allowed ${n}'s check and script`,
+};
 const autoWords = ({ on, how }) => (text(on) ? of(AUTO, how)?.(on) ?? null : null);
+// The texts that such a line allowed: [{ title, sum }], or null. Each lies whole in ~/.herdr/phone/allowed/<sum>.txt.
+export const ALLOWED = { show: "Show what was allowed", hide: "Hide what was allowed", gone: "This text isn't there any more." };
+const PARTS = { "allow-check": ["Check"], "allow-script": ["Script"], "allow-both": ["Check", "Script"] };
+function allowedOf({ what, how, kept: sums }) {
+  const titles = what === "auto" ? of(PARTS, how) : null;
+  return titles && Array.isArray(sums) && sums.length === titles.length && sums.every((s) => /^[0-9a-f]{64}$/.test(s)) ? sums.map((sum, i) => ({ title: titles[i], sum })) : null;
+}
+// Such a text as it's drawn: a sign that can't be seen, or that turns the direction of writing, stands there as its number, and a very long one is cut.
+const DRAWN = 12000;
+const ODD = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+export function allowedText(raw, sum) {
+  const all = String(raw), some = all.length > DRAWN ? all.slice(0, DRAWN).replace(/[\ud800-\udbff]$/, "") : all;
+  return { text: some.replace(ODD, (c) => `⟨${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`), more: some.length < all.length ? `It goes on: the whole text is in ~/.herdr/phone/allowed/${sum}.txt` : null };
+}
 // What one thing of looked.json says, or null for a kind this version doesn't know. face: how its phone asks. unsure: nobody
 // can tell any more whether it was written, so it only "may have" been.
 export function thingWords(e, face, whole = false) {
@@ -212,7 +230,7 @@ export function thingWords(e, face, whole = false) {
   return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went|ran)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone", ran: "run" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.
-const forAll = (e) => e.what === "setting" && (e.for === "all" || e.on === "face" || (e.on === "back" && e.how === "guide"));
+const forAll = (e) => (e.what === "auto" && e.for === "all") || e.what === "setting" && (e.for === "all" || e.on === "face" || (e.on === "back" && e.how === "guide"));
 
 // --- the lines ---
 
@@ -268,7 +286,7 @@ export function didView(list, { things = [], phones = null, now, most = DID_STEP
   };
 }
 const didRow = (e) => (e.what === "connected" ? { without: null, ws: null, place: "This Mac", phone: String(e.name ?? "") } : { without: null, ws: e.ws ?? null, place: String(e.place ?? ""), phone: String(e.name ?? "") });
-const thingRow = (e, face) => ({ without: e.face === false ? `· without ${face(e.phone)}` : null, ...(forAll(e) ? { ws: null, place: EVERY } : placeOf(e)), phone: named(e) });
+const thingRow = (e, face) => ({ without: e.face === false ? `· without ${face(e.phone)}` : null, ...(forAll(e) ? { ws: null, place: EVERY } : placeOf(e)), phone: named(e), ...(allowedOf(e) && { allowed: allowedOf(e) }) });
 const placeOf = (e) => (text(e.ws) ? { ws: e.ws, place: text(e.place) || e.ws } : { ws: null, place: NONE });
 // How many of these, newest first, are newer than t; how many of these, smallest first, are smaller than i.
 const newerThan = (list, t) => half(list.length, (m) => list[m].at > t);

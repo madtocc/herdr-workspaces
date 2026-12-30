@@ -27,8 +27,10 @@ await r.load(cx);
 for (const a of r.list.acme) if (a.name !== "new") { r.state.allowed[`acme/${a.name}`] = a.check; r.state.allowedScripts[`acme/${a.name}`] = a.body; }
 const wait = async (fn) => { for (let i = 0; i < 300; i++) { const v = fn(); if (v) return v; await new Promise((ok) => setTimeout(ok, 10)); } throw new Error(`waited in vain: ${fn}`); };
 const said = (id) => { try { return JSON.parse(fs.readFileSync(`${INBOX}/${nameOf(id)}.said`, "utf8")); } catch { return null; } };
-const send = (name, text = "") => { const id = { phone: PHONE, act: (++n).toString(16).padStart(16, "0") }, at = Date.now(); put(`${INBOX}/${nameOf(id)}.ask`, JSON.stringify({ v: 1, ...id, at, until: at + 8000, do: "run", workspace: "acme", name, text })); return id; };
-const ended = async (name, text) => { const id = send(name, text); r.phone.look(); return { id, end: await wait(() => { const s = said(id); return s && s.is !== "running" ? s : null; }) }; };
+const asked = (what) => { const id = { phone: PHONE, act: (++n).toString(16).padStart(16, "0") }, at = Date.now(); put(`${INBOX}/${nameOf(id)}.ask`, JSON.stringify({ v: 1, ...id, at, until: at + 8000, workspace: "acme", ...what })); return id; };
+const send = (name, text = "") => asked({ do: "run", name, text });
+const endOf = async (id) => { r.phone.look(); return { id, end: await wait(() => { const s = said(id); return s && s.is !== "running" ? s : null; }) }; };
+const ended = (name, text) => endOf(send(name, text)), did = async (what) => { const { end } = await endOf(asked(what)); return end.why ?? end.is; };
 const lines = (f) => { try { return fs.readFileSync(`${HOME}/work/${f}`, "utf8").trim().split("\n").length; } catch { return 0; } };
 const runs = () => shared("workspaces.automation.runs");
 
@@ -57,7 +59,67 @@ await wait(() => lines("slow") === 2);
 const checked = await ended("checked");
 await wait(() => lines("checked") === 1);
 assert.equal(checked.end.is, "in");
+// Switched in its file: it's published as soon as the ask is answered, whatever the folder watch says.
+auto("slow", { enabled: true }, "sleep 0.3; echo x >>slow");
+assert.equal(await did({ do: "look" }), "in");
+assert.equal(shared("workspaces.automations").acme.find((a) => a.name === "slow").enabled, true);
+// A look at the files that began earlier and ends later doesn't bring back what they were.
+const vault = r.readVault, list = r.list;
+let go;
+r.readVault = () => new Promise((ok) => { go = ok; });
+const late = r.load(cx);
+r.readVault = vault;
+await r.load(cx);
+const newer = r.list;
+go();
+await late;
+assert.ok(r.list === newer && newer !== list);
+
+// Cancel: one that waits its turn, one that began meanwhile, and one that nobody knows.
+const slow = r.find("acme", "slow");
+r.free = () => false;
+r.enqueue("acme", slow, "The 09:00 schedule", {}, null, Date.now(), { key: "acme/slow" });
+const queued = () => runs().find((x) => x.status === "queued").id, one = queued();
+assert.equal(await did({ do: "cancel", workspace: "blog", run: one }), "gone");
+assert.equal(await did({ do: "cancel", run: one }), "in");
+assert.deepEqual([runs().find((x) => x.id === one).status, runs().find((x) => x.id === one).note, r.waitQueue.length], ["skipped", "Cancelled from a phone.", 0]);
+assert.equal(await did({ do: "cancel", run: one }), "gone");
+r.enqueue("acme", slow, "The 10:00 schedule", {}, null, Date.now(), { key: "acme/slow" });
+const two = queued();
+r.free = () => true;
+r.drain(cx, true);
+assert.equal(await did({ do: "cancel", run: two }), "started");
+await wait(() => runs().find((x) => x.was === two)?.closed);
+assert.equal(await did({ do: "cancel", run: two }), "started");
+assert.deepEqual([lines("slow"), r.waited.size], [3, 0]);
+
+// Allow: exactly the text that was signed, all of it or none, and only once it's on the disk.
+const memory = () => JSON.parse(fs.readFileSync(r.store.file, "utf8")), body = "echo never >>never";
+auto("both", { check: "echo there" }, "echo both >>both");
+const both = { do: "allow", name: "both", check: "echo there", script: "echo both >>both" }, mine = () => { const m = memory(); return [m.allowed["acme/both"], m.allowedScripts["acme/both"]]; };
+assert.equal(await did({ ...both, script: "echo another" }), "changed");
+assert.deepEqual(mine(), [undefined, undefined], "its check isn't allowed alone then");
+const { file } = r.store;
+r.store.file = "/dev/null/no";
+assert.equal(await did(both), "write");
+assert.deepEqual([r.state.allowed["acme/both"], r.state.allowedScripts["acme/both"]], [undefined, undefined]);
+r.store.file = file;
+r.store.old = fs.readFileSync(file, "utf8");
+assert.deepEqual([await did(both), mine()], ["in", [both.check, both.script]]);
+assert.equal(await did(both), "answered");
+assert.equal(await did({ do: "allow", name: "nothing", script: "x" }), "gone");
+assert.equal(await did({ do: "allow", name: "both" }), "text");
+put(`${HOME}/.herdr/automations/every.md`, "---\nrun: shell\n---\necho every\n");
+assert.equal(await did({ do: "allow", workspace: "*", name: "every", script: "echo every" }), "in");
+assert.equal(memory().allowedScripts["*/every"], "echo every");
+// The script changes right after the yes: that one waits, and never runs.
+assert.equal(await did({ do: "allow", name: "new", script: body }), "in");
+auto("new", {}, "echo changed >>never");
+const after = await ended("new");
+assert.deepEqual([runs().find((x) => x.id === after.end.run).status, lines("never")], ["waiting", 0]);
+
 on = false;
+assert.equal(await did(both), "off");
 assert.deepEqual([(await ended("backup")).end.why, lines("ran")], ["off", 1]);
 assert.equal(r.asked.size, 0);
 process.exit(0);

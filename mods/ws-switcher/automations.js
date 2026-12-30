@@ -144,12 +144,12 @@ import {
 import { OFF_NOTE, everyNext } from "./featuregate.js";
 import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, pauseEnds, lookFrom } from "./pausefacts.js";
 import { loadPause } from "./defs.js";
-import { Taker } from "./phoneasks.js";
+import { Taker, CANCEL_PHONE } from "./phoneasks.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
 import { split, field, parentOf, withFields } from "./cardfields.js";
 import { cantBuild } from "./nobuildfacts.js";
-import { outcomeOf } from "./notif.js";
+import { outcomeOf, allowVerdict } from "./notif.js";
 import { parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
 
 const SPACE = "Automations";
@@ -476,10 +476,12 @@ export class Runner {
     this.vaultLooked = 0;
     this.held = null;           // the workspaces paused at the last tick
     this.asked = new Map();     // a start that a phone asked for, while it's under way (asking()) -> { ask, say, done }
+    this.waited = new Map();    // a start out of the queue, while it's under way ("<workspace>/<name> <at>") -> the queued run's id
+    this.loads = { begun: 0, in: 0 }; // load()s by number: one that began earlier doesn't put its list over a newer one
     this.phone = new Taker({
       dir: () => `${wsDir()}/.inbox`, list: (at) => fs.readdir(at), read: readTextFile, now: () => Date.now(), by: () => h?.by?.() ?? {}, log: (m) => console.log(m),
       put: async (file, text) => { if (!(await ran("sh", ["-c", PUT, "sh", file, text]))) throw new Error("it couldn't be written"); }, move: (from, to) => ran("mv", [from, to]),
-    }).on("run", (ask, say) => this.askFromPhone(ask, say));
+    }).on("run", (ask, say) => this.askFromPhone(ask, say)).on("look", () => this.lookForPhone()).on("cancel", (ask) => this.cancelFromPhone(ask)).on("allow", (ask) => this.allowFromPhone(ask));
     this.unreadPauses = new Set(); // those whose pause file can't be read, said once in the output
   }
 
@@ -1013,6 +1015,7 @@ export class Runner {
     }
     // Before the files: a save in the screen allows its check, then writes the file.
     this.approvals();
+    const nth = ++this.loads.begun;
     await this.readVault();
     const list = {};
     const globals = await loadAutomations(FILES, globalDir(), "global");
@@ -1020,6 +1023,8 @@ export class Runner {
       const own = await loadAutomations(FILES, `${d.dir}/automations`, "workspace");
       list[d.id] = chainErrors(this.applyVault(d.id, withGlobals(own, globals, d.id)));
     }
+    if (nth < this.loads.in) return; // one that began later has read the files already
+    this.loads.in = nth;
     this.globals = chainErrors(globals);
     const now = Date.now();
     for (const [ws, autos] of Object.entries(list)) {
@@ -1303,7 +1308,8 @@ export class Runner {
     for (const [k, f] of Object.entries(this.files)) {
       if (now - f.at >= QUIET) { delete this.files[k]; this.filesFire(cx, f); }
     }
-    if (now - this.polled >= 2000) { this.polled = now; this.inbox(cx); this.phone.look(); }
+    if (now - this.polled >= 2000) { this.polled = now; this.inbox(cx); }
+    this.phone.look(); // each time: a folder watch may tell of a change seconds late, and somebody waits for this one
     this.lookAtVault(cx, now);
     this.tellAdders(cx, now);
     if (on && now - this.ghPolled >= POLL) { this.ghPolled = now; this.github(cx); }
@@ -1359,6 +1365,48 @@ export class Runner {
     if (!a) return { is: "no", why: "gone" };
     if (this.starting.has(`${ws}/${name}`)) say({ step: "turn" });
     return new Promise((done) => this.fire(this.cx, ws, a, FROM_PHONE, body ? { text: body, event: body } : {}, { manual: true, asked: { ask: `${phone}-${act}`, say, done } }));
+  }
+  // A phone switched one on or off in its file: the files are read again now, however late the folder watch tells of it.
+  async lookForPhone() {
+    if (!this.loaded) return { is: "no", why: "busy" };
+    await this.load(this.cx);
+    return { is: "in" };
+  }
+  // Cancel on a phone: { workspace, run }, a run that waits its turn.
+  cancelFromPhone({ workspace: ws, run }) {
+    if (!this.loaded) return { is: "no", why: "busy" };
+    if (this.waitQueue.some((q) => q.id === run && q.ws === ws)) { this.cancel(run, CANCEL_PHONE); return { is: "in" }; }
+    return { is: "no", why: [...this.waited.values()].includes(run) || this.state.runs.some((r) => r.ws === ws && r.was === run) ? "started" : "gone" };
+  }
+  // Allow on a phone: { workspace ("*" for one that every workspace has), name, check?, script? }, each the text the person signed. The file is
+  // read again here, and all of it is allowed or none. It says so only once the runner's memory on the disk has it.
+  async allowFromPhone({ workspace: ws, name, check, script }) {
+    if (!this.automationsOn()) return { is: "no", why: "off" };
+    if (!this.loaded) return { is: "no", why: "busy" };
+    const every = ws === "*", dir = every ? globalDir() : this.def(ws)?.dir && `${this.def(ws).dir}/automations`;
+    if (!dir || typeof name !== "string" || !name || name.includes("/") || name.startsWith(".")) return { is: "no", why: "gone" };
+    const asks = Object.entries({ check, script }).filter(([, text]) => text !== undefined);
+    if (!asks.length) return { is: "no", why: "text" };
+    const file = `${dir}/${name}.md`, text = await readTextFile(file).catch(() => null);
+    if (text === null) return { is: "no", why: "gone" };
+    const a = parseAutomation(name, file, text, every ? "global" : "workspace"), k = `${ws}/${name}`, maps = { check: ["allowed", a.check], script: ["allowedScripts", a.body] };
+    if (a.error) return { is: "no", why: "broken" };
+    if (!asks.every(([part, text]) => allowVerdict({ part, text }, a).ok)) return { is: "no", why: "changed" };
+    // --- nothing is waited for from the read to here, and none from here to the store ---
+    if (asks.every(([part]) => this.state[maps[part][0]][k] === maps[part][1])) return { is: "no", why: "answered" };
+    const was = asks.map(([part]) => [maps[part][0], this.state[maps[part][0]][k]]), tells = this.adderTells;
+    this.allow({ workspace: ws, name, check, script });
+    this.save();
+    for (let turn; turn !== this.store.turn;) await (turn = this.store.turn); // a later save takes an earlier one's place
+    let kept = null;
+    try { kept = JSON.parse(await readTextFile(this.store.file)); } catch {}
+    if (asks.every(([part]) => kept?.[maps[part][0]]?.[k] === maps[part][1])) { this.publish(); return { is: "in" }; }
+    // It couldn't be written down: then it isn't allowed here either, or a later save would bring it.
+    for (const [map, had] of was) if (had === undefined) delete this.state[map][k]; else this.state[map][k] = had;
+    this.adderTells = tells;
+    this.save();
+    this.publish();
+    return { is: "no", why: "write" };
   }
   // The start under way that has this time and reason, when a phone asked for it.
   asking(ws, name, at, why) { return why === FROM_PHONE ? this.asked.get(`${ws}/${name} ${at}`) : undefined; }
@@ -1419,10 +1467,11 @@ export class Runner {
   // Starts of one automation take turns, so a burst of calls all run, one after another.
   // extra: { chainDepth, reserved (a slot is held for it: the queue's), checked (its check's
   // output, from before it waited) }.
-  start(ws, a, why, vars, key, place, manual, { asked = null, ...extra } = {}) {
+  start(ws, a, why, vars, key, place, manual, { asked = null, waited = null, ...extra } = {}) {
     let at = Date.now();
     while (asked && this.asked.has(`${ws}/${a.name} ${at}`)) at++;
     if (asked) this.asked.set(`${ws}/${a.name} ${at}`, asked);
+    if (waited) this.waited.set(`${ws}/${a.name} ${at}`, waited);
     this.starting.set(key, (this.starting.get(key) ?? 0) + 1);
     const go = async () => {
       try { await this.launch(ws, a, why, vars, at, place, manual, { ...extra, key }); }
@@ -1431,6 +1480,7 @@ export class Runner {
         notify({ title: `${a.name} didn't start`, body: `${this.where(ws, a)}${message(e)}`, level: "error", action: openAt(ws, a) });
       }
       if (asked) { this.asked.delete(`${ws}/${a.name} ${at}`); asked.done({ is: "no", why: "busy" }); } // when it's in the runs, that was said already
+      if (waited) this.waited.delete(`${ws}/${a.name} ${at}`);
       const left = (this.starting.get(key) ?? 1) - 1;
       if (left > 0) this.starting.set(key, left); else { this.starting.delete(key); this.queue.delete(key); }
     };
@@ -1468,11 +1518,11 @@ export class Runner {
 
   // A queued run cancelled (the Automations screen's Cancel): out of the queue, noted as skipped. One
   // that started meanwhile, or is gone, is left as it is: the screen then shows it as it is.
-  cancel(id) {
+  cancel(id, note = CANCEL_NOTE) {
     const q = this.waitQueue.find((x) => x.id === id);
     if (!q) return false;
     this.waitQueue = this.waitQueue.filter((x) => x !== q);
-    this.patch(id, { status: "skipped", note: CANCEL_NOTE });
+    this.patch(id, { status: "skipped", note });
     return true;
   }
 
@@ -1489,7 +1539,7 @@ export class Runner {
       if (!this.free(q.kind)) { left.push(q); continue; }
       this.launching[q.kind]++;
       this.state.runs = this.state.runs.filter((r) => r.id !== q.id);
-      cx.spawn(async (cx) => { await this.start(q.ws, a, q.why, q.vars, q.key, q.place, false, { ...q.extra, reserved: true }); cx.notify(); });
+      cx.spawn(async (cx) => { await this.start(q.ws, a, q.why, q.vars, q.key, q.place, false, { ...q.extra, reserved: true, waited: q.id }); cx.notify(); });
     }
     this.waitQueue = left;
   }
@@ -1671,7 +1721,7 @@ export class Runner {
       started();
       return;
     }
-    const id = this.log({ ws, name: a.name, at, why, status: "running", kind: "shell", shell, folder, notify: level, ...depth, ...named });
+    const id = this.log({ ws, name: a.name, at, began: Date.now(), why, status: "running", kind: "shell", shell, folder, notify: level, ...depth, ...named });
     release();
     started();
     // With secrets, what comes back (and so the log, the summary, {{output}}) is redacted by the CLI.
@@ -1916,8 +1966,8 @@ export class Runner {
   // A run into the runs (newest first); its id. History keeps RUNS_PER_AUTOMATION of each
   // automation's and RUNS_MAX in all (autofacts.js: pruneRuns); a dropped one's log file goes too.
   log(r) {
-    const id = `${r.at}-${Math.random().toString(36).slice(2, 7)}`, asked = this.asking(r.ws, r.name, r.at, r.why);
-    this.state.runs = this.prune([{ id, ...r, ...(asked && { ask: asked.ask }) }, ...this.state.runs]);
+    const id = `${r.at}-${Math.random().toString(36).slice(2, 7)}`, asked = this.asking(r.ws, r.name, r.at, r.why), was = this.waited.get(`${r.ws}/${r.name} ${r.at}`);
+    this.state.runs = this.prune([{ id, ...r, ...(asked && { ask: asked.ask }), ...(was && { was }) }, ...this.state.runs]);
     this.save();
     this.publish();
     asked?.done({ is: "in", run: id });

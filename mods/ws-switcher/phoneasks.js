@@ -14,6 +14,8 @@
 
 export const WAIT = 8000;        // ms until nobody takes it any more
 export const SILENT = 300000;    // a taker that said nothing for so long isn't heard of again
+// What a run says that a phone cancelled: also how the part for phones sees that it was that.
+export const CANCEL_PHONE = "Cancelled from a phone.";
 const AGAIN = 60000;             // it says that it still runs at least this often
 export const OLD = 24 * 3600000; // what's left of one goes after a day
 const NAME = /^(p[0-9a-f]{10})-([0-9a-f]{16})\.(ask|taken|said|back)$/;

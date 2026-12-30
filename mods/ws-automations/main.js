@@ -56,7 +56,7 @@ import { parseWhen, describe, nextAt, shortTime } from "./when.js";
 import { KNOBS, words, programOf, knobsIn, configModels, listable, keptModels, listModels, shownModels, knobsText, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { runCheck, runShellScript, checkEnv } from "./check.js";
 import { LOG_FILE, readState, seenLines, withLines, write as writeSeen } from "./putawayfacts.js";
-import { runWord, splitFront, fieldValue, withFrontFields, normCheck, normScript, parseDuration, formatDuration, effectiveTimeout, effectiveNotify, SHELLS } from "./autofacts.js";
+import { runWord, splitFront, fieldValue, withFrontFields, switched, normCheck, normScript, parseDuration, formatDuration, effectiveTimeout, effectiveNotify, SHELLS } from "./autofacts.js";
 import { DRAFTER_NAMES, DRAFT_MODEL, DRAFT_TIMEOUT, SCHEMA, GUIDE, buildDraftCommand, parseDraftOutput, pickDrafters } from "./drafter.js";
 import { automationSetting, parseSettings, SETTINGS_FILE, platformWords, featureOn } from "./settingsfacts.js";
 import { accountAgent, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
@@ -1126,16 +1126,9 @@ export default class Automations extends View {
       try {
         const old = await readTextFile(a.file);
         if (old === null) throw new Error(`${tilde(a.file)} is gone.`);
-        let fields = { enabled: on ? null : "false" }, off = [];
-        if (global) {
-          const { entries } = split(old);
-          const was = namesIn(field(entries, "off")).filter((w) => w !== ws);
-          const everywhere = !no(field(entries, "enabled"));
-          off = !on ? [...was, ws] : everywhere ? was : (shared("workspaces.defs") ?? []).map((d) => d.id).filter((w) => w !== ws);
-          fields = { ...(on ? { enabled: null } : {}), off: off.join(", ") };
-        }
         // Its other lines and its body as they are.
-        const text = automationText(old, fields, undefined);
+        const text = switched(old, { on, ws: none ? null : ws, every: global, all: (shared("workspaces.defs") ?? []).map((d) => d.id) });
+        const off = global ? namesIn(field(split(text).entries, "off")) : [];
         await writeTextFile(a.file, text, old);
         if (this.same(a) && this.snap) {
           this.snap = global ? { ...this.snap, text, enabled: true, off, offHere: !on } : { ...this.snap, text, enabled: on };

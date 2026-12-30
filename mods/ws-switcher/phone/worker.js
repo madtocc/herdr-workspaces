@@ -122,7 +122,7 @@ export class Worker {
     const socket = () => this.reads.engine.socket(), typing = () => this.trial.typing();
     this.trial = new Trial({ socket, file: this.book.file("engine.json"), left: () => [...this.reads.engine.terminals.values()].filter(isTrial).map((t) => t.id), log: this.d.log });
     const fits = new Fits({ socket, typing, file: this.book.file("fitted.json"), log: this.d.log, ...(d.desk ? { desk: d.desk } : {}) });
-    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), chat: this.reads.chatlive, did: (x) => { this.did.session(x); this.alerts.did(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
+    this.lives = new Lives({ gate: this.gate, socket, typing, fits, trial: this.trial, reports: (id) => this.reads.engine.reports(id), questions: (id) => this.reads.engine.questions(id), chat: this.reads.chatlive, did: (x) => { if (!x.run) this.did.session(x); /* a run that was stopped has its line in looked.json */ this.alerts.did(x); this.d.did?.(x); }, refuses: (id) => this.refuse(id), colorsFile: this.book.file("colors.json"), now: this.d.now, log: this.d.log });
     this.reads.chatlive.lives = this.lives;
     this.closing = new Closing({ reads: this.reads, lives: this.lives, refuses: (id) => this.refuse(id), socket, did: (x) => this.lives.did(x), now: this.d.now, log: this.d.log });
     new Renaming({ reads: this.reads, lives: this.lives, refuses: (id) => this.refuse(id), socket, log: this.d.log });
@@ -161,7 +161,8 @@ export class Worker {
     this.beside = new Beside(its);
     this.newWs = new NewWs({ ...its, beside: this.beside, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now });
     this.does = new Does({ gate: this.gate, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now, log: this.d.log });
-    this.autos = new Autos({ reads: this.reads, does: this.does, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.autos });
+    this.autos = new Autos({ reads: this.reads, does: this.does, home: this.reads.home, starts: this.starts, now: this.d.now, log: this.d.log, ...d.autos });
+    this.looked.after = (things) => this.autos.texts.tidy(things);
     this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
     this.compacts = new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });

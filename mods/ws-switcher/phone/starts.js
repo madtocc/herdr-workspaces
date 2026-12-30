@@ -17,6 +17,7 @@ import { asksOf, asksRead } from "../asksfacts.js";
 import { programAt } from "../skipfacts.js";
 import { takes } from "../picfacts.js";
 import { MAIN, envFor, normalize, validAgent } from "../accounts/facts.js";
+import { accountLabel, accountsOf } from "../pinfacts.js";
 import { ShellEnv } from "./shellenv.js";
 import { ask, needed, told } from "./disk.js";
 
@@ -146,6 +147,19 @@ export class Starts {
     };
     const own = await dir(`${def.dir}/agents`, "own"), every = await dir(`${this.home}/.config/herdr-core/templates`, "every");
     return [...own, ...every.filter((g) => !own.some((o) => o.name === g.name))].filter((p) => !p.error && isName(p.name));
+  }
+
+  // Whom an automation starts, by the name in its file: { app, model, effort, account }, null for each that isn't said. id: the account
+  // that the automation names itself. An account is called by its name in Herdr, never by its mail address.
+  async named(def, name, id = null) {
+    const look = new Look(), p = (await this.presets(def, look)).find((x) => x.name === name), run = p ? words(p.command) : (await this.agents(this.window(), look)).find((a) => a.key === name)?.run ?? [name];
+    const program = programIn(run), set = knobsIn(run), app = Object.hasOwn(KNOBS, program) ? program : null, account = id ?? p?.account ?? null;
+    let called = null;
+    if (account && app && validAgent(app)) {
+      try { called = accountsOf(JSON.parse((await look.needs(`${this.home}/.herdr/accounts.json`)) ?? "{}"), app).names[account] ?? null; } catch {}
+      called = accountLabel(app, account, { name: called?.includes("@") ? null : called });
+    }
+    return { app, model: isWord(set.model) ? set.model : null, effort: isWord(set.effort) ? set.effort : null, account: called };
   }
 
   // --- what each one would start on ---

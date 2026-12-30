@@ -4,13 +4,13 @@
 // Whoever runs automations publishes them (needs.js runner()): the background runner, else a window. While nobody runs them that list may
 // be old, so then the files are read here, by the same parser (../autoread.js).
 //
-// An automation or a run of a workspace that's on, but in a folder of one that's off, isn't there: in no list, no count, no nudge. While it
+// An automation or a run of a workspace that's on, but in a folder of one that's off, or whose file is a link into one, isn't there: in no list, no count, no nudge. While it
 // isn't known whose a folder is, it isn't there either, and whoever can wait waits for learn().
 
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { chainErrors, folderIn, loadAutomations, parseAutomation, withGlobals } from "../autoread.js";
-import { runWord } from "../autofacts.js";
+import { runWord, scriptStops } from "../autofacts.js";
 import { terminalOf } from "../runfacts.js";
 import { PAUSE_FILE, pausedNow, readPause } from "../pausefacts.js";
 import { endedAt, seenOf } from "../putawayfacts.js";
@@ -24,6 +24,8 @@ const YOUNG = 30000;                  // a terminal that isn't listed this soon 
 const AGAIN = 60000;                  // where a folder really is, is looked up again
 const NEW = ["done", "nothing", "failed", "timeout", "check", "unsaid", "closed", "waiting", "signin", "missed"]; // those that can be new
 const NONE = ["queued", "check", "quiet", "skipped", "waiting", "signin", "missed", "closed"];                     // nothing ran, or nobody knows how long
+export const OFF = { off: "automations" };
+export const no = (why, more) => ({ is: "no", why, ...more });
 const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 // Words of the Mac's or an agent's, with dots for what looks like a key: all of it is masked before it's cut. line: in one.
 export function told(text, most, line = true) {
@@ -54,7 +56,10 @@ export class AutoRuns {
     if (!of && !(had && Math.abs(this.now() - had.on) < AGAIN)) this.ask(at);
     if (homes.strays?.has(at) === false) this.ask(at);
     if ((!had && !of) || homes.strays?.has(at) === false) return undefined;
-    return [at, had?.at ?? homes.about(of).real[at]].every((p) => { const o = p && homes.owner(p, now.all); return !o || !now.isOff(o.id); });
+    return [at, had?.at ?? homes.about(of).real[at]].every((p) => {
+      const o = p && homes.owner(p, now.all), own = p && homes.own(p, now.all); // own: in the folder of its settings
+      return (!o || !now.isOff(o.id)) && (!own || now.on.some((d) => d.id === own));
+    });
   }
   ask(at) {
     this.learning.add(at);
@@ -76,7 +81,7 @@ export class AutoRuns {
       for (const a of automations?.[d.id] ?? []) {
         const at = folderIn(this.home, d, a.folder);
         folder.set(`${d.id}/${a.name}`, at);
-        if (this.clear(at, now)) by[d.id].push(a); else hidden.add(`${d.id}/${a.name}`);
+        if (this.clear(at, now) && this.clear(a.file, now)) by[d.id].push(a); else hidden.add(`${d.id}/${a.name}`);
       }
     }
     const ids = new Set(on.map((d) => d.id)), root = new Map(on.map((d) => [d.id, d.root]));
@@ -96,8 +101,11 @@ export class AutoRuns {
     for (const d of on) out[d.id] = chainErrors(withGlobals(await loadAutomations(from, `${d.dir}/automations`, "workspace"), globals, d.id)).map((a) => ({ ...a, ...this.allowed(d.id, a), next: null, warning: null }));
     return out;
   }
+  // What the runner remembers, as it's on the disk: the background runner's or the window's, which keep it in one file.
+  memory() { return this.reads.needs.file(`${this.home}/.herdr/runner/automations.json`, JSON.parse) ?? {}; }
+  fileOf(ws, name, every) { return every ? `${this.home}/.herdr/automations/${name}.md` : `${this.reads.homes.root}/${ws}/automations/${name}.md`; }
   allowed(ws, a) {
-    const m = this.reads.needs.file(`${this.home}/.herdr/runner/automations.json`, JSON.parse) ?? {}, k = `${a.scope === "global" ? "*" : ws}/${a.name}`;
+    const m = this.memory(), k = `${a.scope === "global" ? "*" : ws}/${a.name}`;
     return { checkAllowed: !a.check || m.allowed?.[k] === a.check, scriptAllowed: a.run !== "shell" || m.allowedScripts?.[k] === a.body };
   }
   // One as its file has it at this moment, or null. At once, for what's compared right before a press.
@@ -163,8 +171,14 @@ export class AutoRuns {
     return {
       run: r.id, ws: r.ws, name: r.name, every: a?.scope === "global", kind: script ? "script" : "agent", state, also, at: r.at,
       took: goes ? null : r.durationMs ?? (end ? Math.max(0, end - r.at) : null), why: told(r.why, 400) ?? "", said: told(r.summary, most, most === 400), note: told(r.note, most, most === 400),
-      times, first: times > 1 ? r.first ?? null : null, code: script && Number.isInteger(r.exitCode) ? r.exitCode : null, fresh: this.fresh(r, state, marks), stop: null, cancel: false, ends: null,
+      times, first: times > 1 ? r.first ?? null : null, code: script && Number.isInteger(r.exitCode) ? r.exitCode : null, fresh: this.fresh(r, state, marks), ...this.over(r, a),
     };
+  }
+  // How one can be ended: stop: its session, which is closed like any other; cancel: it waits its turn; ends: when a script that runs in the
+  // background is stopped by itself at the latest, because the Mac can't stop that one sooner.
+  over(r, a) {
+    const t = this.own(r);
+    return { stop: t && this.reads.gate.may(t.id, t.made) ? { session: t.id, made: t.made } : null, cancel: r.status === "queued", ends: r.status === "running" && !t ? (r.began ?? r.at) + scriptStops(a?.timeoutMs) : null };
   }
   // What the person has looked at: in the bell, and by the mark that the Automations screen and phones share.
   marks(runs) { const { needs } = this.reads, { read, dismissed } = needs.counted(runs); return { state: needs.away.state(), read, dismissed: Object.keys(dismissed) }; }
@@ -176,12 +190,13 @@ export class AutoRuns {
     return !(t && looked >= t.turn && t.turn > 0); // its session was looked at since
   }
 
+  whoOf(d, a) { return { name: String(a.agent || (d.board && typeof d.board === "object" && d.board.agent) || "claude"), model: a.model ?? null }; }
   auto(d, a, { runner, runs }) {
     const script = a.run === "shell", last = runs.find((r) => r.ws === d.id && r.name === a.name), waits = [...(a.check && a.checkAllowed === false ? ["check"] : []), ...(script && a.scriptAllowed === false ? ["script"] : [])];
     const first = script ? null : String(a.body ?? "").split("\n").find((l) => l.trim());
     return {
       ws: d.id, name: a.name, every: a.scope === "global", what: told(a.description || first, 300) ?? "", when: told(a.summary, 300) ?? "", next: runner.by === "nobody" || !a.enabled ? null : a.next ?? null, on: a.enabled !== false, waits,
-      kind: script ? "script" : "agent", who: script ? null : { name: String(a.agent || (d.board && typeof d.board === "object" && d.board.agent) || "claude"), model: a.model ?? null }, trouble: told(a.error ?? a.warning, 300),
+      kind: script ? "script" : "agent", who: script ? null : this.whoOf(d, a), trouble: told(a.error ?? a.warning, 300),
       last: last ? { run: last.id, state: this.word(last).state, at: last.at } : null, takes: a.trigger?.kind === "link" || /\{\{\s*text\s*\}\}/.test(a.body ?? "") ? "asks" : "may", sign: !script, seen: seenSum(a),
     };
   }

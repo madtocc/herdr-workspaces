@@ -129,6 +129,26 @@ export function withFrontFields(oldText, fields, newBody) {
   return `---\n${lines.join("\n")}\n---\n${rest}`;
 }
 
+// Whether an automation of this text runs in a workspace. every: it's one that every workspace has, so its `off:` line counts too.
+const offIn = (entries) => (fieldValue(entries, "off") ?? "").split(",").map((w) => w.trim()).filter(Boolean);
+const isOff = (entries) => /^(false|no|off|0)$/i.test((fieldValue(entries, "enabled") ?? "").trim());
+export function onIn(text, { ws = null, every = false } = {}) {
+  const { entries } = splitFront(text);
+  return !isOff(entries) && !(every && ws !== null && offIn(entries).includes(ws));
+}
+// The text of an automation switched on or off, one line of it changed: its own `enabled:`. One that every workspace has is switched for one
+// (ws) by its `off:` line; off everywhere and turned on there, it comes on there alone, so the others (all: every workspace's id) stand in that
+// line then. ws null: for them all, by `enabled:`. A file with CRLF at each line's end keeps it.
+export function switched(text, { on, ws = null, every = false, all = [] }) {
+  let fields = { enabled: on ? null : "false" };
+  if (every && ws !== null) {
+    const { entries } = splitFront(text), others = offIn(entries).filter((w) => w !== ws);
+    fields = { ...(on ? { enabled: null } : {}), off: (!on ? [...others, ws] : isOff(entries) ? all.filter((w) => w !== ws) : others).join(", ") };
+  }
+  const next = withFrontFields(text, fields), s = String(text ?? "");
+  return s.includes("\r\n") && !/(^|[^\r])\n/.test(s) ? next.replace(/\n/g, "\r\n") : next;
+}
+
 // A script or a check as the runner compares it with the one you allowed: line ends as \n,
 // <!-- comments --> out (a script; a body's are notes), no blank lines or spaces at its ends.
 export const normCheck = (s) => String(s ?? "").replace(/\r\n/g, "\n").trim();
@@ -175,6 +195,13 @@ export function effectiveTimeout(auto) {
     if (ms !== null) return ms;
   }
   return auto?.run === "shell" ? SHELL_TIMEOUT : 0;
+}
+
+// A script running in the background stops by itself at its timeout, and at 10 minutes whatever
+// that says (check.js' SCRIPT_MAX): the limit its row names ("running · stops at 2 min").
+export const SCRIPT_MAX = 600e3;
+export function scriptStops(timeoutMs) {
+  return timeoutMs > 0 ? Math.min(timeoutMs, SCRIPT_MAX) : SCRIPT_MAX;
 }
 
 // --- run mode, notifications, catch-up and dedupe ---
