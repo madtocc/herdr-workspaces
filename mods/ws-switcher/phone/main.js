@@ -11,7 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING, AUTOS, AGENTS } from "./install.js";
+import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING, AUTOS, LISTEN, AGENTS } from "./install.js";
 import { parseList, read, Book } from "./book.js";
 import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
@@ -29,7 +29,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const lacks = (list, dir = "") => list.every((n) => !fs.existsSync(path.join(here, "..", dir, n)));
 // The Agents mod's come only where the package has that mod, or they'd be waited for without end.
 const mods = () => { try { return path.dirname(read(path.join(here, "../../../source"))?.toString().trim() || "/none/none"); } catch { return "/none"; } };
-const part = [START, BOARD, AWAY, HANDING, AUTOS].some((list) => lacks(list)) || (lacks(AGENTS, "agents") && fs.existsSync(path.join(mods(), "ws-agents")));
+const part = [START, BOARD, AWAY, HANDING, AUTOS, LISTEN].some((list) => lacks(list)) || (lacks(AGENTS, "agents") && fs.existsSync(path.join(mods(), "ws-agents")));
 const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
 // Node's threads are there with the first look at the disk, and disk.js has read how many: what's started from here doesn't get that number (serve).
 await fs.promises.stat(here);
@@ -89,6 +89,12 @@ async function selftest() {
   // Asked for something it doesn't know, it does nothing and says so.
   const cli = fileURLToPath(new URL("../connectors/cli.js", import.meta.url));
   is(/^\{"ok":false,/.test(spawnSync(process.execPath, [cli, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "the connected accounts");
+  // What makes a spec's episode, and its voice maker: both load, and neither is asked to do anything.
+  const listen = fileURLToPath(new URL("../bin/herdr-ws-listen", import.meta.url));
+  if (!part) {
+    is(/^\{"ok":false,/.test(spawnSync(process.execPath, [listen, "selftest"], { encoding: "utf8", timeout: 15000 }).stdout), "herdr-ws-listen");
+    is(spawnSync(process.execPath, [fileURLToPath(new URL("../listen/voices/brave", import.meta.url)), "--about"], { encoding: "utf8", timeout: 15000 }).status === 0, "the voice maker");
+  }
   if (part) await restComes();
   if (whole) await signs(is); // else the rest of this copy is still to come (alertsend.js)
   // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
@@ -177,6 +183,7 @@ async function main() {
       around: async () => ({ tailscale: null, remoteLogin: null, plugged: null, ...now().around }),
       notify: (title, body) => fs.appendFileSync(`${p.dir}/notified`, `${JSON.stringify({ at: Date.now(), title, body })}\n`),
       awake: { set: (on) => { if (on !== w.wasAwake) { w.wasAwake = on; fs.writeFileSync(`${p.dir}/awake`, String(on)); } } },
+      listen: { keeps: (pid) => fs.appendFileSync(`${p.dir}/keeps`, `${pid}\n`) },
     } : { ask, hostKey: () => hostKey(22), around: (all) => lookAround(p.user, all), network, notify: notifier(p.home), awake: new Awake() }),
   });
   const updates = new Updates({ dir: p.dir, node: process.execPath, log });

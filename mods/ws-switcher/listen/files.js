@@ -1,13 +1,14 @@
 // What herdr-ws-listen keeps under ~/.herdr/listen, its locks and its run folders: make.js (an episode being made),
 // play.js (one playing) and voices/brave use the same.
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { keyOf } from "./facts.js";
 
-export const ROOT = path.join(os.homedir(), ".herdr", "listen");
+export const rootIn = (home) => path.join(home, ".herdr", "listen");
+export const ROOT = rootIn(os.homedir());
 export const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 export function write(f, value) {
   const tmp = `${f}.${randomBytes(4).toString("hex")}`;
@@ -17,11 +18,22 @@ export function write(f, value) {
 
 // --- a spec's folder ---
 
-export const dirOf = (ws, id) => path.join(ROOT, ws, keyOf(id));
+export const dirIn = (home, ws, id) => path.join(rootIn(home), ws, keyOf(id));
+export const dirOf = (ws, id) => dirIn(os.homedir(), ws, id);
 // state, script and sound are the episode that's there, replaced only once a new one is whole. job is how far the one
-// being made is (or how it ended), next its script, stop the word to its job to end (herdr-ws-listen stop).
-export const at = (dir) => ({ dir, begun: path.join(dir, ".begun.json"), state: path.join(dir, "state.json"), script: path.join(dir, "script.json"), sound: path.join(dir, "episode.m4a"), job: path.join(dir, "job.json"), next: path.join(dir, "next.json"), stop: path.join(dir, ".stop.json"), lock: path.join(dir, ".making"), place: path.join(dir, "place.json") });
+// being made is (or how it ended), next its script, stop the word to its job to end (herdr-ws-listen stop), asks the
+// presses of phones that started or stopped one (the last ASKS), by which a phone is told what became of its press.
+export const at = (dir) => ({ dir, begun: path.join(dir, ".begun.json"), state: path.join(dir, "state.json"), script: path.join(dir, "script.json"), sound: path.join(dir, "episode.m4a"), job: path.join(dir, "job.json"), next: path.join(dir, "next.json"), stop: path.join(dir, ".stop.json"), lock: path.join(dir, ".making"), place: path.join(dir, "place.json"), asks: path.join(dir, ".asks.json") });
 export const soundThere = (p) => { try { return fs.statSync(p.sound).size > 0; } catch { return false; } };
+// The sum of a sound's bytes, which a phone holds its copy against.
+export function sumOfSound(file) {
+  const b = fs.readFileSync(file);
+  return { mark: createHash("sha256").update(b).digest("hex"), size: b.length };
+}
+export const ASKS = 20;
+export const asksOf = (p) => { const a = read(p.asks); return Array.isArray(a) ? a : []; };
+// Which job is at it, as a word that another one never has.
+export const jobId = (o) => createHash("sha256").update(`${o.pid} ${o.started}`).digest("hex").slice(0, 16);
 
 // --- one at a time: a lock is a folder with its owner in it, and a dead owner's is taken over ---
 

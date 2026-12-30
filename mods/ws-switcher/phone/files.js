@@ -38,7 +38,9 @@ export class Files {
     this.follow = new Follow({ look: (...a) => this.look(...a), nudge: (ws) => gate.nudge("files", ws), watch: (list) => this.reader.watch(list), may: (ws, at) => this.fence.mayRead(ws, at), log, now, ...follow });
     const file = this.fence.kind(), after = (call) => (line, ok, _word, args) => this.after(call, line, ok, args), follows = { what: "files", key: (args, on) => (Array.isArray(on) ? on[0].id : on.ws) };
     gate.kind("file", { find: (args, now) => this.find(file, args, now), may: (args, now, on) => (on?.says ? now.on.some((d) => d.id === on.ws) : file.may(args, now, on)) });
-    gate.kind("from", { find: (args, now, line) => this.from(args, now, line), may: (args, now, on) => (args.session !== undefined ? gate.may(args.session, args.made) : args.item !== undefined ? this.mayPaper(args, now) : gate.kinds.get(this.kindOf(args))?.may(args, now, on)) });
+    // sound: a spec's episode, which listens.js knows how to find and who may have it.
+    this.sound = null;
+    gate.kind("from", { find: (args, now, line) => (args.what === "sound" ? this.sound?.find(args, now) ?? null : this.from(args, now, line)), may: (args, now, on) => (args.what === "sound" ? this.sound?.may(args, now) === true : args.session !== undefined ? gate.may(args.session, args.made) : args.item !== undefined ? this.mayPaper(args, now) : gate.kinds.get(this.kindOf(args))?.may(args, now, on)) });
     gate.add("files", "one", (phone, args, _line, [w]) => this.start(phone, args, w), after("files"), false, follows)
       .add("files_in", "file", (phone, args, _line, on) => this.read("files_in", phone, args, on, (ok) => Array.isArray(ok.rows)), after("files_in"), false, follows)
       .add("files_find", "one", (_phone, args, line, [w]) => this.search(args, line, w))

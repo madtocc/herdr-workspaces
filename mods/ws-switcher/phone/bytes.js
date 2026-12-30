@@ -22,7 +22,7 @@ export class Bytes {
     Object.assign(this, { gate, kind, log, by: new Map() });
     gate.add("bytes", kind, (phone, args, line, on) => this.ask(phone, args, line, on), (line, ok, _word, args, id) => this.answered(line, ok, args, id));
   }
-  // of: "file", "chat" or "screen". await fn(args, on, phone) gives { head, read(at, most), check(), close() }: what the answer
+  // of: "file", "chat", "screen" or "sound". await fn(args, on, phone) gives { head, read(at, most), check(), close() }: what the answer
   // says, with the size of what follows; the bytes from a place on; null or the word that ends it, asked before each piece;
   // and the end of it, called once however it went. A head without a size is an answer with nothing behind it: a state, a no.
   from(of, fn) {
@@ -33,7 +33,7 @@ export class Bytes {
 
   async ask(phone, args, line, on) {
     if (line.bytes) throw no("busy");
-    const fn = this.by.get(args.of === "chat" ? "chat" : args.what === "screen" ? "screen" : args.what === "whole" ? "file" : "");
+    const fn = this.by.get(args.of === "chat" ? "chat" : args.what === "screen" ? "screen" : args.what === "whole" ? "file" : args.what === "sound" ? "sound" : "");
     if (!fn) throw no("failed", "bytes: nobody gives these");
     const mine = (line.bytes = { on, src: null, closed: false });
     try {

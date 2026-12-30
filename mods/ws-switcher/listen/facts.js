@@ -155,25 +155,70 @@ export const clock = (s) => `${Math.floor(Math.round(s) / 60)}:${String(Math.rou
 // A spec's folder under ~/.herdr/listen/<workspace>/. "<home>/<slug>", and nothing that leads elsewhere.
 export const validWs = (ws) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(ws ?? ""));
 export const keyOf = (id) => (/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(id ?? "")) ? String(id).replace("/", "__") : null);
+// The voice maker when the settings name none.
+export const VOICE = "brave";
 export const validVoice = (name) => /^[a-z0-9][a-z0-9-]{0,31}$/.test(String(name ?? ""));
 
 export const BUSY = ["waiting", "writing", "checking", "voices"];
 // What show says of where an episode stands: only the fields the page draws. state: the job's progress or how it ended,
 // or the episode that's there. old: the spec changed since it was made. remake: how making a new one of a ready episode
-// ended, when it didn't give one. stopped: what's to know after a stop.
-export function answer(state, { about = "", episode = null, file = null, old = false, remake = null, stopped = "" } = {}) {
+// ended, when it didn't give one. stopped: what's to know after a stop. job: which one is being made. meanwhile: the
+// episode that's there while it is.
+export function answer(state, { about = "", episode = null, file = null, old = false, remake = null, stopped = "", job = null, meanwhile = null } = {}) {
   const s = state?.state ?? "none";
   const out = { ok: true, about, state: s };
-  if (s === "waiting") out.waitsFor = state.waitsFor ?? "another spec";
-  if (s === "ready") Object.assign(out, { seconds: state.seconds, made_at: state.made_at, file, ...(state.note ? { note: state.note } : {}), ...(old ? { old: true } : {}), ...(remake ? { remake: ended(remake, remake.kept) } : {}) });
+  if (s === "waiting") Object.assign(out, { waitsFor: state.waitsFor ?? "another spec", ...(state.waitsIn ? { waitsIn: state.waitsIn, waitsId: state.waitsId } : {}) });
+  if (job) out.job = job;
+  if (s === "ready") Object.assign(out, { ...there(state), file, ...(state.note ? { note: state.note } : {}), ...(old ? { old: true } : {}), ...(remake ? { remake: ended(remake, remake.kept) } : {}) });
   else Object.assign(out, ended(state, Boolean(episode)));
+  if (meanwhile) out.while = { ...there(meanwhile), file, ...(meanwhile.old ? { old: true } : {}), script: spoken(meanwhile.episode) };
   if (stopped) out.stopped = stopped;
-  if (episode && !BUSY.includes(s) && s !== "stopping" && s !== "none") out.script = episode.turns.map((t) => ({ who: WHO[t.voice], text: t.text }));
+  if (episode && !BUSY.includes(s) && s !== "stopping" && s !== "none") out.script = spoken(episode);
   return out;
 }
+const there = ({ seconds, made_at, mark, size }) => ({ seconds, made_at, ...(mark ? { mark, size } : {}) });
+const spoken = (episode) => (episode?.turns ?? []).map((t) => ({ who: WHO[t.voice], text: t.text }));
 // Why one that was made didn't end as an episode, in the fields of its state.
 function ended(s, kept) {
   if (s?.state === "wrong") return { state: "wrong", wrong: s.wrong ?? [] };
   if (s?.state === "failed") return { state: "failed", why: s.why, todo: s.todo ?? null, kept: Boolean(kept) };
   return {};
+}
+
+// --- what a phone is told and what its press does (phone/listens.js) ---
+
+// A path of this Mac in one of its sentences isn't a phone's to hear.
+export const unpathed = (text) => String(text ?? "").replace(/(^|[\s"'`(=])~?\/[^\s"'`()]*[^\s"'`().,;:!?]/g, "$1•••");
+
+// show's answer for a phone: nothing of this Mac's folders, and nothing of another workspace. waitsFor: the other spec's
+// title when that one may be told to it, else null. say: one of the Mac's sentences, masked.
+export function forPhone(shown, { waitsFor = null, say = (t) => t } = {}) {
+  const s = shown.state;
+  const one = ({ made_at, seconds, size, mark }) => ({ made_at: Date.parse(made_at) || 0, seconds, size, mark });
+  const turns = (list) => (list ?? []).map((t) => ({ who: t.who, text: withoutKeys(t.text) }));
+  const how = (r) => ({
+    ...(r.why !== undefined ? { why: say(r.why) } : {}), ...(r.todo !== undefined ? { todo: r.todo === null ? null : say(r.todo) } : {}),
+    ...(r.kept !== undefined ? { kept: r.kept } : {}), ...(r.wrong ? { wrong: r.wrong.map(say) } : {}),
+  });
+  return {
+    about: say(shown.about), state: s,
+    ...(shown.job ? { job: shown.job } : {}),
+    ...(s === "waiting" ? { waitsFor } : {}),
+    ...(s === "ready" ? { ...one(shown), ...(shown.note ? { note: say(shown.note) } : {}), ...(shown.old ? { old: true } : {}), ...(shown.remake ? { remake: { state: shown.remake.state, ...how(shown.remake) } } : {}) } : {}),
+    ...(s === "failed" || s === "wrong" ? how(shown) : {}),
+    ...(shown.while ? { while: { ...one(shown.while), ...(shown.while.old ? { old: true } : {}), script: turns(shown.while.script) } } : {}),
+    ...(shown.stopped ? { stopped: say(shown.stopped) } : {}),
+    ...(shown.script ? { script: turns(shown.script) } : {}),
+    sign: true,
+  };
+}
+// What the person was shown, as `seen` is made of it: what a press counts on.
+export const seenParts = (told, voice) => [told.about, voice, told.state, told.mark ?? told.job ?? null, told.old === true];
+// What a press on Listen does, by how it stands right before. now and signed: { about, seen } as sums, now with its state.
+// "join": one is being made by now, so it's that one. "changed": a new episode is there, or the voice maker is another one.
+export function pressStart(now, signed) {
+  if (now.about !== signed.about) return "changed";
+  if (now.state === "stopping") return "busy";
+  if (BUSY.includes(now.state)) return "join";
+  return now.seen === signed.seen ? "start" : "changed";
 }
