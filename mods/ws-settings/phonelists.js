@@ -211,6 +211,8 @@ const ALWAYS = {
   "chat-again": (on) => `Asked ${on} again`,
   "agent-pause": (on) => `Paused ${on}`,
   "agent-resume": (on) => `Resumed ${on}`,
+  // A spec's episode, by the spec's title.
+  listen: (on, how) => `${how === "stopped" ? "Stopped the episode of" : "Made an episode of"} “${on}”`,
 };
 const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what))?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.

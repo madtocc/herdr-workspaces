@@ -29,6 +29,8 @@ export const AGENTS = ["statfacts.js"];
 export const AUTOS = ["actsigned.js", "phoneasks.js", "autoread.js", "when.js", "pinfacts.js", "runfacts.js", "pausefacts.js",
   "assistfacts.js", "assistfiles.js", "alwaysacts.js", "alwaysphone.js", "usesfacts.js",
   "accounts/cli.js"]; // the plans' numbers
+// A spec's episode: what makes one (herdr-ws-listen) and what speaks it. Came later still.
+export const LISTEN = ["bin/herdr-ws-listen", "listen/", "listen/brave/", "listen/voices/brave", "playfacts.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
@@ -37,7 +39,7 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
-  ...START, ...BOARD, ...AWAY, ...HANDING, ...AUTOS,
+  ...START, ...BOARD, ...AWAY, ...HANDING, ...AUTOS, ...LISTEN,
   "vaultfacts.js", "vault/cli.js", "vault/base.js", "vault/run.js", "vault/use.js", "vault/store.js", "vault/broker.js", // the alerts' key out of Secrets
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.
@@ -151,7 +153,8 @@ export async function install(mod, dir, node = process.execPath) {
     try {
       for (const [n, b] of list) {
         fs.mkdirSync(path.dirname(`${tmp}/${n}`), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(`${tmp}/${n}`, b, { mode: n.startsWith("bin/") ? 0o700 : 0o600 });
+        // Programs: what is linked for typing, and the voice makers, which are started by their path.
+        fs.writeFileSync(`${tmp}/${n}`, b, { mode: n.startsWith("bin/") || n.startsWith("listen/voices/") ? 0o700 : 0o600 });
       }
       fs.rmSync(to, { recursive: true, force: true });
       fs.renameSync(tmp, to);

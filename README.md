@@ -957,6 +957,9 @@ ours at the end, after Privacy:
   - **Starting on a card**: in a new worktree, carrying on in the card's own or in its folder, and
     for a spec's card the slices you pick. One agent for each card, whoever presses first.
     A criterion of a spec that waits for you to try it you answer with Face ID, as in Specs.
+  - **A spec's episode** (macOS, experimental): the Mac's side of Listen to a spec on a phone
+    is there: how far it is, making one (Face ID each time) or stopping it, and its sound, with
+    Herdr's window closed. The app can't show it yet.
   - **Pictures from the phone**: up to four with a message or a new agent's task, for Claude
     Code, Codex, Antigravity and Pi. They go in with the text or not at all, and the chat
     shows them under what you wrote. This Mac keeps them for 30 days after they were last

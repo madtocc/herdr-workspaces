@@ -4,6 +4,7 @@
 import { after as afterAll, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -396,7 +397,7 @@ else deliver();
   if (Object.keys(sound).length) writeFileSync(at("sound.json"), JSON.stringify(sound));
   const env = { ...process.env, HOME: home, TMPDIR: at("tmp"), HERDR_LISTEN_GRACE_MS: "3000", PATH: `${at("bin")}:/usr/bin:/bin:/usr/sbin:/sbin`, HERDR_WS_HOME: "" };
   delete env.HERDR_WS_HOME;
-  const cmd = (what, id = "acme/order-emails") => JSON.parse(spawnSync(NODE, [join(MOD, "bin/herdr-ws-listen"), what, id, "--workspace", "acme"], { encoding: "utf8", env }).stdout);
+  const cmd = (what, id = "acme/order-emails", ...more) => JSON.parse(spawnSync(NODE, [join(MOD, "bin/herdr-ws-listen"), what, id, "--workspace", "acme", ...more], { encoding: "utf8", env }).stdout);
   const lines = (f) => (existsSync(at(f)) ? readFileSync(at(f), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
   const settle = async (id) => { for (let i = 0; i < 150; i++) { const s = cmd("show", id); if (!F.BUSY.includes(s.state)) return s; await new Promise((r) => setTimeout(r, 200)); } throw new Error("it never ended"); };
   const write = (f, v) => writeFileSync(at(f), typeof v === "string" ? v : JSON.stringify(v));
@@ -730,12 +731,15 @@ test("Stop in the first moment, before the job has its lock: it ends before anyt
   const job = spawn(NODE, [join(MOD, "bin/herdr-ws-listen"), "job", "acme/order-emails", "--workspace", "acme"], { env: w.env, detached: true, stdio: "ignore" });
   job.kill("SIGSTOP");
   const pid = job.pid;
-  writeFileSync(join(w.dir(), "job.json"), JSON.stringify({ state: "writing" }));
-  writeFileSync(join(w.dir(), ".begun.json"), JSON.stringify({ pid, started: started(pid) }));
-  assert.ok(!existsSync(join(w.dir(), ".making")), "it isn't there yet");
-  assert.equal(w.cmd("stop").state, "stopping");
-  job.kill("SIGCONT");
-  assert.ok(await until(() => !there(pid)));
+  // A look that fails leaves no stopped job behind: it has no lock yet, so nothing else knows of it.
+  try {
+    writeFileSync(join(w.dir(), "job.json"), JSON.stringify({ state: "writing" }));
+    writeFileSync(join(w.dir(), ".begun.json"), JSON.stringify({ pid, started: started(pid) }));
+    assert.ok(!existsSync(join(w.dir(), ".making")), "it isn't there yet");
+    assert.equal(w.cmd("stop").state, "stopping");
+    job.kill("SIGCONT");
+    assert.ok(await until(() => !there(pid)));
+  } finally { job.kill("SIGKILL"); }
   assert.equal(w.cmd("show").state, "none");
   assert.equal(w.lines("calls.jsonl").length, 0);
   await w.quiet("first moment");
@@ -970,6 +974,72 @@ test("the one in Brave: 5 minutes of its sound are under 6 MB", MAC, async () =>
   assert.equal((await run()).ok, true);
   const fiveMinutes = statSync(out).size * (300 / 40);
   assert.ok(fiveMinutes < 6e6, `${fiveMinutes} bytes`);
+});
+
+// --- what a phone's press needs from the command (phone/listens.js) ---
+
+const sha256 = (f) => createHash("sha256").update(readFileSync(f)).digest("hex");
+
+test("a ready episode says its size and the sum of its sound, also one from before", MAC, async () => {
+  const { w, s } = await made();
+  assert.deepEqual([s.mark, s.size], [sha256(s.file), statSync(s.file).size]);
+  const state = JSON.parse(readFileSync(join(w.dir(), "state.json"), "utf8"));
+  assert.equal(state.mark, s.mark, "the job kept it");
+  const { mark: _m, size: _s, ...before } = state;
+  writeFileSync(join(w.dir(), "state.json"), JSON.stringify(before));
+  assert.equal(w.cmd("show").mark, s.mark);
+  assert.equal(JSON.parse(readFileSync(join(w.dir(), "state.json"), "utf8")).mark, s.mark, "made once, when first asked for");
+});
+
+test("while one is made it says which one, and the episode that's there can still be had", MAC, async () => {
+  const { w, s } = await made(TWICE);
+  w.write("hold", [2]);
+  w.cmd("start");
+  assert.ok(await until(() => w.pids("agents").length));
+  const busy = w.cmd("show");
+  assert.match(busy.job, /^[0-9a-f]{16}$/);
+  assert.equal(w.cmd("show").job, busy.job);
+  assert.deepEqual([busy.state, busy.while.mark, busy.while.seconds, busy.while.made_at, busy.while.size, busy.while.script], ["writing", s.mark, s.seconds, s.made_at, s.size, s.script]);
+  assert.equal(w.cmd("stop", "acme/order-emails", "--job", "0123456789abcdef").changed, true, "not this one");
+  assert.equal(w.cmd("show").state, "writing");
+  assert.equal(w.cmd("stop", "acme/order-emails", "--job", busy.job).state, "stopping");
+  assert.ok(await until(() => w.cmd("show").state === "ready"));
+  await w.quiet("stopped by its number");
+  assert.equal(w.cmd("stop", "acme/order-emails", "--job", busy.job).changed, true, "there's none");
+});
+
+test("a start with a press writes it down first, joins the one being made, and starts none while one is ending", MAC, async () => {
+  const w = world({ sound: { tidy: true } });
+  const asks = () => JSON.parse(readFileSync(join(w.dir(), ".asks.json"), "utf8"));
+  const one = w.cmd("start", "acme/order-emails", "--ask", "p0000000001-aaaaaaaaaaaaaaaa");
+  assert.deepEqual([one.state, one.joined], ["writing", undefined]);
+  assert.equal(statSync(join(w.dir(), ".asks.json")).mode & 0o777, 0o600);
+  const two = w.cmd("start", "acme/order-emails", "--ask", "p0000000002-bbbbbbbbbbbbbbbb");
+  assert.deepEqual([two.joined, two.job], [true, one.job]);
+  assert.ok(await until(() => w.pids("hanging").length));
+  assert.equal(w.lines("calls.jsonl").length, 2, "one job: one writer and one comparer");
+  w.cmd("stop");
+  const late = w.cmd("start", "acme/order-emails", "--ask", "p0000000003-cccccccccccccccc");
+  assert.equal(late.busy, true);
+  assert.deepEqual(asks(), ["p0000000001-aaaaaaaaaaaaaaaa", "p0000000002-bbbbbbbbbbbbbbbb"], "one that started nothing isn't noted");
+  assert.ok(await until(() => w.cmd("show").state !== "stopping"));
+  for (let i = 0; i < 20; i++) { w.cmd("start", "acme/order-emails", "--ask", `p0000000004-${String(i).padStart(16, "0")}`); }
+  assert.equal(asks().length, 20);
+  assert.equal(asks().at(-1), `p0000000004-${"19".padStart(16, "0")}`);
+  w.cmd("stop");
+  assert.ok(await until(() => w.cmd("show").state !== "stopping"));
+});
+
+test("one that waits says whose turn it waits for", MAC, async () => {
+  const w = world({ answers: [GOOD, OK, GOOD, OK] });
+  w.write("slow", "");
+  w.cmd("start");
+  w.cmd("start", "acme/refunds");
+  let waited = null;
+  for (let i = 0; i < 40 && !waited; i++) { const s = w.cmd("show", "acme/refunds"); if (s.state === "waiting") waited = s; else await new Promise((r) => setTimeout(r, 100)); }
+  assert.deepEqual([waited?.waitsFor, waited?.waitsIn, waited?.waitsId], ["Order emails", "acme", "acme/order-emails"]);
+  assert.equal((await w.settle()).state, "ready");
+  assert.equal((await w.settle("acme/refunds")).state, "ready");
 });
 
 test("a voice maker's sound that's too big is refused", MAC, async () => {

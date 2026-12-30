@@ -15,7 +15,7 @@ const KINDS = ["none", "all", "one", "session"]; // and those of kind()
 // What an error may say. A sentence could hold a name, so its reason only goes to worker.log.
 const WORDS = new Set(["not_there", "too_long", "unreadable", "failed", "removed", "busy", "changed", "not_asked"]);
 // What each names: nothing, a workspace, or a conversation.
-const NUDGES = { workspaces: null, needs: null, home: null, sessions: "ws", specs: "ws", history: null, chat: "conv", files: "ws", changes: "ws", settings: "ws", alerts: null, board: "ws", boards: null, notes: "ws", autos: null, always: null, plans: null };
+const NUDGES = { workspaces: null, needs: null, home: null, sessions: "ws", specs: "ws", history: null, chat: "conv", listen: "ws", files: "ws", changes: "ws", settings: "ws", alerts: null, board: "ws", boards: null, notes: "ws", autos: null, always: null, plans: null };
 const ALWAYS = ["workspaces", "needs", "home", "sessions", "specs"]; // with every watch
 const APART = 500;        // ms between two nudges that say the same
 const AGAIN = 100;        // ms until it's asked again whether a phone may hear of a conversation

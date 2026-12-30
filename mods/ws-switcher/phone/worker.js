@@ -55,6 +55,7 @@ import { Beside } from "./beside.js";
 import { NewWs } from "./newws.js";
 import { Does } from "./does.js";
 import { Autos } from "./autos.js";
+import { Listens } from "./listens.js";
 import { Reads1 } from "./reads1.js";
 import { Tasks } from "./tasks.js";
 import { AlwaysChat } from "./alwayschat.js";
@@ -167,6 +168,7 @@ export class Worker {
     this.does = new Does({ gate: this.gate, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now, log: this.d.log });
     this.autos = new Autos({ reads: this.reads, does: this.does, home: this.reads.home, starts: this.starts, now: this.d.now, log: this.d.log, ...d.autos });
     this.looked.after = (things) => this.autos.texts.tidy(things);
+    this.listens = new Listens({ reads: this.reads, does: this.does, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.listen });
     new Reads1({ gate: this.gate, reads: this.reads, does: this.does, rows: (ws) => this.settings.accounts.rows(ws), now: this.d.now, log: this.d.log });
     this.tasks = new Tasks({ reads: this.reads, does: this.does, starts: this.starts, home: this.reads.home, log: this.d.log, ...d.tasks });
     this.chats = new AlwaysChat({ reads: this.reads, does: this.does, tasks: this.tasks, home: this.reads.home });
@@ -247,6 +249,7 @@ export class Worker {
     this.backs.stop();
     this.agentNumbers.stop();
     this.compacts.stop();
+    this.listens.stop();
     this.reads.stop();
     this.left.stop();
     this.netWatch?.end();
