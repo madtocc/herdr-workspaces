@@ -8,6 +8,7 @@ import { setShared, shared } from "herdr";
 import { Runner } from "../mods/ws-switcher/automations.js";
 import { loadDefs } from "../mods/ws-switcher/defs.js";
 import { messageOf } from "../mods/ws-switcher/actsigned.js";
+import { SWAP } from "../mods/ws-switcher/phone/put.js";
 import { PHONE, auto, home, part, put, runner, text } from "./phone-autos-world.mjs";
 import { fits, like } from "./phone-autos-fits.mjs";
 
@@ -17,7 +18,7 @@ const until = async (fn, ms = 4000) => { for (const from = Date.now(); ; await s
 const h = home({ at: process.env.HOME }), file = (name) => `${h}/.herdr/workspaces/acme/automations/${name}.md`, inbox = `${h}/.herdr/workspaces/.inbox`;
 const ssh = (b) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]);
 const keys = () => { const k = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }), j = k.publicKey.export({ format: "jwk" }); return { key: k.privateKey, line: `ecdsa-sha2-nistp256 ${Buffer.concat([ssh(Buffer.from("ecdsa-sha2-nistp256")), ssh(Buffer.from("nistp256")), ssh(Buffer.concat([Buffer.from([4]), Buffer.from(j.x, "base64url"), Buffer.from(j.y, "base64url")]))]).toString("base64")}` }; };
-const mine = keys();
+const mine = keys(), CLASHES = Number(process.env.CLASHES) || 120;
 put(`${h}/.herdr/phone/hostkey`, `ssh-ed25519 ${MAC}\n`);
 
 // --- the runner ---
@@ -83,9 +84,8 @@ const CASES = {
     const alone = await w.ask("auto_set", { ws: "acme", name: "backup", on: false, act: hex() });
     assert.deepEqual([alone.is, alone.auto.on, fs.readdirSync(inbox)], ["in", false, []]);
   },
-  // One change on the Mac against one switch, at a random moment of it, 200 times. The Mac's part is a program of its own, which writes as Herdr
-  // does (compared, then renamed; again when it moved). What's between the last compare and the rename isn't closed (put.js): of changes
-  // that are made to come within 15 ms of the switch that's 1 to 6 in a hundred, more on a busy Mac. Without the compare it would be nearly half.
+  // One change on the Mac against one switch, at a random moment of it. The Mac's part is a program of its own, which writes as Herdr does
+  // (compared, then renamed; again when it moved), within 15 ms of the switch. None of its changes is lost.
   async both() {
     auto(h, "acme", "backup", { when: "daily 02:00", description: "0" }, "Look at it");
     runner(h, { on: false });
@@ -96,7 +96,7 @@ const CASES = {
     let out = "", lost = 0, over = 0, no = 0;
     mac.stdout.on("data", (d) => { out = String(d).trim().split("\n").at(-1); });
     await until(() => out === "0");
-    for (let n = 1; n <= 200; n++) {
+    for (let n = 1; n <= CLASHES; n++) {
       const on = n % 2 === 0;
       mac.stdin.write(`${n} ${Math.random() * 15}\n`);
       const x = await w.ask("auto_set", { ws: "acme", name: "backup", on, act: hex() });
@@ -108,9 +108,29 @@ const CASES = {
       assert.match(is, /^---\nwhen: "daily 02:00"\ndescription: "\d+"\n(enabled: false\n)?---\nLook at it\n$/);
     }
     mac.kill();
-    console.log(`200 switches, each with a change of the Mac's in it: ${lost} of the Mac's lost, ${over} written over by the Mac, ${no} not done`);
-    assert.ok(lost <= 30 && no === 0, `${lost} lost, ${no} not done`);
+    console.log(`${CLASHES} switches, each with a change of the Mac's in it: ${lost} of the Mac's lost, ${over} written over by the Mac, ${no} not done`);
+    assert.deepEqual({ lost, no }, { lost: 0, no: 0 });
     assert.deepEqual(fs.readdirSync(`${h}/.herdr/workspaces/acme/automations`).filter((x) => x.includes(".phone-")), []);
+  },
+  // The part for phones, and what swaps for it, end right behind the swap, with a change of the Mac's in the hidden file.
+  async clash() {
+    auto(h, "acme", "backup", { when: "daily 02:00" }, "Look at it");
+    runner(h, { on: false });
+    const was = text(file("backup")), mac = was.replace("02:00", "03:00"), act = hex(), dir = `${h}/.herdr/workspaces/acme/automations`, press = { ws: "acme", name: "backup", on: false, act };
+    if (process.argv[3]) {
+      SWAP.code = SWAP.code.replace("# compared\n", () => `open(my $h, ">", "$at.mac"); print $h do { (my $t = $was) =~ s/02:00/03:00/; $t }; close($h); rename("$at.mac", $at);\n`).replace("# swapped\n", () => "kill(9, getppid()); kill(9, $$);\n");
+      console.log("not ended:", await w.ask("auto_set", { ...press, act: process.argv[3] }), w.logs);
+      process.exit(1); // never on to the part that starts this one
+    }
+    const c = spawn(process.execPath, [...process.execArgv, process.argv[1], "clash", act], { stdio: "inherit" });
+    assert.equal(await new Promise((done) => c.on("close", (_c, s) => done(s))), "SIGKILL");
+    const [left] = fs.readdirSync(dir).filter((x) => x.includes(".phone-"));
+    assert.deepEqual([text(file("backup")).includes("enabled: false"), text(`${dir}/${left}`)], [true, mac]);
+    const next = part(h, { signKey: mine.line });
+    next.start();
+    assert.deepEqual([text(file("backup")), fs.readdirSync(dir)], [mac, ["backup.md"]], "the Mac's change is back before anybody asks");
+    assert.equal((await next.ask("act_did", { ws: "acme", act })).is, "unsure");
+    assert.deepEqual([(await next.ask("auto_set", { ...press, act: hex() })).is, text(file("backup"))], ["in", mac.replace("\n---\nLook", "\nenabled: false\n---\nLook")]);
   },
   async cancel() {
     auto(h, "acme", "slow", { run: "shell", when: "daily 02:00" }, "sleep 0.4; echo x >>slow");

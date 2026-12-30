@@ -884,7 +884,7 @@ export default class Workspaces extends View {
       heldAtStart: (id) => this.heldAtStart(id) });
     this.win.start(cx);
     // Always-on agents' store (always.js): read and published in every window, written for this window's asks.
-    this.always = new AlwaysStore({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
+    this.always = new AlwaysStore({ list: (d) => fs.readdir(d), by: () => ({ window: this.win?.key ?? null }), featureOn: (k) => this.features.on(k), home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify,
       openFile: (path, line) => openFloating(path, { line }), runner: () => this.alwaysRun ?? null, appHome, work: () => this.assistWork ?? null,
       // Build with an agent: the workspace's implementer preset (else its first, else Claude) as a tab in its shown
       // space, else a new space in its root; with neither, the task goes on the clipboard.
@@ -1000,7 +1000,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.readBlock(cx); this.fitBlock(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) { this.alwaysRun.tick(cx); this.assistWork.tick(cx); } if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.readBlock(cx); this.fitBlock(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) { this.alwaysRun.tick(cx); this.assistWork.tick(cx); this.always.phoneLook(); } if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {

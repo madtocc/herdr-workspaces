@@ -57,6 +57,7 @@ import { Does } from "./does.js";
 import { Autos } from "./autos.js";
 import { Reads1 } from "./reads1.js";
 import { Tasks } from "./tasks.js";
+import { AlwaysChat } from "./alwayschat.js";
 import { AgentNumbers } from "./numbers.js";
 import { Compacts } from "./compact.js";
 import { SliceBack } from "./sliceback.js";
@@ -166,7 +167,8 @@ export class Worker {
     this.autos = new Autos({ reads: this.reads, does: this.does, home: this.reads.home, starts: this.starts, now: this.d.now, log: this.d.log, ...d.autos });
     this.looked.after = (things) => this.autos.texts.tidy(things);
     new Reads1({ gate: this.gate, reads: this.reads, does: this.does, rows: (ws) => this.settings.accounts.rows(ws), now: this.d.now, log: this.d.log });
-    this.tasks = new Tasks({ reads: this.reads, does: this.does, home: this.reads.home, log: this.d.log, ...d.tasks });
+    this.tasks = new Tasks({ reads: this.reads, does: this.does, starts: this.starts, home: this.reads.home, log: this.d.log, ...d.tasks });
+    this.chats = new AlwaysChat({ reads: this.reads, does: this.does, tasks: this.tasks, home: this.reads.home });
     this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
     this.compacts = new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });

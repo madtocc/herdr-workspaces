@@ -17,7 +17,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import { Asker, partsOf } from "../phoneasks.js";
 import { seenLines } from "../putawayfacts.js";
-import { write } from "./book.js";
+import { filesOf, lives, writtenAt } from "./askfiles.js";
 import { no as stop } from "./homes.js";
 import { AutoSet } from "./autoset.js";
 import { AutoPage } from "./autopage.js";
@@ -32,8 +32,6 @@ const KINDS = ["auto-run", "auto-set", "run-cancel", "auto-allow"]; // whose ask
 const KEPT = 200;          // answers whose number is remembered
 const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
-const move = (from, to) => { try { fs.renameSync(from, to); return true; } catch { return false; } };
 
 export class Autos {
   // reads: reads.js. does: does.js. wait: ms until nobody takes it any more, for a test.
@@ -41,7 +39,7 @@ export class Autos {
   constructor({ reads, does, home, starts = null, now = Date.now, log = () => {}, wait }) {
     const { gate, autoruns } = reads, follows = { what: "autos" };
     Object.assign(this, { reads, does, home, now, log, wait, gate, runs: autoruns, said: new Map(), n: now(), dir: `${reads.homes.root}/.inbox` });
-    this.asker = new Asker({ dir: () => this.dir, list: (d) => fs.readdirSync(d), read, put: (f, text) => { fs.mkdirSync(this.dir, { recursive: true }); write(f, text); }, move, drop: (f) => fs.rmSync(f, { force: true }), lives: (by) => this.lives(by), now });
+    this.asker = new Asker({ ...filesOf(this.dir), lives: (by) => lives(by, { needs: this.reads.needs, sessions: this.reads.sessions, home: this.home }), now });
     does.kind("auto-run", { off: "automations", judge: (x) => this.judge(x), tells: async (x) => ({ run: await this.rowOf(x) }), over: (x) => this.asker.clear(x) });
     const all = (fn) => async (_p, a, _l, on) => { await reads.ready(); if (a.follow === true) await this.runs.follows(); return this.runs.off() ? OFF : fn(a, this.those(a, on)); };
     gate.add("autos", "all", all((a, on) => this.list(a, on)), null, false, follows)
@@ -162,13 +160,6 @@ export class Autos {
     const on = this.gate.look().on.filter((d) => d.id === x.ws), all = await this.runs.all(on), r = all.runs.find((y) => y.ask === `${x.phone}-${x.act}`);
     return r ? this.runs.run(r, all.of(r), this.runs.marks(all.runs)) : null;
   }
-  // Whether whoever took one still has it. null: it hasn't said who it is.
-  lives(by) {
-    const { needs, sessions } = this.reads;
-    if (by?.pid) return needs.alive() && needs.file(`${this.home}/.herdr/runner/alive`, JSON.parse)?.pid === by.pid;
-    if (by?.window) return sessions.windows().some((w) => w.key === by.window);
-    return needs.alive() || sessions.windows().length > 0;
-  }
   // One that was begun and has no end: whoever asked for it is gone, so one that nobody took is taken back.
   judge(x) {
     return this.ran(x) ? { is: "in" } : this.stood(x);
@@ -193,6 +184,6 @@ export class Autos {
       this.does.over(x);
       if (x.state === "begun") this.asker.end(id).then(() => { presses.settle(x); this.does.over(x); }).catch((e) => this.log("a run that was asked for:", e?.code ?? e?.name));
     }
-    this.asker.sweep((id) => of(id)?.state === "begun", (f) => { try { return fs.statSync(f).mtimeMs; } catch { return Infinity; } });
+    this.asker.sweep((id) => of(id)?.state === "begun", writtenAt);
   }
 }

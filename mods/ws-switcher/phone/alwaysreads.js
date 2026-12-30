@@ -16,7 +16,7 @@ const ELSE = "\0";   // whose a folder is when that isn't known: nobody's id, so
 export const sumOf = (v) => crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
 
 export class AlwaysReads {
-  constructor({ reads, home, log = () => {} }) { Object.assign(this, { reads, home, log, was: null, at: 0 }); }
+  constructor({ reads, home, log = () => {} }) { Object.assign(this, { reads, home, log, was: null, at: 0, chats: () => null }); } // chats: the conversations in short (alwayschat.js)
 
   file(f, parse) { return this.reads.needs.file(f, parse, parse(null)); }
   assistant() { return this.file(assistantPath(this.home), parseAssistant); }
@@ -114,7 +114,7 @@ export class AlwaysReads {
   all() {
     const now = this.reads.gate.look(), { a } = this.who(now), list = this.tasksNow();
     const w = a && this.world(now), rows = a ? Object.values(lit(this.tasks(a), w, a).tasks).map((r) => [rowOf(r, w), r.body, r.look ?? null, r.writing ?? null, r.run?.terminal ? w.goes(r.run.terminal) : null]) : [];
-    return sumOf([list.n ?? list.state, rows, now.on.map((d) => { const x = this.alwaysNow(d.id); return [d.id, x.n ?? x.said]; })]);
+    return sumOf([list.n ?? list.state, rows, now.on.map((d) => { const x = this.alwaysNow(d.id); return [d.id, x.n ?? x.said]; }), this.chats(now)]);
   }
   followed() { const { gate } = this.reads; return [...gate.watching].some((l) => gate.hears(l, "always", null)); }
   // Each second, from the worker's look.

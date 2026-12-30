@@ -58,7 +58,7 @@ test("a task whole: its messages with approved links alone, its reply, research,
   assert.deepEqual(t.messages.map((m) => [m.key, m.by, m.url]), [["mail/m0", null, null], ["mail/m1", "Robin", "https://mail.example.com/m/m1"]]);
   assert.deepEqual(t.draft, { key: "mail/m1", text: "Hi, [[link]]", edited: false, gaps: [{ text: "link", from: 4, to: 12 }], to: "Robin", open: "https://mail.example.com/m/m1", newer: null, writing: false });
   assert.deepEqual(t.run, { session: "t9", made: 5, card: { ws: "acme", id: "ACM-7" }, pr: "https://git.example.com/7", branch: "task/7", started: 7 });
-  assert.deepEqual([t.is, t.says, t.can, t.result.links, t.start], ["here", "A reply is ready", ["done", "away", "place", "reply"], ["https://git.example.com/7"], null]);
+  assert.deepEqual([t.is, t.says, t.can, t.result.links, t.start], ["here", "A reply is ready", ["done", "away", "place", "start", "reply"], ["https://git.example.com/7"], null]);
   assert.ok(!JSON.stringify(t).includes("/w/"));
   assert.deepEqual(P.taskOf(r, null, w, a), { is: "unread" });
   assert.equal(P.taskOf({ ...r, run: { ...r.run, terminal: "t1" } }, body, w, a).run.session, null);
@@ -66,7 +66,9 @@ test("a task whole: its messages with approved links alone, its reply, research,
   assert.deepEqual(P.taskOf(l, { ...A.emptyBody(), look: { key: "mail/m-l", question: "When?", claims: [{ text: "At nine", links: ["https://shop.example.com/h"] }, { text: "By file", files: ["a.md"] }] } }, w, a).look,
     { is: "found", text: "When?", claims: [{ text: "At nine", url: "https://shop.example.com/h" }, { text: "By file", url: null }], why: null });
   assert.equal(P.taskOf({ ...l, look: { ...l.look, why: "nothing" } }, A.emptyBody(), w, a).look.is, "none");
-  assert.deepEqual([P.canOf(row("x", { state: "working" }), {}), P.canOf(row("x", { state: "done" }), {}), P.canOf(row("x", { state: "away" }), {})], [[], ["back"], ["undo"]]);
+  assert.deepEqual([P.canOf(row("x", { state: "working" }), {}), P.canOf(row("x", { state: "done" }), {}), P.canOf(row("x", { state: "away" }), {})], [["stop"], ["back"], ["undo"]]);
+  const q = row("q", { state: "needs", why: "ask", run: { n: 1, terminal: "t1" } });
+  assert.deepEqual([P.canOf(q, { question: { text: "?" } }).includes("answer"), P.canOf(q, { question: { text: "?", menu: true } }).includes("answer"), P.canOf(row("h", { state: "working", run: { handed: true } }), {})], [true, false, []]);
 });
 
 const finding = (id, more = {}) => ({ id, kind: "request", title: `Title ${id}`, who: "Robin", source: "mail", thread: "th", status: "open", alert: "alert", reason: "Asks you", next: "Answer", due: null, updated: now - 5000, evidence: [{ source: "mail", id: "m1", at: iso(-9), author: "Robin", text: "?", ref: { url: "https://mail.example.com/m/1" } }], ...more });

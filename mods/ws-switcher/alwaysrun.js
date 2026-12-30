@@ -23,9 +23,9 @@ import {
   ROOT, plainId, parseAgentsFile, agentsPath, parseState, serializeState, stateFor, statePath, belongsTo, LOCK_SH, lockPath,
   validatePage, freshItems, observation, validateReview, applyReview, raiseDue, PAGE_MAX_BYTES, PAGES_MAX, REVIEW_MAX,
   SOURCE_TIMEOUT_MS, REVIEW_TIMEOUT_MS, isApproved, approvalChange, watchState, inHours, isDue,
-  turnsLeft, useTurns, recordAttempt, recordFailure, recordWaiting, recordBehind, recordSkipped, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
+  turnsLeft, turnsToday, useTurns, recordAttempt, recordFailure, recordWaiting, recordBehind, recordSkipped, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks,
-  chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer,
+  chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer, mayAnswer, turnsTold,
   chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
   localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
   positionOwner, ownPosition, pickOf,
@@ -36,6 +36,8 @@ import { AssistFiles } from "./assistfiles.js";
 import { Costs } from "./costs.js";
 import { spentOf, readsWithModel, noModelWords } from "./costfacts.js";
 import { takes, answerChat, readInbox, withInbox } from "./assistchat.js";
+import { aboutOf, ownerIn, litTurns, litWorld } from "./alwaysphone.js";
+import { offNow, fold } from "./phone/phoneoff.js";
 import { dayDue, withMorning, morningMessage, eveningMessage } from "./assistday.js";
 import { DIR as CONNECTORS_DIR, parseConnections, parseHolds, holdFor, holdWords } from "./connfacts.js";
 import { preflight } from "./pinfacts.js";
@@ -219,6 +221,15 @@ export class AlwaysRunner {
       if (next && next !== st) await this.writeTextFile(path, serializeState(next), text);
       return next ?? st;
     });
+  }
+  // A turn of the day booked (1) or given back (-1), in the agent's state: whether it was, or null when its state is damaged. keep: how many of the day's are left alone.
+  // Under the workspace's lock, which the caller has.
+  async bookTurn(a, n, at, now, { keep = 0 } = {}) {
+    const path = statePath(this.home(), a), text = await this.read(path), st = text == null ? stateFor(a) : parseState(text);
+    if (st.corrupt || !belongsTo(a, st)) return null;
+    if (n > 0 ? turnsLeft(a, st, now) <= keep : dayKey(at) !== dayKey(now) || turnsToday(st, now) < 1) return false;
+    await this.writeTextFile(path, serializeState(useTurns(st, n, now)), text);
+    return true;
   }
   async agents(ws) {
     const f = parseAgentsFile(await this.read(agentsPath(this.home(), ws)));
@@ -644,10 +655,11 @@ export class AlwaysRunner {
 
   // --- the conversation: asked from the agent's screen, answered here, never waiting for a check nor counted as one ---
 
+  // Held for a moment at a time. One that a stopped program left counts for a minute, and nobody answers until then.
   async chatLocked(a, fn) {
     const lock = chatLockPath(this.home(), a);
     await this.exec("mkdir", ["-p", "-m", "700", `${this.root()}/${a.ws}/${a.id}`]).catch(() => {});
-    const r = await this.exec("sh", ["-c", LOCK_SH, "sh", lock, "50", "300"], { timeout: 15000 }).catch(() => ({ code: 1 }));
+    const r = await this.exec("sh", ["-c", LOCK_SH, "sh", lock, "100", "60"], { timeout: 20000 }).catch(() => ({ code: 1 }));
     if (r.code !== 0) throw new Error("the conversation is busy");
     try { return await fn(); } finally { await this.exec("rm", ["-rf", lock]).catch(() => {}); }
   }
@@ -676,6 +688,7 @@ export class AlwaysRunner {
       const r = chatRequest(j);
       reqs.push({ name: n, req: r.ok ? r.req : null });
     }
+    reqs.sort((x, y) => (x.req?.at ?? 0) - (y.req?.at ?? 0)); // a Cancel comes after the message it cancels, whatever they're called
     await this.editChat(a, (c) => reqs.reduce((acc, x) => (x.req ? takeRequest(acc, x.req, now) : acc), c));
     for (const x of reqs) await this.exec("rm", ["-f", `${dir}/${x.name}`]).catch(() => {});
     for (const x of reqs) if (x.req?.kind === "cancel") { this.onCancel?.(a, x.req.turn); this.offs.get(`${a.ws}/${a.id}/${x.req.turn}`)?.(); }
@@ -685,44 +698,68 @@ export class AlwaysRunner {
   // What the person types is answered from the setup alone first (onSetup: nothing a source returned gets there). Only when
   // that says it's a question about the day does the turn below answer it from the report, and it can change nothing.
   // The assistant's messages are answered with its tasks instead (assistchat.js).
-  async chatAnswer(a, now = this.clock()) {
+  // skip(turn): one that's left to somebody else for now. A message that only a window can answer (kind "setup") is always left to it.
+  async chatAnswer(a, now = this.clock(), { skip = () => false } = {}) {
     let req = null;
-    await this.editChat(a, (c) => { req = nextRequest(c, now); if (req?.kind === "setup" && !this.onSetup) req = null; return req ? startAnswer(c, req.id, now) : c; });
+    const live = runsChecks(a), mine = live && (await this.files.is(a)), by = Math.random().toString(36).slice(2, 12);
+    const left = (t) => skip(t) || (t.kind === "setup" && !this.onSetup && !(mine && takes(t)));
+    await this.editChat(a, (c) => { req = nextRequest(c, now, { skip: left }); return req ? startAnswer(c, req.id, now, by) : c; });
     if (!req) return null;
-    const live = runsChecks(a);
+    req = { ...req, by };
+    // What a phone may hear of, as it is now: those that were off when it was asked count as off, too.
+    const phone = req.from === "phone", isOff = phone ? await offNow(this.home(), this.exec) : null, was = new Set((req.without ?? []).map(fold)), off = (id) => phone && (isOff(id) || was.has(fold(id)));
+    if (off(a.ws)) { await this.giveChat(a, req, { error: "This workspace is switched off for phones: nothing was asked" }); return req.id; }
     let st = parseState((await this.read(statePath(this.home(), a))) ?? "");
     let file = null;
     if (live) ({ st, file } = await this.report(a, st, { texts: true }));
-    const mine = live && (await this.files.is(a));
-    if (mine && takes(req)) { await answerChat(this, a, req, { st, file }, now); return req.id; }
+    if (mine && takes(req)) { await answerChat(this, a, req, { st, file, off }, now); return req.id; }
     if (req.kind === "setup") {
       if (!(await this.onSetup(a, mine ? { ...req, alone: true } : req, { report: live }))) return req.id;
       req = { ...req, kind: "ask" };
-      if (mine) { await answerChat(this, a, req, { st, file }, now); return req.id; }
+      if (mine) { await answerChat(this, a, req, { st, file, off }, now); return req.id; }
     }
+    const defs = this.defs() ?? [], seen = phone ? litWorld({ a, st, file, defs }, off) : { a, st };
+    st = seen.st;
     const findings = !st.corrupt && belongsTo(a, st) ? st.findings : {};
     const findingsState = !st.corrupt && belongsTo(a, st) ? st : null;
     const c0 = parseChat((await this.read(chatPath(this.home(), a))) ?? "");
-    const watch = (a.watches ?? [])[0] ?? null;
-    const day = dayEvidence(a, st.corrupt ? null : st, dayKey(now));
+    const turns = phone ? litTurns(c0.turns, { off, none: !defs.some((d) => off(d.id)) }) : c0.turns, watch = (a.watches ?? [])[0] ?? null;
+    const about = aboutOf({ a, findings: Object.values(findings), turns: turnsTold(turns, req) }, ownerIn(defs));
+    const day = dayEvidence(seen.a, st.corrupt ? null : st, dayKey(now));
     // Cancel frees the conversation at once; what comes later is dropped. Each turn has a file of its own, since a cancelled
     // one still runs and removes its own.
     const key = `${a.ws}/${a.id}/${req.id}`;
     let let_go;
-    const off = new Promise((res) => { let_go = () => res(null); });
+    const gone = new Promise((res) => { let_go = () => res(null); });
     this.offs.set(key, let_go);
-    const asked = this.model(a, chatPrompt({ agent: a, watch, findings, turns: c0.turns, request: req, now, day }), { work: "writing", kind: "chat", file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" });
-    const r = await Promise.race([asked, off]).finally(() => { if (this.offs.get(key) === let_go) this.offs.delete(key); });
+    const asked = this.askChat(a, req, chatPrompt({ agent: a, watch, findings, turns, request: req, now, day }), { work: "writing", kind: "chat", file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" });
+    const r = await Promise.race([asked, gone]).finally(() => { if (this.offs.get(key) === let_go) this.offs.delete(key); });
     if (!r) return req.id;
     let answer;
-    if (!r.ok) answer = { error: r.error };
+    if (!r.ok) answer = { error: r.error, why: r.why };
     else {
       const p = parseChatOutput(r.stdout, r.provider, r.last);
-      answer = p.ok ? { reply: p.reply, draft: p.draft, refs: citedRefs(findingsState, p.cites), gaps: coverageGaps(a, findingsState, now) }
+      answer = p.ok ? { reply: p.reply, draft: p.draft, refs: citedRefs(findingsState, p.cites), gaps: coverageGaps(seen.a, findingsState, now), about }
         : { error: blockerOf(`${p.error} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again" };
     }
-    await this.editChat(a, (c) => (c.pending.includes(req.id) && (!c.running || c.running.id === req.id) ? giveAnswer(c, req.id, answer, this.clock()) : c));
+    await this.giveChat(a, req, answer);
     return req.id;
+  }
+  giveChat(a, req, answer) { return this.editChat(a, (c) => (mayAnswer(c, req) ? giveAnswer(c, req.id, answer, this.clock()) : c)); }
+  // The one place where a chat asks a model. A message from a phone counts as one of the day's turns, whoever answers it, and with none
+  // left no model is asked; one written on the Mac does neither, also when the background runner answers it. Booked before, and given
+  // back when nothing was sent. One that was begun and never ended counted already (booked).
+  async askChat(a, req, prompt, opts) {
+    if (req.from !== "phone") return this.model(a, prompt, opts);
+    const at = this.clock(), day = dayKey(at), mark = (booked) => this.editChat(a, (c) => (mayAnswer(c, req) ? { ...c, turns: c.turns.map((t) => (t.id === req.id ? { ...t, booked } : t)) } : c));
+    if (req.booked !== day) {
+      const got = await this.locked(a.ws, () => this.bookTurn(a, 1, at, at)).catch(() => null);
+      if (!got) return { ok: false, used: false, ...(got === false ? { why: "limit", error: "Today's limit is used up: nothing was asked. Try again tomorrow" } : { error: "Its saved report couldn't be written, so nothing was asked: try again" }) };
+      await mark(day);
+    }
+    const r = await this.model(a, prompt, opts);
+    if (r.used === false) { await this.locked(a.ws, () => this.bookTurn(a, -1, at, this.clock())).catch((e) => this.log(`always-on: a turn wasn't given back: ${String(e?.message ?? e)}`)); await mark(null); }
+    return r;
   }
   // Take what's asked, then answer it all, one at a time.
   async chatPump(a) {
@@ -747,7 +784,7 @@ export class AlwaysRunner {
     if (!(a0.sources ?? []).some((s) => liveNow(a0, s.id, now)) && !closing(a0) && !tells(a0)) return null;
     const held = await this.exec("sh", ["-c", LOCK_SH, "sh", checkLockPath(this.home(), a0), "1", String(CHECK_STALE_S)], { timeout: 10000 }).catch(() => ({ code: 1 }));
     if (held.code !== 0) return null; // a check of it is running: after it
-    let notice = null, summaryText = null, summaryInbox = null, a = a0;
+    let notice = null, summaryText = null, summaryInbox = null, about = null, a = a0;
     try {
       await this.editState(a0, async (st) => {
         // Looked at again under the lock: the agent as it is now, live, not paused; only what belongs to a source whose
@@ -778,12 +815,12 @@ export class AlwaysRunner {
         // No change since the last summary: noted quietly, no interruption.
         const summary = sum?.changed ? sum : null;
         // The assistant says so in one line in its chat.
-        if (summary || (file && sum)) { summaryText = sum.text; summaryInbox = sum.inbox ?? null; }
+        if (summary || (file && sum)) { summaryText = sum.text; summaryInbox = sum.inbox ?? null; about = aboutOf({ a, findings: Object.values(told.findings), rows: sum.told ?? [], inbox: sum.inboxOf ?? [] }, ownerIn(this.defs() ?? [])); }
         notice = a.alerts?.desktop === false ? null : noticeOf(a, events, { preview: a.alerts?.preview === true, summary });
         return next;
       });
     } finally { await this.exec("rm", ["-rf", checkLockPath(this.home(), a0)]).catch(() => {}); }
-    const id = `sum-${now.toString(36)}`, said = { id, role: "agent", kind: "summary", text: summaryText, at: now, ...(own ? { own: true } : {}) };
+    const id = `sum-${now.toString(36)}`, said = { id, role: "agent", kind: "summary", text: summaryText, at: now, about: about ?? ["?"], ...(own ? { own: true } : {}) };
     if (summaryText && a) await this.editChat(a, (c) => ({ ...c, turns: summaryInbox ? withInbox([...c.turns, said], id, summaryInbox) : [...c.turns, said] })).catch(() => {});
     if (notice && this.post) { try { await this.post(notice); } catch (e) { this.log(`always-on: notice failed: ${String(e?.message ?? e)}`); } }
     return notice;

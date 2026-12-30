@@ -41,9 +41,14 @@
 //   assistant-how { ws, agent }                     how you write, in a private file: { text, was }, { add: [paths] } or { drop: path }
 //   assistant-uses { ws, agent }                    a connector's switch in Setup. In a private file: { use, on, was }
 //
+// A phone's start, answer and stop come here too, from whoever takes them (always.js fromPhone): phone is { by, last, asked, say, shut },
+// asked being what the private file holds for a window's press, last until when it may begin, shut(row)
+// whether a workspace of it was switched off for phones since. A start of its own is refused at the
+// daily limit, and row.run.by says which press it was. What's refused has why, one word for the phone, beside its sentence.
+//
 // Each answers { task, rev } (the task's new one), or { ok: false, stale: true, error } when the task, or who the assistant
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
-import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered, summaryFits } from "./alwaysfacts.js";
+import { plainId, DAILY_TURNS, turnsToday, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered, summaryFits } from "./alwaysfacts.js";
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, TASK_DOES, TASK_BACK, move, change,
   place, putRow, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, seenRow, replyAs, morningAt } from "./assistfacts.js";
 
@@ -57,7 +62,8 @@ import { runAgain, readFirst } from "./assistagain.js";
 export const ASSISTANT_ASKS = ["assistant-make", "assistant-stop", "task-start", "task-answer", "task-stop", "task-place", "task-done", "task-back", "task-away", "task-undo", "task-seen", "task-again", "task-write", "task-reply", "task-try", "assistant-space", "assistant-by", "assistant-how", "assistant-connectors", "assistant-uses", "task-learn", "assistant-learned"];
 const STALE = { ok: false, stale: true, error: "Already done in another window" };
 const CHANGED = { ...STALE, error: "Changed in another window: here it is as it is now" };
-const GONE = "That task isn't there any more";
+const no = (why, text) => Object.assign(new Error(text), { why });
+const GONE = "That task isn't there any more", gone = () => no("gone", GONE);
 // What Setup's By itself and the Make dialog can set, one at a time or together, and what each takes.
 const onOff = (v) => typeof v === "boolean", BY = { replies: onOff, research: onOff, morning: onOff, perDay: (v) => Number.isInteger(v) && v >= 0 && v <= PER_DAY_MAX };
 
@@ -75,12 +81,12 @@ export class Assistant {
   //   end(a, row)           ends row.run's own terminal (Stop, or a start that came too late)
   constructor(store, files, work = () => null) { Object.assign(this, { store, files, work }); }
 
-  async act(ask) {
+  async act(ask, phone = null) {
     if (ask.action === "assistant-make") return this.make(ask);
     if (ask.action === "assistant-stop") return this.stop(ask);
     const a = await this.store.agentOf(String(ask.ws ?? ""), ask.agent);
-    if (ask.action === "task-start") return this.start(a, ask);
-    if (ask.action === "task-answer") return this.answer(a, ask);
+    if (ask.action === "task-start") return this.start(a, ask, phone);
+    if (ask.action === "task-answer") return this.answer(a, ask, phone);
     if (ask.action === "task-stop") return this.stopWork(a, ask);
     if (ask.action === "task-seen") return this.seen(a, ask);
     if (ask.action === "task-again") { this.again(a, String(ask.task ?? "")).catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`)); return { task: ask.task }; }
@@ -114,12 +120,12 @@ export class Assistant {
       if (stale) return row ? { stale: true } : { gone: true };
       return fn(file, row);
     });
-    if (out.gone) throw new Error(GONE);
+    if (out.gone) throw gone();
     return out.stale ? { ...STALE } : { task: ask.task, rev: out.file.tasks[ask.task].rev };
   }
   async placeOf({ workspace, project = null }) {
-    if (!plainId(workspace) || !(this.store.shared("workspaces.defs") ?? []).some((d) => d?.id === workspace && !d.error)) throw new Error("That workspace isn't there any more");
-    if (offSpaces((await this.files.assistant()).file).includes(workspace)) throw new Error("That workspace is switched off for your assistant: switch it on in Setup, or pick another");
+    if (!plainId(workspace) || !(this.store.shared("workspaces.defs") ?? []).some((d) => d?.id === workspace && !d.error)) throw no("folder", "That workspace isn't there any more");
+    if (offSpaces((await this.files.assistant()).file).includes(workspace)) throw no("closed", "That workspace is switched off for your assistant: switch it on in Setup, or pick another");
     return { ws: workspace, project: typeof project === "string" && project && project.length <= 600 ? project : null };
   }
   // The first look at a task: the page's own mark, so it doesn't make another window's press stale.
@@ -243,26 +249,37 @@ export class Assistant {
 
   // --- an agent on a task ---
 
-  async start(a, ask) {
-    const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none"));
+  handed(a, ask, phone) { return phone ? phone.asked : this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")); }
+  // Whether the day has no turn left.
+  async spent(a) {
+    const text = await this.files.read(statePath(this.store.home(), a)), st = text == null ? null : parseState(text);
+    return (st && belongsTo(a, st) ? turnsToday(st, Date.now()) : 0) >= turnsOf(a);
+  }
+  async start(a, ask, phone = null) {
+    const asked = await this.handed(a, ask, phone);
     const { file } = await this.files.tasks(a), at = pressed(file, ask.task, ask.rev);
-    if (at.stale) { if (!at.row) throw new Error(GONE); return { ...STALE }; }
-    if (!["suggested", "needs"].includes(at.row.state)) throw new Error("An agent is on it already");
+    if (at.stale) { if (!at.row) throw gone(); return { ...STALE }; }
+    if (!["suggested", "needs"].includes(at.row.state)) throw no("state", "An agent is on it already");
+    if (phone && (await this.spent(a))) throw no("limit", "Today's limit is used up");
     const to = await this.placeOf(asked), text = typeof asked.text === "string" ? asked.text.trim() : "";
-    if (!text) throw new Error("Say what the agent should do");
-    if (text.length > START_MAX) throw new Error(`What the agent is told is over ${START_MAX} characters: shorten it`);
+    if (!text) throw no("text", "Say what the agent should do");
+    if (text.length > START_MAX) throw no("long", `What the agent is told is over ${START_MAX} characters: shorten it`);
     const work = this.work();
     if (!work) throw new Error("No agent can be started from here");
-    const plan = { ...asked, ...to, text }, about = await work.check(a, at.row, plan);
+    const plan = { ...asked, ...to, text, ...(phone && { onStep: (step) => phone.say({ step }) }) }, about = await work.check(a, at.row, plan);
     const n = (at.row.run?.n ?? 0) + 1, now = Date.now();
     let row = null;
     const out = await this.press(a, ask, async (f, r) => {
-      row = move(r, "starting", null, { now, ...to, maybe: [], body: r.body + 1, run: { terminal: null, space: null, tab: null, card: null, ...about, n, id: `${r.id}#${n}`, name: runName(r.id, n), started: now, ws: to.ws, branch: asked.branch === true } });
+      // Asked too long ago: the phone was told by now that nothing starts.
+      if (phone && !(Date.now() <= phone.last)) throw no("silent", "It was asked too long ago");
+      if (phone && (await phone.shut(r))) throw no("not_there", "It's switched off for phones");
+      row = move(r, "starting", null, { now, ...to, maybe: [], body: r.body + 1, run: { terminal: null, space: null, tab: null, card: null, ...about, n, id: `${r.id}#${n}`, name: runName(r.id, n), started: now, ws: to.ws, branch: asked.branch === true, ...(phone && { by: phone.by }) } });
       const body = (await this.files.bodies(a, [r]))[r.id] ?? emptyBody();
       // The new attempt's: an answer or a question of the one before isn't this one's.
       return { file: putRow(f, row), bodies: { [r.id]: logged({ ...body, start: text, uses: cleanPicks(asked.uses?.picks), result: null, question: null }, n > 1 ? `Started again (${n})` : "Started", now) } };
     });
     if (out.stale) return out;
+    phone?.say({ step: "begins" });
     let ran;
     try { ran = await work.launch(a, row, plan); }
     catch (e) { return this.notStarted(a, row, String(e?.message ?? e)); }
@@ -270,18 +287,18 @@ export class Assistant {
   }
   // What the person wrote to its agent. The press is noted first, so of two windows one sends; then it's typed in, with no lock
   // held (that can wait a minute for a draft in its tab); then the task goes on, or says why it couldn't be delivered.
-  async answer(a, ask) {
-    const asked = await this.store.handed(handPath(this.store.home(), a, plainId(ask.id) ? ask.id : "none")), text = typeof asked.text === "string" ? asked.text.trim() : "";
-    if (!text) throw new Error("Write an answer first");
-    if (text.length > REPLY_TEXT_MAX) throw new Error(`An answer is ${REPLY_TEXT_MAX} characters at most: shorten it`);
+  async answer(a, ask, phone = null) {
+    const asked = await this.handed(a, ask, phone), text = typeof asked.text === "string" ? asked.text.trim() : "";
+    if (!text) throw no("text", "Write an answer first");
+    if (text.length > REPLY_TEXT_MAX) throw no("long", `An answer is ${REPLY_TEXT_MAX} characters at most: shorten it`);
     const work = this.work();
     if (!work) throw new Error("No agent can be answered from here");
     const bodyOf = async (r) => (await this.files.bodies(a, [r]))[r.id] ?? emptyBody(), now = Date.now();
     let row = null, question = null;
     const out = await this.press(a, ask, async (file, r) => {
       const body = await bodyOf(r);
-      if (!canAnswer(r, body)) throw new Error("It isn't waiting for an answer any more");
-      if (now - (r.run.answering ?? 0) < ANSWER_MS) throw new Error("An answer is on its way to it");
+      if (!canAnswer(r, body)) throw no("state", "It isn't waiting for an answer any more");
+      if (now - (r.run.answering ?? 0) < ANSWER_MS) throw no("sending", "An answer is on its way to it");
       question = body.question;
       row = { ...r, rev: r.rev + 1, run: { ...r.run, answering: now } };
       return { file: putRow(file, row) };
@@ -289,8 +306,8 @@ export class Assistant {
     if (out.stale) {
       // Not always another window: its agent may have asked something else, or gone on, just before the press.
       const r = (await this.files.tasks(a)).file?.tasks[ask.task], body = r ? await bodyOf(r) : null, seen = typeof asked.question === "string" ? asked.question : null;
-      if (r?.state === "needs" && r.why === "ask" && !r.run?.answering && seen !== null && body.question?.text !== seen) return { ...out, error: ASKS_NEW };
-      if (r?.state === "working" && !/^You answered/.test(body.log.at(-1)?.what ?? "")) return { ...out, error: WENT_ON };
+      if (r?.state === "needs" && r.why === "ask" && !r.run?.answering && seen !== null && body.question?.text !== seen) return { ...out, error: ASKS_NEW, why: "asks" };
+      if (r?.state === "working" && !/^You answered/.test(body.log.at(-1)?.what ?? "")) return { ...out, error: WENT_ON, why: "on" };
       return out;
     }
     const sent = await work.answer(row, question, text).catch((e) => ({ state: "failed", why: String(e?.message ?? e) })), ok = sent.state === "done";
@@ -303,7 +320,7 @@ export class Assistant {
         : waits ? { ...body, question: { text: "", menu: false, ...body.question, ...sent.question, draft: text, why: line(sent.why, 300) } } : body;
       return { file: putRow(file, { ...next, body: r.body + 1 }), bodies: { [r.id]: told } };
     });
-    if (!ok) throw new Error(sent.why);
+    if (!ok) throw no(sent.word ?? "failed", sent.why);
     return { task: row.id, rev: end.file?.tasks[row.id]?.rev ?? row.rev };
   }
   // It runs. When this took so long that the start was called failed meanwhile, the same attempt is working after all; when
@@ -338,7 +355,7 @@ export class Assistant {
         was = row; began = lease?.at ?? null;
         return { file: { ...putRow(file, { ...lookStopped(row), body: row.body + 1 }), runs }, bodies: { [row.id]: logged(body, "You stopped looking it up", Date.now()) } };
       }
-      if (row.state !== "working") throw new Error(row.state === "starting" ? "It's starting: stop it in a moment" : "Nothing is working on it");
+      if (row.state !== "working") throw no("state", row.state === "starting" ? "It's starting: stop it in a moment" : "Nothing is working on it");
       was = row;
       const next = { ...move(row, "needs", "stopped"), body: row.body + 1 }, body = (await this.files.bodies(a, [row]))[row.id] ?? emptyBody();
       return { file: putRow(file, next), bodies: { [row.id]: logged(body, "You stopped it", Date.now()) } };

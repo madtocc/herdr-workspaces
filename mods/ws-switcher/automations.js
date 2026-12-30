@@ -144,7 +144,7 @@ import {
 import { OFF_NOTE, everyNext } from "./featuregate.js";
 import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, pauseEnds, lookFrom } from "./pausefacts.js";
 import { loadPause } from "./defs.js";
-import { Taker, CANCEL_PHONE } from "./phoneasks.js";
+import { Taker, PUT, CANCEL_PHONE } from "./phoneasks.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
 import { split, field, parentOf, withFields } from "./cardfields.js";
@@ -207,7 +207,6 @@ const IGNORED = /\/(\.git|node_modules)(\/|$)|\/\.[^/]*$/;
 
 const FROM_PHONE = "Started by hand on a phone";
 // A small file written whole and for this account alone, and one moved: only one of two that try has it then.
-const PUT = 'umask 077; t=$1.$$.tmp; printf %s "$2" >"$t" && mv -f "$t" "$1"';
 const ran = async (cmd, args) => (await exec(cmd, args, { timeout: 10000 }).catch(() => null))?.code === 0;
 const FILES = { readdir: (at) => fs.readdir(at), read: readTextFile };
 export const runnerDir = () => `${home()}/.herdr/runner`;

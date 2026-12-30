@@ -60,7 +60,7 @@
 //     remove { ws, agent, files }                     removed, only when files is still what it would delete
 import {
   ROOT, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, agentsPath,
-  refOk, parseState, statePath, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
+  refOk, redact, parseState, statePath, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
   projectAgent, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, runsChecks, startGaps, isApproved, pinSource, chatInDir, summaryFits, DEFAULT_HOURS, 
   strandedSummaries, withPick, retrySorting, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
@@ -75,6 +75,9 @@ import { AssistFiles } from "./assistfiles.js";
 import { Assistant, ASSISTANT_ASKS } from "./assistant.js";
 import { WORKS, costsPath, parseCosts, costView, unsavedOf } from "./costfacts.js";
 import { engineOf } from "./alwaysrun.js";
+import { Taker, PUT } from "./phoneasks.js";
+import { offNow } from "./phone/phoneoff.js";
+import { shutNow } from "./alwaysphone.js";
 import { KNOBS } from "./knobs.js";
 
 // The effort levels a provider takes (knobs.js), for checking an effort picked with it.
@@ -93,7 +96,10 @@ function sourceOf(x, home, id) {
     origins: String(x.origins ?? "").split(/[\s,]+/).filter(Boolean), folders: String(x.folders ?? "").split(/[\s,]+/).filter(Boolean) });
 }
 
-const ANSWER_KEEP_MS = 60e3;
+const ANSWER_KEEP_MS = 60e3, PHONE_MS = 1000;
+const WINDOW_FIRST = 20e3; // how long an open window has a message to itself
+// What a phone may ask of whoever runs the checks (fromPhone), and what that is here. task-look is no press: it reads which connectors an agent has.
+const PHONE_ASKS = { "task-start": "task-start", "task-answer": "task-answer", "task-stop": "task-stop", "task-look": "assistant-connectors", "agent-check": "check-now" };
 // Asks that take no lock here: they write nothing to agents.json (or only open a file or a tab), or take their own.
 const NO_LOCK = new Set(["removal", "build-source", "searched", ...ASSISTANT_ASKS]);
 // Asks only the person makes on the screen, never a script through always/ask: changing its setup, approving and saving it,
@@ -128,8 +134,10 @@ export class AlwaysStore {
   // appHome: Herdr's app folder (the built-in readers are in mods/ws-switcher/always/). openBuildTab({ ws, agent, prompt,
   // name }): an agent tab with that task (Build with an agent) -> { opened } or { copied } (the prompt on the clipboard).
   // work(): what runs the agents of the assistant's tasks (assistant.js says what it's asked), or null.
-  constructor({ home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null, appHome = () => null, openBuildTab = null, work = () => null }) {
+  // list(folder): its names; by(): who this is, as phoneasks.js has it; featureOn(name): for what a phone asks (phoneLook).
+  constructor({ list = null, by = () => ({}), featureOn = () => true, home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner = () => null, appHome = () => null, openBuildTab = null, work = () => null }) {
     Object.assign(this, { home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify, openFile, runner, appHome, openBuildTab });
+    Object.assign(this, { list, by, featureOn, takers: new Map(), phoneAt: 0, phoning: false, chatIn: new Map(), chatTakes: new Set(), chatAt: 0, chatLooks: false });
     this.setup = new AlwaysSetup(this);
     this.files = new AssistFiles({ home, exec, readTextFile, writeTextFile });
     this.assistant = new Assistant(this, this.files, work);
@@ -246,7 +254,7 @@ export class AlwaysStore {
   editAgent(ws, id, fn) { return this.editAgents(ws, acts.inAgent(id, fn)); }
 
   // The agent's conversation: when its screen dropped a request (.chat-in) and this window isn't answering it already,
-  // it's taken in and answered here (alwaysrun.js chatPump), in this window, never by the background runner.
+  // it's taken in and answered here (alwaysrun.js chatPump), in this window. With none open the background runner does it (chatLook).
   chatSoon(a) {
     const key = `${a.ws}/${a.id}`, run = this.runner();
     if (!run) return;
@@ -262,6 +270,80 @@ export class AlwaysStore {
       } catch (e) { console.log(`always-on chat: ${String(e?.message ?? e)}`); }
       finally { this.chatting.delete(key); }
     });
+  }
+
+  // The same for the background runner, each second, also with Automations off: at once while no window is open, else only what lay
+  // there for a while, because a window answers first (it may be asleep, or from before). Which message is whose is settled in
+  // chat.json (alwaysrun.js chatAnswer), so two that look at once give one answer.
+  async chatLook(windowOpen, now = Date.now()) {
+    const run = this.runner();
+    if (!run || !this.list || this.chatLooks || Math.abs(now - this.chatAt) < PHONE_MS) return;
+    this.chatAt = now;
+    this.chatLooks = true;
+    const names = async (d) => { try { return await this.list(d); } catch { return []; } }, late = (at) => !windowOpen || Math.abs(now - at) >= WINDOW_FIRST, there = new Set();
+    try {
+      for (const d of this.shared("workspaces.defs") ?? []) if (plainId(d?.id) && !d.error) for (const id of await names(`${this.root()}/${d.id}`)) {
+        if (!plainId(id)) continue;
+        const key = `${d.id}/${id}`, asks = (await names(`${this.root()}/${key}/.chat-in`)).filter((n) => n.endsWith(".json")).map((n) => `${key}/${n}`);
+        for (const x of asks) { there.add(x); if (!this.chatIn.has(x)) this.chatIn.set(x, now); }
+        const due = asks.some((x) => late(this.chatIn.get(x))), busy = this.chatting.has(key);
+        if (!due && (busy || !/"pending": \[\s*"/.test((await this.read(`${this.root()}/${key}/chat.json`)) ?? ""))) continue;
+        const a = (await run.agents(d.id)).find((x) => x.id === id);
+        if (!a) continue;
+        if (busy) { // one at a time, or they would keep its answer from being saved
+          if (!this.chatTakes.has(key)) { this.chatTakes.add(key); run.chatTake(a).catch(() => {}).finally(() => this.chatTakes.delete(key)); }
+          continue;
+        }
+        this.chatting.add(key);
+        Promise.resolve(due ? run.chatTake(a) : 0).then(async () => { for (let i = 0; i < 5; i++) if (!(await run.chatAnswer(a, undefined, { skip: (t) => !late(t.at) }))) break; })
+          .catch((e) => console.log(`always-on chat: ${String(e?.message ?? e)}`)).finally(() => this.chatting.delete(key));
+      }
+      for (const x of this.chatIn.keys()) if (!there.has(x)) this.chatIn.delete(x);
+    } finally { this.chatLooks = false; }
+  }
+
+  // What a phone asks, each second, by the one that runs the checks (main.js mine(), or the background runner): files in each
+  // agent's own .phone-in, taken once (phoneasks.js). Also with Automations off: a window starts a task then, too.
+  async phoneLook(now = Date.now()) {
+    if (!this.list || this.phoning || Math.abs(now - this.phoneAt) < PHONE_MS) return;
+    this.phoneAt = now;
+    this.phoning = true;
+    const names = async (d) => { try { return await this.list(d); } catch { return []; } };
+    try {
+      for (const d of this.shared("workspaces.defs") ?? []) if (plainId(d?.id) && !d.error) for (const id of await names(`${this.root()}/${d.id}`)) {
+        const key = `${d.id}/${id}`;
+        if (plainId(id) && !this.takers.has(key) && (await names(`${this.root()}/${key}/.phone-in`)).length) this.takers.set(key, this.taker(d.id, id));
+      }
+      for (const t of this.takers.values()) t.look();
+    } finally { this.phoning = false; }
+  }
+  taker(ws, id) {
+    const ran = async (...x) => (await this.exec(...x).catch(() => ({ code: 1 }))).code === 0, dir = `${this.root()}/${ws}/${id}/.phone-in`;
+    const t = new Taker({ dir: () => dir, list: this.list, read: (f) => this.read(f), by: this.by, log: (m) => console.log(m), move: (from, to) => ran("mv", [from, to]),
+      put: async (f, text) => { if (!(await ran("sh", ["-c", PUT, "sh", f, text]))) throw new Error("it couldn't be written"); } });
+    for (const word of Object.keys(PHONE_ASKS)) t.on(word, (ask, say) => this.fromPhone(ws, id, ask, say));
+    return t;
+  }
+  async fromPhone(ws, id, { do: word, agent, task, rev, phone, act, last, asked }, say) {
+    const no = (why, more) => ({ is: "no", why, ...more });
+    try {
+      const a = agent?.ws === ws && agent.id === id ? await this.agentOf(ws, id).catch(() => null) : null;
+      if (!a || a.gen !== agent.gen) return no("gone");
+      // It may have waited here, so whether phones may still have all of it is looked at once more: here, and for a start where it begins.
+      const defs = () => this.shared("workspaces.defs") ?? [], to = ["task-start", "task-look"].includes(word) ? asked ?? {} : null;
+      const shut = async (row) => shutNow({ a: { ...a, ws }, row, to }, await offNow(this.home(), this.exec), defs());
+      const { file: tasks } = task ? await this.files.tasks({ ...a, ws }) : { file: null };
+      if (await shut(tasks && Object.hasOwn(tasks.tasks ?? {}, task) ? tasks.tasks[task] : null)) return no("not_there");
+      if (word === "agent-check") {
+        if (!this.featureOn("automations")) return no("off", { off: "automations" });
+        await this.run({ action: PHONE_ASKS[word], ws, agent: id }, ws);
+        return { is: "in" };
+      }
+      if (!(await this.files.is(a))) return no("gone");
+      const r = await this.assistant.act({ ...(word === "task-look" ? asked : {}), action: PHONE_ASKS[word], ws, agent: id, task, rev }, { by: `${phone}-${act}`, last, asked: asked ?? {}, say, shut });
+      if (r?.stale) return no(r.why ?? "changed");
+      return word === "task-look" ? { is: "in", claude: r.claude, account: r.account, key: r.key } : { is: "in" };
+    } catch (e) { return no(e?.why ?? "failed", { said: redact(String(e?.message ?? e)).slice(0, 300) }); }
   }
 
   // The state a finding lives in, and the workspace's lock: as the part for phones has them (alwaysacts.js).

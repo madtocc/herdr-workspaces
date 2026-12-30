@@ -23,7 +23,8 @@
 //     run.begin({ look, by })  puts it on the disk, right before the deed and with nothing waited for in between. It looks once more whether this phone
 //                              may still do this here, and throws when it may not or when it can't be written: then nothing is done.
 //     run.step(word)           how far it is, for what takes longer. run.entry: the press itself.
-//   does.signed(run, { text, sig }, word) → { p } or { why }: a message of actsigned.js that this phone signed for this very press.
+//   does.signed(run, { text, sig }, word, free?) → { p } or { why }: a message of actsigned.js that this phone signed for this very press.
+//     free(p): whether this one counts without a signature too. One that's there has to be this phone's all the same.
 
 import fs from "node:fs";
 import * as A from "../actsigned.js";
@@ -110,14 +111,14 @@ export class Does {
   // --- what's signed ---
 
   mac() { try { return fs.readFileSync(`${this.dir}/hostkey`, "utf8").trim().split(/\s+/)[1] ?? null; } catch { return null; } }
-  signed({ entry: x, phone, key }, { text, sig }, word) {
+  signed({ entry: x, phone, key }, { text, sig }, word, free = () => false) {
     if (text === undefined && sig === undefined) return { why: "signature" };
     const bytes = typeof text === "string" && text.length <= TEXT ? unbase64(text) : null, p = bytes && A.partsOf(bytes);
     if (!p) return { why: bytes && A.otherVersion(bytes) ? "version" : "text" };
     if (p.do !== word || p.ws !== x.ws || p.n !== x.act) return { why: "text" };
     if (p.phone !== phone.id || !key) return { why: "phone" }; // a phone hands over its own alone
     if (this.mac() !== p.mac) return { why: "mac" };
-    if (typeof sig !== "string" || !verified(bytes, unbase64(sig), key)) return { why: "signature" };
+    if (!((sig === undefined || sig === null) && free(p)) && (typeof sig !== "string" || !verified(bytes, unbase64(sig), key))) return { why: "signature" };
     const age = this.now() - p.at;
     return age > FOR || age < -AHEAD ? { why: "clock" } : { p };
   }

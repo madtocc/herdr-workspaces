@@ -31,8 +31,9 @@ import { parseJsonc } from "../specfacts.js";
 import { homeIn } from "./homenet.js";
 import { inLook } from "./onelook.js";
 import { SameFile } from "./samefile.js";
+import { fold, keptOf, texts } from "./phoneoff.js";
 
-export const fold = (id) => String(id).normalize("NFC").toLowerCase();
+export { fold };
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 export const read = (file) => { try { return fs.readFileSync(file); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
@@ -114,7 +115,6 @@ function there(file) {
   try { fs.lstatSync(file); } catch (e) { return e.code === "ENOENT" ? null : { text: null }; }
   try { return { text: read(file)?.toString() ?? null }; } catch { return { text: null }; }
 }
-const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
 const isMark = (m) => Boolean(m) && typeof m.mark === "string" && typeof m.name === "string" && typeof m.root === "string" && texts(m.listed) && texts(m.also) && (m.seen === undefined || texts(m.seen)) && (m.had === undefined || (texts(m.had?.at) && texts(m.had.names)));
 // Whether two may be the same workspace under another folder name: the same root, or the same name. Either is enough, so
 // that one whose code moved along with the rename is still found. A root that's the workspace's own folder says
@@ -214,18 +214,10 @@ export class Book {
     if (this.differs(f)) { try { f = locked(this.lock, () => this.writeDown(), 0) ?? f; } catch { unwritten = true; } }
     return { awake: j.awake === true, off: [...f.off, ...f.unread], was: Object.keys(f.marks).length ? f.marks : null, loose: j.loose === true, unwritten };
   }
-  // options.json as an object that says which are off, or null. One rule: what's there and can't be read counts as "some
-  // were off". So without the file, or without `off` in it, every workspace is on only while switched.json isn't there
-  // either or says that none was off.
+  // options.json as an object that says which are off, or null (phoneoff.js).
   kept() {
-    const o = there(this.file("options.json")), s = this.switchedNow();
-    if (!o) return s ? null : {};
-    let j;
-    try { j = JSON.parse(o.text); } catch { return null; }
-    if (!j || typeof j !== "object" || Array.isArray(j)) return null;
-    if (j.off !== undefined && !texts(j.off)) return null;
-    if (j.off === undefined && s && s.off?.length !== 0) return null;
-    return j;
+    const text = (name) => { const f = there(this.file(name)); return f ? f.text ?? undefined : null; };
+    return keptOf(text("options.json"), text("switched.json"));
   }
   // switched.json: null when it isn't there, else { off (null: it can't be read), marks }.
   switchedNow() {

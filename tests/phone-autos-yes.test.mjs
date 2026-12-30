@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const CASES = {
   switch: "on and off: one line of its file, once, and the Mac has it within 2 s",
-  both: "the Mac writes the file while it's switched, 200 times: its change is lost only right between the last compare and the rename",
+  both: "the Mac writes the file while it's switched, 120 times: nothing is lost",
+  clash: "everything ends right behind the swap: the Mac's change is put back, and it never says that it's switched",
   cancel: "Cancel: one that waits its turn, and one that began meanwhile",
   page: "the page: what would run, whole, and nothing to allow by while something is hidden",
   allow: "a yes counts for the text that was shown, once, signed, and for nothing else",

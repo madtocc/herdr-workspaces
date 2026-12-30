@@ -18,6 +18,8 @@ export const SILENT = 300000;    // a taker that said nothing for so long isn't 
 export const CANCEL_PHONE = "Cancelled from a phone.";
 const AGAIN = 60000;             // it says that it still runs at least this often
 export const OLD = 24 * 3600000; // what's left of one goes after a day
+// Writes $2 whole into $1, for the person alone: a taker's put.
+export const PUT = 'umask 077; t=$1.$$.tmp; printf %s "$2" >"$t" && mv -f "$t" "$1"';
 const NAME = /^(p[0-9a-f]{10})-([0-9a-f]{16})\.(ask|taken|said|back)$/;
 
 export const nameOf = ({ phone, act }) => `${phone}-${act}`;

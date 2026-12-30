@@ -37,7 +37,7 @@ export async function world({ rows = [row("t-1")], bodies = {}, findings = [find
     body: (r, more = {}) => put(A.bodyPath(h, helper, r), A.serializeBody({ ...A.emptyBody(), ask: "Do it", ...more })),
     task: (id) => A.parseTasks(fs.readFileSync(w.files.tasks, "utf8")).tasks[id], textOf: (id) => A.parseBody(fs.readFileSync(A.bodyPath(h, helper, w.task(id)), "utf8")),
     agent: () => F.parseAgentsFile(fs.readFileSync(w.files.agents, "utf8")).agents[0], report: () => F.parseState(fs.readFileSync(w.files.state, "utf8")),
-    off: (...ids) => put(`${h}/off.json`, ids),
+    off: (...ids) => { put(`${h}/off.json`, ids); put(`${h}/.herdr/phone/options.json`, { off: ids }); },
     // The background runner's sign of life.
     runner(alive = true) { put(`${h}/.herdr/runner/switch`, alive ? "on" : "off"); put(`${h}/.herdr/runner/alive`, { at: alive ? Date.now() : 1, pid: process.pid }); },
     // Each start of the Mac's part is ended with the world, also when its test fails.
@@ -52,8 +52,8 @@ export async function world({ rows = [row("t-1")], bodies = {}, findings = [find
 // One start of the Mac's part over what's in the home.
 function mac(w) {
   const m = W.mac(w.h), log = (...a) => m.logs.push(a.join(" "));
-  const signKey = "k1", does = new Does({ gate: m.reads.gate, presses: m.presses, book: { phones: () => m.phones.map((p) => ({ ...p, signKey })) }, dir: m.dir, refuses: (id) => m.shut.get(id) ?? null, log });
-  const tasks = new Tasks({ reads: m.reads, does, home: w.h, log, every: 10, ...w.times }), line = m.line();
+  const signKey = w.signKey ?? "k1", does = new Does({ gate: m.reads.gate, presses: m.presses, book: { phones: () => m.phones.map((p) => ({ ...p, signKey })) }, dir: m.dir, refuses: (id) => m.shut.get(id) ?? null, log });
+  const tasks = new Tasks({ reads: m.reads, does, starts: m.starts, home: w.h, log, every: 10, ...w.times }), line = m.line();
   // gate.run as the worker does it; said: the answer's own bytes, without the call's number.
   const ask = async (call, args = {}, phone) => m.ask(line, call, { ws: undefined, ...args }, phone);
   return { ...m, does, tasks, line, other: m.line, ask, do: (args, phone) => ask("task_do", { task: "t-1", rev: 3, act: W.number(), ...args }, phone), always: (args) => ask("always_do", { ws: "acme", agent: "watcher", gen: "g2", act: W.number(), ...args }),

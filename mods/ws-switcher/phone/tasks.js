@@ -3,8 +3,10 @@
 //
 //   tasks { shown?, follow? }                      the assistant, its groups and its rows
 //   task { task, follow? }                         one, whole
+//   task_start { task, … }                         the page before Start (taskstart.js)
 //   task_do { task, rev, act, do, … }              done, away, back, undo; place { ws, project? }; reply { key, text, was }; take
-//                                                  { key }; keep { key, text }; and seen, which is no press
+//                                                  { key }; keep { key, text }; answer { text, question }; stop; start { text, sig?,
+//                                                  told?, with?, without? }, text being what's signed (actsigned.js) and the rest as task_start had it; and seen, which is no press
 //   always { ws, follow? }                         a workspace's other always-on agents, with what they found
 //   always_do { ws, agent, gen, act, do, … }       handled { finding, rev }; snooze { finding, rev, until }; check; pause; resume
 //                                                  { watch? }; and seen, visit { findings }, which are no presses
@@ -16,12 +18,13 @@
 import fs from "node:fs";
 import { execFile } from "node:child_process";
 import { AssistFiles } from "../assistfiles.js";
-import { REPLY_TEXT_MAX, TASK_DOES, TASK_BACK, tasksPath, pressed, place, putRow, putAside, seenRow, replyAs, replyText } from "../assistfacts.js";
-import { ROOT, agentsPath, parseAgentsFile, statePath, parseState, runsChecks, watchState } from "../alwaysfacts.js";
+import { canAnswer, line, REPLY_TEXT_MAX, TASK_DOES, TASK_BACK, tasksPath, pressed, place, putRow, putAside, seenRow, replyAs, replyText } from "../assistfacts.js";
+import { ROOT, redact, agentsPath, parseAgentsFile, statePath, parseState, runsChecks, watchState } from "../alwaysfacts.js";
 import { act as acts, locked, mayCheck } from "../alwaysacts.js";
 import { darkOf, darkFinding } from "../alwaysphone.js";
 import { Asker } from "../phoneasks.js";
 import { AlwaysReads } from "./alwaysreads.js";
+import { TaskStart } from "./taskstart.js";
 import { filesOf, writtenAt, lives } from "./askfiles.js";
 import { sumOf } from "./presses.js";
 import { write } from "./book.js";
@@ -30,6 +33,7 @@ import { no as stop } from "./homes.js";
 const TRIES = 3;             // of a write whose file moved meanwhile, each with the same rev
 const TAKEN = 60000;         // until then an ask has to be taken, or nobody takes it any more
 const LAST = 180000;         // and until then it has to have begun
+const LATE = 20000;          // what its taker may still have to write down after that
 const no = (why, more) => ({ is: "no", why, ...more });
 const halt = (why, text = why) => Object.assign(new Error(text), { why });
 const str = (v) => (typeof v === "string" ? v : "");
@@ -63,13 +67,20 @@ const answers = (asks) => ({ what: "task-reply", reply: true, fn: ({ file, row, 
 } });
 Object.assign(TASK, { reply: answers(({ key, text, was }) => ({ key, text, was })), take: answers(({ key }) => ({ take: key })), keep: answers(({ key, text }) => ({ keep: key, text })) });
 
+// What whoever runs the checks does with a task: its agent is started, answered and stopped there (always.js fromPhone).
+const GO = { start: "task-start", answer: "task-answer", stop: "task-stop" };
+const youSaid = (text) => line(`You answered: ${text}`, 200); // as assistant.js notes it in the task
+
 const AGENT = { handled: "found-handled", snooze: "found-snooze", pause: "agent-pause", resume: "agent-resume" };
 
 export class Tasks {
-  // does: does.js. every, taken: how often an ask is looked at, and how long it may wait, for a test.
-  constructor({ reads, does, home, taken = TAKEN, every = 200, log = () => {} }) {
-    Object.assign(this, { reads, does, home, taken, every, log, gate: reads.gate, from: new AlwaysReads({ reads, home, log }) });
+  // does: does.js. every, taken: how often an ask is looked at, and how long it may wait; last, late: LAST and LATE. For a test.
+  // starts: starts.js, without which there's no Start.
+  constructor({ reads, does, home, starts = null, most, taken = TAKEN, last = LAST, late = LATE, every = 200, log = () => {} }) {
+    Object.assign(this, { reads, does, home, taken, last, late, every, log, gate: reads.gate, from: new AlwaysReads({ reads, home, log }) });
     const follows = { what: "always" };
+    this.starting = new TaskStart({ reads, from: this.from, starts, home, most, log, asker: (a) => this.asker({ ws: a.ws, by: { agent: a.id } }) });
+    if (starts) this.gate.add("task_start", "all", async (p, a, line) => { const { page } = await this.starting.page(p, a, { line }); if (a.follow === true) this.from.begin(); return page; }, null, false, follows);
     this.gate.add("tasks", "all", async (_p, { shown, follow }) => { await this.from.settle(); if (follow === true) this.from.begin(); return this.from.tasksNow(shown && typeof shown === "object" ? shown : {}); }, null, false, follows)
       .add("task", "all", async (_p, { task, follow }) => {
         await this.from.settle();
@@ -81,10 +92,11 @@ export class Tasks {
       .add("always", "one", async (_p, { ws, follow }) => { await this.from.settle(ws); if (follow === true) this.from.begin(); this.gate.ws(ws); return this.from.alwaysNow(ws); }, null, false, follows)
       .add("always_do", "one", (p, a) => this.agent(p, a), null, false, null, true);
     does.kind("task", { judge: (x) => this.judgeTask(x), tells: (x) => this.taskIn(x, "task"), nows: (x) => this.taskIn(x, "now") })
+      .kind("task-go", { judge: (x) => this.judgeGo(x), tells: (x) => this.taskIn(x, "task"), nows: (x) => this.taskIn(x, "now"), over: (x) => x.by && this.asker(x).clear(x) })
       .kind("agent", { judge: (x) => this.judgeAgent(x), tells: (x) => this.agentIn(x, "agent"), nows: (x) => this.agentIn(x, "now") })
       .kind("agent-check", { judge: (x) => this.judgeCheck(x), tells: (x) => this.agentIn(x, "agent"), nows: (x) => this.agentIn(x, "now"), off: "automations", over: (x) => x.by && this.asker(x).clear(x) });
   }
-  look() { this.from.look(); }
+  look() { this.from.look(); this.starting.heard(); }
 
   // The files, as the Mac's own rules write them. before(): right ahead of the write of this one file, with its text looked at before and after.
   io(file = null, before = () => {}) {
@@ -106,11 +118,19 @@ export class Tasks {
 
   // --- a task ---
 
-  async task(phone, { task, rev, act, do: word, ws, project, key, text, was }) {
+  async task(phone, { task, rev, act, do: word, ws, project, key, text, was, question, sig, told, with: on, without }) {
     await this.from.settle();
     const { a } = this.from.who(), id = str(task).slice(0, 200);
     if (!a) throw stop("not_there");
     if (word === "seen") return this.seen(a, id);
+    if (word === "answer" || word === "stop") return this.does.once({ phone, ws: a.ws, what: "task-go", act, asked: { task: id, rev, do: word, text, question } }, (run) => {
+      run.entry.of = { agent: a.id, gen: a.gen, task: id };
+      return this.goes(run, a, { id, rev, do: word, text: str(text).trim(), question });
+    });
+    if (word === "start" && this.starting.starts) return this.does.once({ phone, ws: a.ws, what: "task-go", act, asked: { task: id, rev, do: word, text, sig, told, with: on, without } }, (run) => {
+      run.entry.of = { agent: a.id, gen: a.gen, task: id };
+      return this.begins(run, phone, a, { id, rev, text, sig, told, with: on, without });
+    });
     const its = own(TASK, word), ask = { task: id, rev, do: word, ws, project, key, text, was };
     if (!its) return no("state");
     return this.does.once({ phone, ws: a.ws, what: "task", act, asked: ask }, (run) => {
@@ -157,6 +177,65 @@ export class Tasks {
       return { is: "in" };
     });
   }
+  // An answer to its agent, or Stop: looked at here, and done by whoever runs the checks.
+  async goes(run, a, { id, rev, do: word, text, question }) {
+    if (word === "answer" && !text) return no("text");
+    if (text.length > REPLY_TEXT_MAX) return no("long");
+    const w = this.from.world(), file = this.from.tasks(a), row = this.from.row(a, id, w), body = row && this.from.body(a, row), q = body?.question;
+    if (file.corrupt) return no("damaged", { said: "Its tasks file is damaged: nothing is changed" });
+    if (!row) return no("gone");
+    if (word === "answer") {
+      if (row.state === "working") return no("on");
+      if (!body) return no("busy");
+      if (!canAnswer(row, body)) return no("state");
+      if (row.why === "ask" && redact(str(q?.text)) !== question) return no("asks");
+      if (q?.menu) return no("menu");
+    } else if (!["working", "looking"].includes(row.state)) return no(row.rev === rev ? "state" : "changed");
+    else if (row.run?.handed) return no("board");
+    if (row.rev !== rev) return no("changed");
+    return this.hands(run, a, row, word, word === "answer" ? { text, question: q?.text ?? null } : {}, word === "answer" ? { said: sumOf([run.entry.act, youSaid(text)]) } : {});
+  }
+  // Start, as it's signed. One that asks before it acts needs no signature.
+  async begins(run, phone, a, { id, rev, text, sig, ...more }) {
+    const { p, why } = this.does.signed(run, { text, sig }, "task", (x) => x.asks === "yes");
+    if (why) return no(why);
+    if (p.item !== `${a.id} ${a.gen} ${id} ${rev}`) return no("text");
+    run.entry.page = { phone, p, with: more.with, without: more.without };
+    const got = await this.starting.asked(phone, p, { rev, ...more });
+    if (!got.row) return no(got.why);
+    const now = this.from.row(a, id, this.from.world());
+    return !now ? no("gone") : now.rev !== got.row.rev ? no("changed") : this.hands(run, a, now, "start", got.asked, {}, { how: got.name });
+  }
+  // The press as a file for whoever runs the checks, and what that one says of it. asked: what a window's own press hands over.
+  async hands(run, a, row, word, asked, by = {}, look = {}) {
+    if (this.from.runner().by === "nobody") return no("nobody");
+    this.still(a, row);
+    const at = Date.now(), last = at + this.last;
+    run.begin({ look: { what: GO[word], on: short60(row.title), ...look }, by: { agent: a.id, gen: a.gen, task: row.id, rev: row.rev, do: word, at, last, ...by } });
+    const asker = this.asker(run.entry), its = { phone: run.entry.phone, act: run.entry.act };
+    asker.sweep((x) => { const e = this.does.presses.of(x); return Boolean(e && (e.going || e.state === "begun")); }, writtenAt);
+    asker.send(its, { do: GO[word], agent: { ws: a.ws, id: a.id, gen: a.gen }, task: row.id, rev: row.rev, last, asked }, this.taken);
+    return ended(await asker.end(its, (step) => run.step(step)));
+  }
+  // What the files say of one that has no last word here: the asking's own, and else the task, which names the press that started it.
+  judgeGo(x) {
+    const b = x.by, s = this.asker(x).stands({ phone: x.phone, act: x.act }), later = { is: "unsure", later: true }, a = { ws: x.ws, id: b.agent, gen: b.gen };
+    if (s.is === "waits") return later;
+    if (s.is === "none") return { is: "never" };
+    if (["in", "no", "back"].includes(s.is)) return ended(s);
+    const file = this.from.tasks(a), r = file.corrupt ? null : own(file.tasks, b.task);
+    if (b.do === "start") {
+      if (r?.run?.by === `${x.phone}-${x.act}`) {
+        if (r.state === "starting") return later;
+        return r.state === "needs" && r.why === "failed" ? no("failed") : ["working", "needs"].includes(r.state) ? { is: "in" } : { is: "unsure" };
+      }
+      if (Date.now() <= b.last + this.late) return later;
+      return r && !(r.run?.started >= b.at) ? { is: "never" } : { is: "unsure" }; // nothing starts any more: its taker looks at `last` in the write that begins it
+    }
+    if (s.is === "running") return later;
+    if (b.do === "stop") return { is: r?.state === "needs" && r.why === "stopped" ? "in" : "unsure" };
+    return { is: r && (this.from.body(a, r)?.log ?? []).some((l) => l.at >= b.at && sumOf([x.act, l.what]) === b.said) ? "in" : "unsure" };
+  }
   judgeTask({ act, ws, by: b }) {
     const a = { ws, id: b.agent, gen: b.gen }, file = this.from.tasks(a), r = own(file.tasks, b.task);
     if (file.corrupt || !r) return { is: "unsure" };
@@ -170,6 +249,9 @@ export class Tasks {
   async taskIn(x, as) {
     const b = x.by ?? x.of, none = as === "now" && x.why === "changed" ? { now: null } : {};
     if (!b || (as === "now" && x.why === "gone")) return none;
+    // What a Start is held against is its page, so that's what has changed.
+    if (as === "now" && x.why === "changed" && x.page) { const { phone, p, ...more } = x.page; return { now: await this.starting.page(phone, this.starting.argsOf(p, more)).then((r) => r.page, () => null) }; }
+    if (as === "now" && x.why === "changed" && b.do === "start") return none;
     await this.from.settle();
     const { a } = this.from.who(), t = a?.ws === x.ws && a.id === b.agent && a.gen === b.gen ? this.from.taskNow(b.task) : null;
     return t ? { [as]: t } : none;

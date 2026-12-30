@@ -4,14 +4,15 @@
 //   run_cancel { ws, run, act }         { is: "in", run }, or no: gone, started (it began meanwhile, `now` is its row), nobody, silent
 //
 // The switch is written into the automation's own file here, so it works with everything else on the Mac closed: one line of it, compared
-// with what's there right before (put.js). Whoever switched last wins, and nothing else that was written meanwhile is lost. Then whoever
-// runs automations is asked to read the files again, because a folder watch may tell of it seconds later.
+// with what's there right before, and with what came out for it (put.js, exact). Whoever switched last wins, and nothing else that was
+// written meanwhile is lost. Then whoever runs automations is asked to read the files again, because a folder watch may tell of it
+// seconds later.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { CANCEL_PHONE } from "../phoneasks.js";
 import { onIn, splitFront, switched } from "../autofacts.js";
-import { put } from "./put.js";
+import { put, sweep } from "./put.js";
 import { no as stop } from "./homes.js";
 import { OFF, no } from "./autoruns.js";
 
@@ -36,13 +37,14 @@ export class AutoSet {
       if (!a) return no("gone");
       const every = a.scope === "global", its = { ws: d.id, every };
       let wrote = false;
+      sweep(a.file); // what one that was ended in the middle took out goes back in first
       const r = await put(a.file, (text) => {
         if (text === null) return { no: "gone" };
         if (!splitFront(text).has) return { no: "broken" };
         return onIn(text, its) === on ? text : switched(text, { on, ...its, all: this.autos.gate.look().all.map((x) => x.id) });
       }, {
         begin: (was) => { wrote = true; run.begin({ look: { what: "auto", on: name, how: on ? "on" : "off" }, by: { name, every, on, was: sha(was) } }); },
-        last: () => this.does.still(run.entry, run.key),
+        last: () => this.does.still(run.entry, run.key), exact: true,
       });
       if (r.is !== "in") return no(r.why === "busy" ? "write" : r.why === "unsafe" ? "broken" : r.why);
       if (!wrote) { run.entry.named = name; return { is: "in", same: true }; }
@@ -56,8 +58,8 @@ export class AutoSet {
   // Its ask goes once somebody took it, or nobody can any more.
   after(x) { this.asker.end(x).then(() => this.asker.clear(x)).catch((e) => this.autos.log("a look that was asked for:", e?.code ?? e?.name)); }
   judged({ ws, by }) {
-    const text = read(this.runs.fileOf(ws, by.name, by.every));
-    if (text === null) return { is: "unsure" };
+    const file = this.runs.fileOf(ws, by.name, by.every), clean = sweep(file), text = read(file);
+    if (text === null || !clean) return { is: "unsure" };
     return onIn(text, { ws, every: by.every }) === by.on ? { is: "in" } : sha(text) === by.was ? { is: "never" } : { is: "unsure" };
   }
 

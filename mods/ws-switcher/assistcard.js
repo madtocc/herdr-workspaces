@@ -126,7 +126,7 @@ export class CardWork {
       };
       const was = row.run.card, first = was ? { task: { id: was.id, file: was.file } } : await make();
       const { terminal } = await this.starter.startCard({ def, ...first, had: asked.had ?? {}, ...(was && { held: make }), label: row.run.tab ? `tab:${row.run.tab}` : null,
-        onStep: async (step, what) => { if (what?.worktree) place = what; if (step !== "card") { card = { ...card, ...place }; await this.note(a, row, { card, step }); } },
+        onStep: async (step, what) => { asked.onStep?.(["tree", "setup"].includes(step) ? step : "begins"); if (what?.worktree) place = what; if (step !== "card") { card = { ...card, ...place }; await this.note(a, row, { card, step }); } },
         launch: async ({ folder: at, argv, first }) => ({ terminal: await run(at, [...argv, ...(first?.trim() ? [first.trim()] : [])]), tab: row.run.tab }),
         // The agent runs by now: a card that can't say so is no failed start, and whoever follows sees what became of it.
         // Its lock then stays on that agent (false).

@@ -1,26 +1,35 @@
-// What a phone signs when it runs or allows an automation, or allows an agent's one-time read, byte by byte. signfacts.js has the
+// What a phone signs when it runs or allows an automation, allows an agent's one-time read, or starts an agent on a task of the
+// assistant's, byte by byte. signfacts.js has the
 // form of an answer to a spec or a decision, changefacts.js of a change, startsigned.js of a start; this is the only place that
 // knows this one. The phone makes the same bytes from what it shows.
 //
 //   herdr-phone act 1             what it's for, and the version
-//   do allow                      allow (an automation's check and script), read (an agent's one-time read), run (with words of the person's own)
+//   do allow                      allow (an automation's check and script), read (an agent's one-time read), run (with words of the person's own), task (Start on a task)
 //   ws acme                       the workspace
 //   item own daily-review         the automation: own <name>, or every <name> for one that every workspace has. read: the request, rq-…
+//                                 task: helper g1 t-mjr0a1-2 6, the assistant's id, its gen, the task and its rev
 //   seen <64 hex>                 what the page showed, as this Mac gave it; handed back unread
 //   check <64 hex>                allow: the sum of the check's text as it was shown, or -
 //   script <64 hex>               allow: of the script's text as it was shown, or -; never both -
 //   account c-…                   read: the connected account that was picked
 //   limit 5                       read: how much of it at most, 1 to 20
 //   text <64 hex>                 run: the sum of the words that go with it
+//   place blog r7t1c5n9zb4e       task: the workspace, and the key of the folder it starts in
+//   who own codex                 task: the preset, own <name> or every <name>
+//   sum <64 hex>                  task: of that preset
+//   asks never                    task: whether it asks before it acts, as it was shown: yes, never or unknown
+//   branch own                    task: own, a card and a branch of its own, or -
+//   uses <64 hex>                 task: the sum of the ids of the connectors that are on (usesSum), - for none, or unknown
+//   told <64 hex>                 task: of what the agent is told, as it stood there
 //   mac AAAAC3Nz…                 this Mac's own SSH key, the word the phone has from its code
 //   phone p0123456789             its id on this Mac's list
 //   at 1766480580000              when, in milliseconds by this Mac's clock
 //   n 0123456789abcdef            the press's own number, its `act`: used once
 //
 // A sum is SHA-256 in 64 small hex digits. UTF-8, each line ended by one LF, in this order and nothing else: of the lines from
-// check to text only the word's own. Whatever isn't written exactly so isn't a message.
+// check to told only the word's own. Whatever isn't written exactly so isn't a message.
 
-import { LONGEST, NUMBER, unbase64 } from "./signfacts.js";
+import { LONGEST, NUMBER, unbase64, partsSum } from "./signfacts.js";
 
 const FIRST = "herdr-phone act 1";
 const SUM = /^[0-9a-f]{64}$/;
@@ -35,7 +44,11 @@ const DOES = {
   allow: { item: automation, own: { check: sumOrNone, script: sumOrNone }, fits: (p) => p.check !== "-" || p.script !== "-" },
   read: { item: (v) => /^rq-[a-z0-9]{8,20}$/.test(v), own: { account: (v) => /^c-[a-z0-9]{1,40}$/.test(v), limit: (v) => /^([1-9]|1\d|20)$/.test(v) } },
   run: { item: automation, own: { text: sum } },
+  task: { item: (v) => { const w = v.split(" "); return w.length === 4 && w.every((x) => line(x, 250)) && /^(0|[1-9]\d*)$/.test(w[3]); }, own: {
+    place: (v) => /^[^ ]+ [a-z0-9]{1,40}$/.test(v) && line(v, 250), who: (v) => /^(own|every) ./u.test(v) && line(v, 300), sum, asks: (v) => /^(yes|never|unknown)$/.test(v), branch: (v) => v === "own" || v === "-", uses: (v) => sumOrNone(v) || v === "unknown", told: sum } },
 };
+// The `uses` of these connectors, by their ids.
+export const usesSum = (ids) => (ids.length ? partsSum([...new Set(ids)].sort()) : "-");
 const fieldsOf = (its) => ["do", "ws", "item", "seen", ...Object.keys(its.own), "mac", "phone", "at", "n"];
 const ofWord = (word) => (typeof word === "string" && Object.hasOwn(DOES, word) ? DOES[word] : null);
 

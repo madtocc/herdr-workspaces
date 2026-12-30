@@ -6,7 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { shared, setShared, home, readTextFile, writeTextFile } from "herdr";
 import { ANSWER_KEY } from "./alwaysfacts.js";
 import { assistantPath, parseAssistant, handPath, connsPath, agoWords } from "./assistfacts.js";
-import { LIST_RUN_MS, TOOLS_RUN_MS, parseConns, connectorsOf, isOn, withPick, shownOf, blindOf, toolsStale, reading, usesWords, listed, nameOf } from "./usesfacts.js";
+import { LIST_RUN_MS, NOTES, parseConns, connectorsOf, viewOf, withPick, shownOf, blindNow, toolsStale, reading, usesWords, listed, nameOf } from "./usesfacts.js";
 import { switchOf } from "./assistsetup.js";
 
 const WAIT_MS = 20e3;       // for the switcher's answer
@@ -14,7 +14,6 @@ const ROWS = 24;            // connectors drawn at once in Setup
 const TWO_COLUMNS = 480;    // Setup's width from which there are two
 // Whose list a Start card needs: another agent, workspace or project picked is another one.
 const keyOf = (s) => `${s.id}/${s.ws}/${s.project ?? ""}/${s.preset}/${s.mark}`;
-const NOTES = { auth: "Needs signing in", failed: "Doesn't answer now", pending: "Claude asks you about it in the agent's tab" };
 
 export class UsesPart {
   constructor(host) { this.host = host; this.clear(); }
@@ -92,9 +91,9 @@ export class UsesPart {
   // What a start does while there's no list to go by.
   without() { return this.blank().replace(/\.$/, ", so it starts without any."); }
   look() { this.for = null; }
-  view(s = null) { return (this.items ?? []).map((c) => ({ ...c, on: isOn(c.id, this.uses, s?.picks) })); }
+  view(s = null) { return viewOf(this.items, this.uses, s?.picks); }
   // Those on that the agent wouldn't get, since their tools couldn't be read.
-  blind(items) { const x = this.account()?.tools; return x && !reading(x, Date.now(), TOOLS_RUN_MS) && (x.names || x.failed) ? blindOf(items, x.names) : []; }
+  blind(items) { return blindNow(items, this.account()?.tools); }
 
   // --- the Start card ---
 

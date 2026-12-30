@@ -362,8 +362,9 @@ export class SetupPage {
         if (m.cancelled) out.push(h_flex().id(`${id}-off`).gap(10).items_center().justify_end().child(small(`${id}-cancelled`, "Cancelled")).when(last && !waits.length, (el) => el.child(link(`${id}-again`, "Try again", (cx) => this.tell("retry", m.id, cx)))));
         return;
       }
+      const limit = Boolean(m.error) && m.why === "limit"; // asked from a phone; it can be answered here at any time, also with others after it
       const note = m.note ?? ((this.setup?.over ?? []).includes(m.id.replace(/-a$/, "")) ? "You were editing the instructions, so its version of them wasn't used." : null);
-      out.push(v_flex().id(id).gap(6).child(its(`${id}-text`, m.text, m.error ? t.blocked : t.foreground))
+      out.push(v_flex().id(id).gap(6).child(limit ? its(`${id}-limit`, "Not answered: the day's limit was used up, and a message from a phone counts toward it. Tried again here, it doesn't count.", t.muted) : its(`${id}-text`, m.text, m.error ? t.blocked : t.foreground))
         .when(Boolean(m.inbox), (el) => el.child(needsList(t, id, m.inbox, { small })))
         .when(Boolean(note), (el) => el.child(small(`${id}-note`, note)))
         // Where an answer about the day comes from: only references checked against the saved evidence; and what it couldn't see.
@@ -375,7 +376,7 @@ export class SetupPage {
         // Put away in the chat: its card has the line that would keep the like away.
         .when(typeof m.link === "string" && m.link.startsWith("task/") && this.host.tasks.canTeach(m.link.slice(5)), (el) => el.child(h_flex().child(link(`${id}-teach`, "Ignore messages like it from now on…", (cx) => { this.host.show("report"); this.host.tasks.open(m.link.slice(5), a); cx.notify(); }))))
         .when(m.link === "connectors", (el) => el.child(h_flex().child(link(`${id}-connectors`, "Open Connectors", () => this.host.openConnectors(o.ws)))))
-        .when(Boolean(m.error) && last && !waits.length, (el) => el.child(h_flex().child(link(`${id}-again`, "Try again", (cx) => this.tell("retry", m.id.replace(/-a$/, ""), cx))))));
+        .when(Boolean(m.error) && (last || limit) && !waits.length, (el) => el.child(h_flex().child(link(`${id}-again`, "Try again", (cx) => this.tell("retry", m.id.replace(/-a$/, ""), cx))))));
     });
     if (this.sent) { if (this.sent.asked) out.push(its("setup-sent-asked", this.sent.asked)); out.push(mine("setup-sent", this.sent.text), small("setup-sent-wait", "Writing…")); }
     if (rep && !q && !waits.length && !this.sent && turns.at(-1)?.kind === "setup" && this.view(a) !== "setup" && this.waits(a)?.own) out.push(h_flex().id("setup-see").child(link("setup-see-change", "See the change in Setup", (cx) => { h.show("setup"); cx.notify(); })));
