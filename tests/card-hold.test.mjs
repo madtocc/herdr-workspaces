@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const asked = (home, args) => new Promise((r) => execFile(once, args.map(String), { env: { HOME: home, PATH: "/usr/bin:/bin" } }, (e, stdout, stderr) => r({ code: e ? e.code ?? null : 0, stdout, stderr })));
 const lives = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-// --- a starter: this file run with "start" <home> <card> <token> <dies at> <seconds its script takes> ---
+// --- a starter: this file run with "start" <home> <card> <token> <dies at> <seconds its script takes, or a file it waits for> ---
 if (process.argv[2] === "start") {
   const [home, card, token, dies, secs] = process.argv.slice(3), file = join(home, "cards", card), log = join(home, "agents");
   const at = (where) => { if (where === dies) process.kill(process.pid, "SIGKILL"); }, says = (x) => { console.log(x); process.exit(0); };
@@ -25,7 +25,7 @@ if (process.argv[2] === "start") {
     const on = Number(readFileSync(file, "utf8"));
     if (on && lives(on)) { await held.free(); says("on it already"); }
     await held.step("tree"); at("tree");
-    const script = runs('sleep "$1"; echo "$2" >> "$3"', secs, card, join(home, "scripts")), over = new Promise((r) => script.on("exit", r));
+    const script = runs('case $1 in /*) until [ -e "$1" ]; do sleep 0.05; done ;; *) sleep "$1" ;; esac; echo "$2" >> "$3"', secs, card, join(home, "scripts")), over = new Promise((r) => script.on("exit", r));
     await held.step("setup", [process.pid, script.pid]); at("script runs");
     await over; await held.step("preparing"); at("script over");
     await held.run(); at("before the agent");
@@ -390,18 +390,19 @@ test("card run ended hard: what watches its time ends with it", { skip }, async 
 test("the host, the runner or the script ended alone: the lock stands as long as the script runs", { skip }, async () => {
   const w = world();
   // host: takes it and runs the script through it, as Herdr's exec does; ended hard with the script under way.
-  const script = 'echo $$ >> "$HOME/on"; sleep 2; echo over >> "$HOME/over"', runner = () => Number(readFileSync(w.file("A"), "utf8").split("\n")[0].split(",")[0]);
+  const script = 'echo $$ >> "$HOME/on"; until [ -e "$HOME/go" ]; do sleep 0.05; done; echo over >> "$HOME/over"', runner = () => Number(readFileSync(w.file("A"), "utf8").split("\n")[0].split(",")[0]);
   for (const ends of ["host", "runner"]) {
     const host = spawn("/bin/sh", ["-c", '"$0" card take acme A a mine 60 x; "$0" card run acme A a 620 x sh -c "$1"; sleep 60', once, script], { env: { HOME: w.home, PATH: "/usr/bin:/bin" }, stdio: "ignore", detached: true });
     sleepers.add(host);
-    for (let i = 0; i < 100 && !(existsSync(join(w.home, "on")) && existsSync(w.file("A")) && readFileSync(w.file("A"), "utf8").split("\n")[0].includes(",")); i++) await wait(20);
+    for (let i = 0; i < 1000 && !(existsSync(join(w.home, "on")) && existsSync(w.file("A")) && readFileSync(w.file("A"), "utf8").split("\n")[0].includes(",")); i++) await wait(20);
     if (ends === "runner") process.kill(runner(), "SIGKILL");
     await end(host);
     assert.equal(await w.code("take", "acme", "A", "b", me, 60, "b"), 75, `${ends}: its script runs`);
     assert.equal(existsSync(join(w.home, "over")), false);
+    writeFileSync(join(w.home, "go"), "");
     for (let i = 0; i < 100 && await w.code("who", "acme", "A") === 0; i++) await wait(100);
     assert.equal(existsSync(join(w.home, "over")), true, `${ends}: free only once it's over`);
-    for (const f of ["on", "over"]) rmSync(join(w.home, f));
+    for (const f of ["on", "over", "go"]) rmSync(join(w.home, f));
   }
 });
 
@@ -424,11 +425,14 @@ test("a starter killed at each step, a second one right behind it: never two age
   await Promise.all(Object.entries(ends).map(async ([dies, [hears, agents]], i) => {
     const card = `ACM-${i}`;
     writeFileSync(join(w.home, "cards", card), "0");
-    assert.equal(await w.start(card, "a", dies, 3), "killed", dies);
+    // A script that's to run on does so until the second one has said its word, however long a busy computer takes for that.
+    const go = join(w.home, "go");
+    assert.equal(await w.start(card, "a", dies, dies === "script runs" ? go : 0.1), "killed", dies);
     const second = await w.start(card, "b");
     await wait(100);
     assert.deepEqual([second, agentsOf(w.home, card).length], [hears, agents], dies);
     if (dies === "script runs") { // its script lived on alone, and ends
+      writeFileSync(go, "");
       for (let k = 0; k < 100 && await w.code("who", "acme", card) === 0; k++) await wait(100);
       assert.equal(await w.start(card, "c"), "started", "free once the script is over");
       assert.equal(agentsOf(w.home, card).length, 1);

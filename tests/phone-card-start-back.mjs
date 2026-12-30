@@ -36,5 +36,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await until(() => m.reads.engine.state === "running");
   const { task } = await m.ask(l, "card_back", { card: CARD, was, act });
   await m.starts1(l, "agent claude", { task });
-  setTimeout(() => process.exit(9), 20000);
+  setTimeout(() => { console.error(`${point} never came`, m.logs); process.exit(20); }, 20000); // not 9: endOf() takes that for one that was killed
 }

@@ -13,4 +13,4 @@ if (point === "before owed") m.owes.add = end; // the card's lock counts without
 if (point === "after answer") m.owes.runs = end;
 if (point === "after card") m.owes.ends = end;
 await m.ask(l, "start", { text }).catch(() => {}); // switched off, its line ends without an answer
-setTimeout(() => process.exit(9), 20000);
+setTimeout(() => { console.error(`${point} never came`, m.logs); process.exit(20); }, 20000); // not 9: endOf() takes that for one that was killed
