@@ -983,7 +983,7 @@ export default class Specs extends View {
       this.choiceChip(t, "specs-gear-accept-you", "You", accept === "you", (cx) => this.setBlock("accept", "you", cx), off),
       this.choiceChip(t, "specs-gear-accept-agent", "The agent", accept === "agent", (cx) => this.setBlock("accept", "agent", cx), off),
     ], broken ? [] : [{ text: acceptLine(accept) }]));
-    // How Build slices… builds a spec's slices in one repo: every workspace's style while this one follows it, or its
+    // How Build slices… builds a spec's slices: every workspace's style while this one follows it, or its
     // own (viewfacts styleRow), with For every workspace / Only for <name> or Only in <name> / Same as every workspace
     // under the chips, as the Agents rows.
     const sr = styleRow(st, { name, frozen: off });

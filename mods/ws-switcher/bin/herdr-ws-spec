@@ -911,7 +911,7 @@ function cmdStatus(w, flags) {
   const json = {
     on: s.on, ...(s.on ? {} : { why: s.why === "workspace" && w.parseError ? "jsonc" : s.why }), ...(s.broken ? { broken: true } : {}), master, workspace: w.id, name: w.name, root: w.root,
     accept: b.accept, keep: b.keep, dir: b.dir,
-    // How a spec's slices in one repo are built here: the workspace's own ("buildStyle" in its block, "slices" unless it
+    // How a spec's slices are built here: the workspace's own ("buildStyle" in its block, "slices" unless it
     // says "together"), else every workspace's (~/.herdr/settings.jsonc's "specs", "slices" when it has none, an unknown
     // value or doesn't parse: buildStyleEveryError says why). buildStyleSet and buildStyleOdd are about the own value.
     // buildStyleFrom is null while workspace.jsonc doesn't parse and its text holds a "buildStyle": its own can't be read.
@@ -4745,7 +4745,7 @@ function cmdSpecStart(w, all, pos, flags) {
     const json = {
       ok: true, card: x.card, slice: x.slice, status: x.status, branch: x.branch, terminal: x.terminal,
       cardMoved: Boolean(x.cardMoved), ...(x.cardMoved ? { cardStatus: x.cardMoved } : {}), ...madeJson,
-      already: x.already, waiting: [], from: x.from, back: x.back, branchWritten: x.branchWritten, branchWas: x.branchWas ?? null,
+      already: x.already, waiting: [], chained: x.chained ?? [], from: x.from, back: x.back, branchWritten: x.branchWritten, branchWas: x.branchWas ?? null,
     };
     out(json, [made ? made.text : null, F.startWords(x)].filter(Boolean).join("\n"));
     return;
@@ -5695,9 +5695,10 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
   set accept you|agent         who accepts: you, or an agent too for a decision it proposed itself
                                from its own Herdr terminal (anyone else's proposal, proposed paths,
                                a replacement, spec accept, decline and reopen still wait for you)
-  set style slices|together    how a spec whose slices are all in one repo is built in this workspace only:
+  set style slices|together    how a spec of two slices or more is built in this workspace only:
                                one slice at a time, each reviewed before the ones that wait for it
-                               (slices), or together on one branch, reviewed once ("buildStyle" in the block)
+                               (slices), or together: each repo's in order on one branch, reviewed
+                               once ("buildStyle" in the block)
   set style same               this workspace's own style taken out: it follows every workspace's again
   set style slices|together --every
                                every workspace's style, for each workspace without its own ("specs":
@@ -5781,8 +5782,12 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                A slice may wait for one in the start column (or after it, before the finish
                                column) in the same repo and on the same branch: when that one was started in this
                                terminal, has no live agent in another, or with --chain (a fresh agent taking the
-                               branch over from a live one). Several slices are decided in order, each seeing the
-                               ones before it started, and written in one write, or none when any is refused
+                               branch over from a live one). In another repo it may wait for one in those columns
+                               only with --chain: the contract the two repos share is settled, so this slice is
+                               built beside it on its own repo's branch (run it from there), and the other's row
+                               stays as it is; each repo's slices take a start of their own. --chain never starts a slice before one that hasn't started. Several
+                               slices are decided in order, each seeing the ones before it started, and written in
+                               one write, or none when any is refused. --json says chained: [the slices built on]
   spec done <id> <slice>... | --all [--branch NAME]
                                once the slice's criteria are answered (spec review): its row to the finish
                                column, and the card too once every slice's row is there. Refused while a
@@ -5792,7 +5797,8 @@ const HELP = `herdr-ws-spec: a workspace's architectural decisions (Specs: Decis
                                any is refused; --json then answers { ok, card, slices: [...] }. The done that
                                brings the spec's last rows to the finish column also waits for every failure case
                                (refused while one has no answer or its newest differs; partly and not checked are
-                               said); earlier slices' done doesn't
+                               said); earlier slices' done doesn't. A spec built together ends each repo's slices
+                               with one done, after that repo's one review (spec review --batch)
   spec unstart <id> <slice>... [--json]
                                a started slice whose builder is gone back to the board's first column: Terminal and
                                Started cleared, Branch kept while it has commits not on the default branch or a pull

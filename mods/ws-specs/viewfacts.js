@@ -388,8 +388,8 @@ const FIX_WS = "Fix workspace.jsonc first: it has a mistake";
 // The muted line under Build style, for the lit chip.
 export function styleLine(style) {
   return style === "together"
-    ? "Build slices… builds a spec's slices in one repo in order on one branch, then has them reviewed once, together. Slices in several repos are built one branch per repo either way."
-    : "Build slices… builds each slice and has it reviewed before the slices that wait for it start. Slices in several repos are built one branch per repo either way.";
+    ? "Build slices… builds each repo's slices in order on one branch, then has each repo reviewed once."
+    : "Build slices… builds each slice and has it reviewed before the slices that wait for it start, on one branch per repo.";
 }
 // The Build style row, as the Agents rows (sketch B): a workspace that follows every workspace (status' buildStyleFrom
 // "every") lights every workspace's style, says "For every workspace" and offers a quiet Only for <name>; one with its
