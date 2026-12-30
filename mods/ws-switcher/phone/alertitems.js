@@ -110,7 +110,8 @@ export class AlertItems {
   // A run that's kept from starting by the same thing as the time before (its check fails again, nobody allowed it yet) is logged
   // anew each time, with `times` one higher, and it's one alert: its key is the automation's, and its sign is when the first of them
   // was (none when an older runner didn't write that down): after it was well for a while it's another one, whoever saw that.
-  // Any other run has an id of its own.
+  // What waits to be allowed counts from when it was asked about, so coming due later doesn't ring again. Any other run
+  // has an id of its own.
   ofRun(x) {
     return x.times === null ? { key: `run ${x.key}`, sign: x.status } : { key: `run ${x.ws}/${x.name}`, sign: x.first == null ? null : `${x.status} ${x.first}` };
   }
