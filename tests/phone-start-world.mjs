@@ -24,6 +24,9 @@ export async function until(fn, ms = 5000) {
   const beat = setInterval(() => { const now = performance.now(); held += Math.max(0, now - was - 100); was = now; }, 20), began = was;
   try { for (;; await wait(10)) { const v = await fn(); if (v) return v; if (performance.now() - began - held > ms) throw new Error(`waited for ${fn}`); } } finally { clearInterval(beat); }
 }
+// A page whose agent is known to ask or not to. While its preset or a settings file isn't read yet, which a busy Mac takes a moment for, that's "unknown", and
+// a start of that page needs a signature. Where it stays unknown that's what it is. asks(page): what it says of the agent that's meant.
+export async function sure(page, asks) { for (let i = 0; ; i++) { const r = await page(); if (asks(r) !== "unknown" || i === 5) return r; await wait(100); } }
 // macOS tells nothing of what's saved in the first moments after a watch began (50 ms, more on a busy Mac), and the Mac's part only finds that at its look each
 // minute. So a test whose first save comes right after its phone saves this first, until it's heard. Nobody else hears of it.
 export async function heard(reads) {

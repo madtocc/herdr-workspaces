@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { ANN, MAC, StandIn, home, mac, number, until } from "./phone-start-world.mjs";
+import { ANN, MAC, StandIn, TIMES, home, mac, number, sure, until } from "./phone-start-world.mjs";
 import { GoesOn } from "../mods/ws-switcher/phone/goeson.js";
 import { CardStarts } from "../mods/ws-switcher/phone/cardstarts.js";
 import { CardRuns } from "../mods/ws-switcher/phone/cardrun.js";
@@ -17,9 +17,10 @@ export const TOLD = { runs: { tick: 60, slept: 3000, renew: 60000, ends: 400, co
 
 // The person's shell: zsh, as on a Mac, where there is one.
 const SHELL = ["/bin/zsh", "/bin/bash"].find((f) => fs.existsSync(f));
-// The Mac's part on a home that's there.
+// The Mac's part on a home that's there. Git, the script and the lock take more than the two seconds of an answer on a busy Mac, and then it's "running": a
+// test about that gives an answer less time.
 export function part(h, { now, times, runs = {}, shell = SHELL } = {}) {
-  const m = mac(h, { ...(now && { now }), ...(times && { times: { answer: 2000, early: 300, looks: 1500, each: 50, ...times } }) }), log = (...a) => m.logs.push(a.join(" "));
+  const m = mac(h, { ...(now && { now }), times: { ...TIMES, answer: 20000, ...times } }), log = (...a) => m.logs.push(a.join(" "));
   m.reads.papers.bin = `${h}/spec.js`;
   const goesOn = new GoesOn({ reads: m.reads, starts: m.starts, start: m.start, home: h }), cards = new CardStarts({ reads: m.reads, starts: m.starts, goesOn, home: h, appHome: `${h}/.config/herdr-app`, log, times: { answer: 20000 } });
   const owes = m.start.owes = new Owes({
@@ -56,8 +57,12 @@ export async function world({ engine = true, ...o } = {}) {
     owed: () => { try { return JSON.parse(fs.readFileSync(`${h}/.herdr/phone/owes.json`, "utf8")).list; } catch { return []; } },
     async begin(more = {}) { w.m = part(h, { ...o, ...more }); w.l = w.m.line(); if (engine) await until(() => w.m.reads.engine.state === "running"); return w; },
     page: (args = {}) => until(async () => { const r = await w.m.ask(w.m.line(), "card_starts", { card: "ACM-14", ...args }); return r.state !== "reading" && r; }),
-    async asks(args, more) { const p = partsFor(await w.page(args), more); return { n: p.n, text: textOf(p) }; },
+    async asks(args, more) { const p = partsFor(await sure(() => w.page(args), (r) => (r.ways ? partsFor(r).asks : null)), more); return { n: p.n, text: textOf(p) }; },
     send: ({ n: _n, ...a }, l = w.l) => w.m.ask(l, "start", a),
+    // What's said once it's over: a busy Mac says "running" first.
+    ends: async (a) => { const r = await w.send(a); return r.is === "running" ? w.end(a.n) : r; },
+    // The same of a start pressed on the page as it is now. "busy" is a file that wasn't read within two seconds, and nothing was begun: the person presses again.
+    async pressed(args) { for (let i = 0; ; i++) { const r = await w.ends(await w.asks(args)); if (r.why !== "busy" || i === 5) return r; } },
     did: (n) => w.m.ask(w.m.line(), "start_did", { act: n }),
     end: async (n) => until(async () => { const r = await w.did(n); return r.is !== "running" && r; }, 60000), // a script has its own time (runs.long)
     async stop() { await w.m?.ends(); await w.e?.close(); fs.rmSync(h, { recursive: true, force: true }); },
