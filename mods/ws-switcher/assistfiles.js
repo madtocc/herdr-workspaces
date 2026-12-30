@@ -11,6 +11,8 @@ import { assistantPath, assistantLock, parseAssistant, serializeAssistant, isAss
   parseBody, serializeBody, handPath, sweep } from "./assistfacts.js";
 
 const SWEEP_MS = 3600e3;
+// What's refused, in the words the page shows, and why in one word for a phone.
+const no = (why, text) => Object.assign(new Error(text), { why });
 
 export class AssistFiles {
   constructor({ home, exec, readTextFile, writeTextFile }) {
@@ -23,7 +25,7 @@ export class AssistFiles {
   async holding(lock, dir, fn) {
     await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
     const r = await this.exec("sh", ["-c", LOCK_SH, "sh", lock, "50"], { timeout: 20000 }).catch(() => ({ code: 1 }));
-    if (r.code !== 0) throw new Error("Another window or the background runner is saving the assistant's tasks: try again");
+    if (r.code !== 0) throw no("busy", "Another window or the background runner is saving the assistant's tasks: try again");
     try { return await fn(); } finally { await this.exec("rm", ["-rf", lock]).catch(() => {}); }
   }
   // fn while holding a workspace's lock, or several's.
@@ -75,9 +77,9 @@ export class AssistFiles {
   // what it handed back is returned. Refused when the agent isn't the assistant any more: that's looked at under the lock.
   editTasks(a, fn) {
     return this.locked(a.ws, async () => {
-      if (!(await this.is(a))) throw new Error(`${a.name ?? "That agent"} isn't your assistant any more`);
+      if (!(await this.is(a))) throw no("gone", `${a.name ?? "That agent"} isn't your assistant any more`);
       const { file, text } = await this.tasks(a);
-      if (file.corrupt) throw new Error(`Its tasks file is damaged (${file.corrupt}): nothing was changed`);
+      if (file.corrupt) throw no("damaged", `Its tasks file is damaged (${file.corrupt}): nothing was changed`);
       const out = await fn(file);
       if (!out?.file || out.file === file) return out ?? {};
       return { ...out, file: await this.saveTasks(a, text, out.file, out.bodies) };

@@ -131,8 +131,8 @@ export class RequestDialog {
         done: `Allowed once: ${r.results ?? 0} ${(r.results ?? 0) === 1 ? "result" : "results"} went to ${who}${r.more ? " (more exist; another request is needed for them)" : ""}.`,
         denied: "Denied. Nothing was read.", dismissed: "Dismissed. Nothing was read.", expired: "Expired before anyone answered. Nothing was read.",
         closed: "The agent that asked went away. Nothing was read or delivered.", refused: r.why ?? "Refused. Nothing was read.", failed: `Didn't complete: ${r.why ?? "the read failed"}. Nothing was delivered.`,
-      }[r.state] ?? r.state;
-      return frame(v_flex().gap(10).child(sub).child(div().id("rq-ended").text_size(13).text_color(r.state === "failed" ? t.blocked : t.foreground).child(words))
+      }[r.state] ?? r.state, whole = r.byPhone ? `${words} Answered on a phone.` : words;
+      return frame(v_flex().gap(10).child(sub).child(div().id("rq-ended").text_size(13).text_color(r.state === "failed" ? t.blocked : t.foreground).child(whole))
         .child(div().text_size(12).text_color(t.dim).child("Every request is listed in Workspace settings > Connectors > Usage.")),
       [div().flex_1(), button("rq-close", "Close", () => closeOverlay(props()?.overlay), { primary: true })]);
     }

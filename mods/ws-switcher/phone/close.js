@@ -1,7 +1,9 @@
 // A phone closes a session: that one, once, and only as its question showed it.
 //
 //   close_asks { ws, session, made }           what closing it would end, and `seen`, a word for all that this said
-//   close { ws, session, made, n, seen }       what became of it: in, changed, gone, still, no or unsure
+//   close { ws, session, made, n, seen, run? }  what became of it: in, changed, gone, still, no or unsure
+//
+// run: an automation's run whose session this is: it's Stop of that run then, and Settings says so. Any other is left out of account.
 //
 // The helpers that end are those that end with Close session on the Mac. With a pane that's the engine's own doing: those that were
 // started to end with it. For an agent without one the window also ends each helper below it that has no pane, whatever it was
@@ -124,6 +126,10 @@ export class Closing {
     if (this.off.has(said)) throw stop("not_there");
     return said.is === "not-in" ? no("busy") : said; // its outcome was asked before it came, so it can't happen any more
   }
+  ranBy({ ws, session, run }) {
+    const { needs, autoruns } = this.reads;
+    return typeof run === "string" ? needs.runner().runs.find((r) => r?.id === run && r.ws === ws && autoruns.own(r)?.id === session) ?? null : null;
+  }
   // Behind what's already going into that session. One whose turn doesn't come in time never runs.
   inTurn(a, fn) {
     return new Promise((ok, fail) => {
@@ -137,11 +143,12 @@ export class Closing {
     const key = keyOf(a), wire = await this.wire();
     if (!wire) return no("engine");
     const run = { wire, refused: null, killed: null, over: false };
-    let was = null;
+    let was = null, ran = null;
     try {
       const r = await this.look(wire, phone, a, (now, kills) => {
         if (!still(a.seen, now)) return { is: "changed", now };
         was = now;
+        ran = this.ranBy(a);
         this.note(key, phone, a);
         run.killed = wire.call("terminal.kill", { terminal: a.session }, () => null).catch((e) => { run.refused = e?.kind ?? "unknown"; });
         for (const terminal of kills) wire.call("terminal.kill", { terminal }, () => null).catch(() => {});
@@ -151,7 +158,8 @@ export class Closing {
       const is = await within(this.ended(run, a), this.times.still + this.times.more, "unsure");
       if (is === "gone" || is === "still") { this.closing.delete(key); return is === "gone" ? { is, by: null } : { is }; }
       if (is === "in") await this.heard(a);
-      try { this.did({ phone: phone.id, name: phone.name, kind: "close", session: a.session, made: a.made, is, was: { ws: a.ws, name: was.name } }); } catch (e) { this.log("what a phone did:", e?.name ?? "?"); }
+      if (ran && (is === "in" || is === "unsure")) this.gate.looked?.note({ phone, what: "auto", ws: a.ws, on: ran.name, how: "stop", n: a.n, ...(is === "unsure" && { unsure: true }) });
+      try { this.did({ phone: phone.id, name: phone.name, kind: "close", session: a.session, made: a.made, is, was: { ws: a.ws, name: was.name }, ...(ran && { run: ran.id }) }); } catch (e) { this.log("what a phone did:", e?.name ?? "?"); }
       return is === "in" ? { is, name: was.name, app: was.app, conv: was.conv } : { is };
     } catch (e) {
       if (was) { this.log("a session that was told to end:", e?.kind ?? e?.name ?? "?"); return { is: "unsure" }; }

@@ -1,13 +1,14 @@
 // What phones opened after Show, shared, changed and started, and from when to when they looked at files, changes or
 // conversations, for the page Phone in Settings: 30 days, newest first, in ~/.herdr/phone/looked.json. What else they did is in did.js.
 //
-//   { v: 1, things:    [{ at, phone, name, what, ws, place, on, item, from, of, how, for, face, unsure, n }],
+//   { v: 1, things:    [{ at, phone, name, what, ws, place, on, item, from, of, how, kept, for, face, unsure, n }],
 //           stretches: [{ phone, name, ws, place, all, what, from, to }] }
 //
 // what: show, share, setting, start (of an agent), continue (of a conversation), card or build (an agent on a card or on a spec's slices: item is the card's number and title, how new, own or folder, slices: those that are built), workspace (one was made: how is its folder's name, its own name isn't here); of a stretch files, changes or chats. ws: null for the conversations without a workspace,
 // and with all: true for a list over every workspace.
+// Of the assistant's tasks: task-… with the task's title (on), of what an always-on agent found: found-…, and agent-… with that agent's name.
 // name (the phone's) and place (the workspace's) are as they were then. on: a file with its path in the project, a
-// setting's name, or the name of the agent or preset that was started. item: the name of the project, the session or the spec it was about. from "chat": it was shared out of
+// setting's name, the name of the agent or preset that was started, or an automation's. kept: which texts were allowed, by their sums (keptexts.js). item: the name of the project, the session or the spec it was about. from "chat": it was shared out of
 // a conversation, else it's the item's own text. how: what a setting was set to, in a word; of a start the folder's name,
 // never its path, and none for the workspace's own folder. for "all": it counts for every workspace. face false: it went
 // without Face ID. unsure true: it was begun, and nobody can tell whether it was written (of a start: whether it runs). n: the
@@ -23,7 +24,8 @@ export const KEEP = 30 * 24 * 3600000;
 const SAME = 5 * 60000;
 const LATER = 5000;              // ms until something without a number is written down
 const MINUTE = 60000, HOUR = 3600000;
-const THINGS = ["show", "share", "setting", "start", "continue", "card", "build", "spec", "hand", "second", "fork", "terminal", "space", "scratch", "workspace"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
+const THINGS = ["show", "share", "setting", "start", "continue", "card", "build", "spec", "hand", "second", "fork", "terminal", "space", "scratch", "workspace", "auto", "read",
+  "task-done", "task-away", "task-back", "task-undo", "task-place", "task-reply", "task-start", "task-answer", "task-stop", "found-handled", "found-snooze", "agent-check", "agent-pause", "agent-resume", "chat-say", "chat-cancel", "chat-again"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
 
 // What the file holds. None there: nothing yet. Throws when it isn't such a list.
 export function read(file) {
@@ -50,7 +52,8 @@ export class Looked {
     this.hourly = setInterval(() => { this.dropBroken(24 * HOUR); this.clean(); }, HOUR);
     this.hourly.unref?.();
   }
-  clean() { if (this.tidy()) this.write(); }
+  // after: whoever keeps something for as long as a line names it (keptexts.js).
+  clean() { if (this.tidy()) this.write(); this.after?.(this.things); }
   // One that couldn't be read holds names as well, and nobody can say how old they are: it's there for a day at most.
   dropBroken(age = -Infinity) {
     const f = `${this.file}.broken`;
@@ -65,12 +68,12 @@ export class Looked {
   // restart, and it's on the disk when this returns; one that says it for certain takes an unsure one's place and
   // keeps its time (it was made then, however late that's sure), never the other way round. Without a number the same thing within 5 minutes is one line. at: when
   // it was, if not just now. first: it's only done once it's written here. When that fails it isn't kept, and the answer is false.
-  note({ phone, what, ws = null, on, item, from, of, n, how, slices, for: all, face, unsure, at, first = false }) {
+  note({ phone, what, ws = null, on, item, from, of, n, how, slices, kept, for: all, face, unsure, at, first = false }) {
     const now = this.now(), when = Number.isFinite(at) ? at : now;
     if (!THINGS.includes(what)) { this.log("a thing of no known kind isn't written down"); return; }
     const e = {
       at: when, phone: phone.id, name: short(phone.name, 80), what, ws, place: this.place(ws),
-      ...(on != null ? { on: short(on, 1000) } : {}), ...(item != null ? { item: short(item, 80) } : {}), ...(from === "chat" ? { from } : {}), ...(OF.includes(of) ? { of } : {}), ...(how != null ? { how: short(how, 80) } : {}), ...(Array.isArray(slices) ? { slices: slices.slice(0, 50).map((x) => short(x, 20)) } : {}),
+      ...(on != null ? { on: short(on, 1000) } : {}), ...(item != null ? { item: short(item, 80) } : {}), ...(from === "chat" ? { from } : {}), ...(OF.includes(of) ? { of } : {}), ...(how != null ? { how: short(how, 80) } : {}), ...(Array.isArray(slices) ? { slices: slices.slice(0, 50).map((x) => short(x, 20)) } : {}), ...(Array.isArray(kept) ? { kept } : {}),
       ...(all === "all" ? { for: "all" } : {}), ...(face === false ? { face: false } : {}), ...(unsure === true ? { unsure } : {}), ...(n != null ? { n } : {}),
     };
     const had = n == null ? null : this.things.find((x) => x.n === n && x.phone === phone.id && x.ws === ws && ["what", "on", "how", "for"].every((k) => x[k] === e[k]));

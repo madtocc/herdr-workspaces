@@ -130,6 +130,26 @@ export function withFrontFields(oldText, fields, newBody) {
   return `---\n${lines.join("\n")}\n---\n${rest}`;
 }
 
+// Whether an automation of this text runs in a workspace. every: it's one that every workspace has, so its `off:` line counts too.
+const offIn = (entries) => (fieldValue(entries, "off") ?? "").split(",").map((w) => w.trim()).filter(Boolean);
+const isOff = (entries) => /^(false|no|off|0)$/i.test((fieldValue(entries, "enabled") ?? "").trim());
+export function onIn(text, { ws = null, every = false } = {}) {
+  const { entries } = splitFront(text);
+  return !isOff(entries) && !(every && ws !== null && offIn(entries).includes(ws));
+}
+// The text of an automation switched on or off, one line of it changed: its own `enabled:`. One that every workspace has is switched for one
+// (ws) by its `off:` line; off everywhere and turned on there, it comes on there alone, so the others (all: every workspace's id) stand in that
+// line then. ws null: for them all, by `enabled:`. A file with CRLF at each line's end keeps it.
+export function switched(text, { on, ws = null, every = false, all = [] }) {
+  let fields = { enabled: on ? null : "false" };
+  if (every && ws !== null) {
+    const { entries } = splitFront(text), others = offIn(entries).filter((w) => w !== ws);
+    fields = { ...(on ? { enabled: null } : {}), off: (!on ? [...others, ws] : isOff(entries) ? all.filter((w) => w !== ws) : others).join(", ") };
+  }
+  const next = withFrontFields(text, fields), s = String(text ?? "");
+  return s.includes("\r\n") && !/(^|[^\r])\n/.test(s) ? next.replace(/\n/g, "\r\n") : next;
+}
+
 // A script or a check as the runner compares it with the one you allowed: line ends as \n,
 // <!-- comments --> out (a script; a body's are notes), no blank lines or spaces at its ends.
 export const normCheck = (s) => String(s ?? "").replace(/\r\n/g, "\n").trim();
@@ -176,6 +196,13 @@ export function effectiveTimeout(auto) {
     if (ms !== null) return ms;
   }
   return auto?.run === "shell" ? SHELL_TIMEOUT : 0;
+}
+
+// A script running in the background stops by itself at its timeout, and at 10 minutes whatever
+// that says (check.js' SCRIPT_MAX): the limit its row names ("running · stops at 2 min").
+export const SCRIPT_MAX = 600e3;
+export function scriptStops(timeoutMs) {
+  return timeoutMs > 0 ? Math.min(timeoutMs, SCRIPT_MAX) : SCRIPT_MAX;
 }
 
 // --- run mode, notifications, catch-up and dedupe ---
@@ -271,6 +298,50 @@ export function inQuietHours(value, date = new Date()) {
   const min = date.getHours() * 60 + date.getMinutes();
   return q.startMin < q.endMin ? min >= q.startMin && min < q.endMin : min >= q.startMin || min < q.endMin;
 }
+
+// --- what a run is, in a word ---
+
+// An agent's run asked for its Outcome line (`reports`) whose tab closed after a finished turn without one. The runner reads
+// that line only while Notifications are on (or another automation waits on it), so with them off a missing outcome says
+// nothing: not counted.
+export function noOutcome(r, notificationsOn = true) {
+  return Boolean(r && r.kind !== "shell" && r.reports && r.closed && r.closedWhy === "finished" && !r.outcome && notificationsOn);
+}
+
+// One rule for the Automations screen, History, the bell and a phone: { state, also }. agent: what its agent's status is now
+// ("working", "blocked", "done", "idle", …), or null when none is at its terminal. live: its terminal is still open. young: it began
+// so lately that its terminal may not be listed yet. also: the screen's words for it.
+//   state: queued, running, asks (it waits for the person, or is stuck before its task), done, nothing (it had nothing to do),
+//   failed, timeout, check (its check failed), unsaid (it didn't say how it went), closed (its tab closed before it said),
+//   quiet (its check had nothing new), skipped, waiting (not allowed yet), signin (its account is signed out), missed
+export function runWord(r, { agent = null, live = false, young = false, notifications = true } = {}) {
+  const is = (state, also = state) => ({ state, also });
+  if (r.timedOut) return is("timeout", "timed out");
+  if (r.status === "needs_auth") return is("signin", "needs sign-in");
+  if (r.status === "failed") return r.check ? is("check", "check failed") : is("failed");
+  if (r.status !== "started") return is(r.status);
+  if (r.closed) {
+    const shell = r.kind === "shell";
+    if (r.outcome === "failed") return is("failed", shell && r.exitCode != null ? `exit ${r.exitCode}` : "failed");
+    if (r.outcome === "nothing to do") return is("nothing", shell ? "nothing to do" : "finished, closed");
+    if (r.closedWhy === "gone" || (shell && !r.outcome)) return is("closed");
+    if (noOutcome(r, notifications)) return is("unsaid", "no outcome");
+    return is("done", shell ? `exit ${r.exitCode ?? 0}` : "finished, closed");
+  }
+  if (agent === "working") return is("running", "working");
+  if (agent === "blocked") return is("asks", "needs you");
+  if (agent === "done" || agent === "idle") return is({ failed: "failed", "nothing to do": "nothing", none: "unsaid" }[r.turnOutcome] ?? "done", "finished");
+  if (agent) return is("asks", agent);
+  // Not an agent, or not one that reports: its tab is still open, or it's gone.
+  return live ? (r.stuck ? is("asks", "needs you") : is("running", "open")) : young ? is("running", "open") : is("closed");
+}
+
+// --- when the runner ends ---
+
+// A run as it reads once whoever ran it has ended: what was waiting or going doesn't carry on, since its queue and its scripts went
+// with it. at: when it was over. For the runner that takes over (automations.js) and for a phone while nobody runs them.
+export const leftBehind = (r, at) => (r?.status === "queued" ? { ...r, status: "skipped", note: "The runner stopped while it waited for a slot." }
+  : r?.status === "running" ? { ...r, status: "started", closed: at, closedWhy: "stopped", outcome: "failed", summary: "The runner stopped while its script ran." } : r);
 
 // --- how many runs History keeps ---
 

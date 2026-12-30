@@ -113,7 +113,7 @@ export async function runCheck(exec, command, folder, vars, secret = null) {
 // --- a shell automation's script (run: shell): the whole job, no agent after it ---
 
 const SHELL_BIN = { bash: "bash", zsh: "zsh", sh: "sh" };
-export const LOG_MAX = 256 * 1024; // characters of a run's output its log file keeps
+export const LOG_MAX = 256 * 1024; // characters of a run's output its log file keeps, the last ones: how it ended is what's looked for
 export const SCRIPT_MAX = 600e3;   // a script without a tab runs 10 minutes at most: Herdr's exec stops any call then
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
 
@@ -121,6 +121,16 @@ const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u00
 export function firstLine(text) {
   const line = String(text ?? "").replace(ANSI, "").replace(/\r/g, "\n").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
   return line.length > 140 ? `${line.slice(0, 139)}…` : line;
+}
+
+// The last LOG_MAX characters, from the start of a line (of one endless line: from behind a blank), under a line that says so:
+// { text, cut: { chars, lines } }, cut: what stood before it.
+function lastOf(text) {
+  const from = text.length - LOG_MAX, line = text.indexOf("\n", from - 1), blank = line < 0 ? text.slice(from).search(/\s/) : -1;
+  const at = line >= 0 && line < text.length - 1 ? line + 1 : blank >= 0 ? from + blank + 1 : from;
+  let lines = 0;
+  for (let i = text.indexOf("\n"); i >= 0 && i < at; i = text.indexOf("\n", i + 1)) lines++;
+  return { text: `… (cut here: it printed ${lines ? `${lines} more lines` : "more"} before this)\n${text.slice(at)}`, cut: { chars: at, lines } };
 }
 
 // Whether a script ever began, for an automation with once: true. What was printed can't tell: a script may end with
@@ -135,8 +145,9 @@ export const neverBegan = (word) => word === "" || word === "refused";
 // Runs the script with that shell ("bash", "zsh" or "sh"; anything else is sh) in the folder, the
 // run's fill-ins as $HERDR_… variables (never put into the script itself), for at most timeoutMs
 // and never over SCRIPT_MAX (0: SCRIPT_MAX), the longest a call can take. Resolves, never rejects:
-//   { code, stdout, stderr, timedOut, durationMs, combined, summary, outcome }
-// combined: stdout, then stderr after a "--- stderr ---" line, at most LOG_MAX (the log file's);
+//   { code, stdout, stderr, timedOut, durationMs, combined, logCut, summary, outcome }
+// combined: stdout, then stderr after a "--- stderr ---" line, at most the last LOG_MAX (the log file's), and logCut
+// what's missing before that, { chars, lines }, or null;
 // outcome: "failed" (a failing exit or the time ran out), "nothing to do" (it printed nothing) or
 // "done"; summary: its first line with text (stderr's when it failed), or what stopped it.
 //
@@ -164,7 +175,7 @@ export async function runShellScript(exec, { shell = "bash", script = "", folder
   const fail = wrap ? toolFailure(r.code, r.stderr) : null;
   if (fail) {
     const summary = secretProblem(fail, { names: secret.pairs.map((p) => p.name), automation: secret.automation });
-    return { code: null, stdout: "", stderr: String(r.stderr ?? ""), timedOut: false, durationMs, combined: String(r.stderr ?? ""), summary, outcome: "failed", vault: fail.kind };
+    return { code: null, stdout: "", stderr: String(r.stderr ?? ""), timedOut: false, durationMs, combined: String(r.stderr ?? ""), logCut: null, summary, outcome: "failed", vault: fail.kind };
   }
   // Under the CLI, a script it stopped at the limit ends with 124 and its "timed out" line (or, at the
   // limit, any failing code): timed out, its line left out of what it printed.
@@ -176,7 +187,8 @@ export async function runShellScript(exec, { shell = "bash", script = "", folder
   const stdout = String(r.stdout ?? ""), stderr = String(r.stderr ?? "");
   const took = limit % 60e3 === 0 ? `${limit / 60e3} min` : `${Math.round(limit / 1e3)} s`;
   let combined = stdout.trim() && stderr.trim() ? `${stdout.replace(/\n+$/, "")}\n--- stderr ---\n${stderr}` : stdout.trim() ? stdout : stderr;
-  if (combined.length > LOG_MAX) combined = `${combined.slice(0, LOG_MAX)}\n… (cut here: it printed more)`;
+  let logCut = null;
+  if (combined.length > LOG_MAX) ({ text: combined, cut: logCut } = lastOf(combined));
   // Stopped with something printed: the log says where it stopped.
   if (timedOut && combined.trim()) combined = `${combined.replace(/\n+$/, "")}\n--- timed out after ${took} ---\n`;
   const code = typeof r.code === "number" ? r.code : null;
@@ -184,5 +196,5 @@ export async function runShellScript(exec, { shell = "bash", script = "", folder
   const summary = timedOut ? `Timed out after ${took}`
     : outcome === "failed" ? firstLine(stderr) || firstLine(stdout) || `It ended with exit ${code ?? "?"}`
     : firstLine(stdout) || firstLine(stderr);
-  return { code, stdout, stderr, timedOut, durationMs, combined, summary, outcome };
+  return { code, stdout, stderr, timedOut, durationMs, combined, logCut, summary, outcome };
 }

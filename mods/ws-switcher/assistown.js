@@ -5,7 +5,7 @@
 // before it begins, under the workspace's lock: a turn of the day in the agent's state, or one of the day's looks in tasks.json's
 // days, and a lease in its runs: { task, kind, for, rev, at, until, … }. What came of it is kept only while that lease is
 // there and the task is as it was. A stop in between leaves the lease; past it the run is booked once more, and no more.
-import { statePath, parseState, serializeState, stateFor, belongsTo, turnsLeft, turnsToday, useTurns, dayKey, runsChecks } from "./alwaysfacts.js";
+import { statePath, parseState, dayKey, runsChecks } from "./alwaysfacts.js";
 import { REPLY_KEEP, AGAIN_RUN_MS, refKey, line, isCut, canReadAgain, wantsAgain, replyTo, talkOf, liveRun } from "./assistfacts.js";
 import { runAgain, readFirst } from "./assistagain.js";
 
@@ -67,14 +67,8 @@ export class OwnWork {
   }
   mods() { return this.work.always().readers().replace(/\/ws-switcher\/always\/$/, ""); }
 
-  // A turn of the day booked (1) or given back (-1), in the agent's state. Under the workspace's lock, which the caller has.
-  async turn(a, n, at, now) {
-    const path = statePath(this.files.home(), a), text = await this.files.read(path), st = text == null ? stateFor(a) : parseState(text);
-    if (st.corrupt || !belongsTo(a, st)) return false;
-    if (n > 0 ? turnsLeft(a, st, now) <= REPLY_KEEP : dayKey(at) !== dayKey(now) || turnsToday(st, now) < 1) return false;
-    await this.files.writeTextFile(path, serializeState(useTurns(st, n, now)), text);
-    return true;
-  }
+  // A turn of the day booked (1) or given back (-1), under the workspace's lock, which the caller has. The last ones are left for checks.
+  turn(a, n, at, now) { return this.work.always().bookTurn(a, n, at, now, { keep: REPLY_KEEP }); }
 
   // While its account is signed out or at its plan's limit, nothing is tried: { until, why, on }, on being that account. Another
   // account picked since isn't held. Never another account instead.

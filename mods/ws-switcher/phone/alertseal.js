@@ -2,7 +2,8 @@
 // what kind of thing waits, in which workspace, or how much of it. It never says "ring" or "take that away": it says all
 // that stands now, and the phone compares. No file, no clock, no line: only what it's given.
 //
-//   an entry  { k, v, kind, what, is, place, name, since, ring, to, count?, ask? }; with `bare` only { k, v, kind, ring, since, to }
+//   an entry  { k, v, kind, what, is, place, name, since, ring, to, count?, ask?, title? }; with `bare` only { k, v, kind, ring, since, to }
+//   title: what an always-on agent found, or a task's: apart from name and place, which are all that a locked phone shows
 //   its words { q, s, kind, title, text, masked, cut, answers: [{ n, label }], open }
 
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
@@ -40,7 +41,7 @@ function entry(x, bare) {
   const { k, v, kind, since, to } = x, ring = x.ring === true;
   if (bare) return { k, v, kind, ring, since, to };
   const words = x.what === "agent" && x.is === "asks" && x.ask;
-  return { k, v, ring, since, kind, what: x.what, is: x.is, place: nameOf(x.place, 40), name: nameOf(x.name, 60), ...(x.is === "questions" && { count: x.count }), to, ...(words && { ask: x.ask }) };
+  return { k, v, ring, since, kind, what: x.what, is: x.is, place: nameOf(x.place, 40), name: nameOf(x.name, 60), ...(x.is === "questions" && { count: x.count }), to, ...(words && { ask: x.ask }), ...(x.kind === "agents" && { title: nameOf(x.title, 120) }) };
 }
 
 const size = (x) => Buffer.byteLength(JSON.stringify(x));
@@ -55,7 +56,7 @@ export function body({ c, at, list, also = [], n = list.length, many = false, ba
   const sizes = entries.map(size), names = [...entries.map((x) => x.k), ...also], keys = names.map(size), sum = (all) => all.reduce((s, x) => s + x + 1, 0);
   // A comma for each is one too many where there's any at all.
   const fits = () => size(made) + sum(sizes) - (sizes.length > 0) + sum(keys.slice(sizes.length)) - (keys.length > sizes.length) <= MOST;
-  const wordless = (i) => { if (entries[i]?.ask) { delete entries[i].ask; sizes[i] = size(entries[i]); } };
+  const wordless = (i) => { if (entries[i]?.ask || entries[i]?.title) { delete entries[i].ask; delete entries[i].title; sizes[i] = size(entries[i]); } };
   for (let i = entries.length - 1; i > 0 && !fits(); i--) wordless(i);
   while (sizes.length > 1 && !fits()) sizes.pop();
   if (!fits()) wordless(0);

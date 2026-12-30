@@ -151,7 +151,7 @@ export default class Notifications extends View {
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
       prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store, restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), specs: !settings() || settings().experimental?.specs === true },
-      always: shared("workspaces.always") ?? null, now: Date.now(),
+      always: shared("workspaces.always") ?? null, looked: this.away?.seen ?? null, now: Date.now(),
     });
     return bellShown(items, this.away).filter((x) => !this.dismissed.has(x.id)).map((x) => (this.read.has(x.id) && x.group === "updates" ? { ...x, unread: false } : x));
   }

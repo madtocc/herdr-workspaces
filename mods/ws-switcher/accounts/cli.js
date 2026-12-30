@@ -2,7 +2,8 @@
 // Agents menu's Switch account and herdr-ws-agent share it). facts.js has the rules.
 //
 //   herdr-ws-account list [--cached] [agent]   accounts, who each is and whether it's signed in (JSON)
-//   herdr-ws-account usage <agent> <id>        its most used limit (JSON)
+//   herdr-ws-account usage <agent> <id> [--all]  its most used limit; --all: every limit, too (JSON)
+//   herdr-ws-account note <agent> <id> [--signed-out | --failed] [report]  keep what somebody else's ask for its usage printed
 //   herdr-ws-account add <agent> [--name N]    a new account: its folder, then its sign-in (JSON)
 //   herdr-ws-account prepare <agent> [--name N]  only the folder and the entry (JSON: its id)
 //   herdr-ws-account signin <agent> <id>       sign in in the background, the browser opens (JSON)
@@ -65,12 +66,25 @@ function account(store, agent, id) {
   return a;
 }
 const cacheAll = () => readJson(CACHE) ?? {};
-function cachePut(key, facts) {
-  const all = cacheAll();
-  // A plain value (a program's path, false) as it is; facts merged into what's there.
-  all[key] = facts && typeof facts === "object" ? { ...(all[key] && typeof all[key] === "object" ? all[key] : {}), ...facts } : facts;
-  try { writeAtomic(CACHE, JSON.stringify(all)); } catch { /* a cache */ }
+// One at a time: the window, a phone's page and Settings may each run one of these, and every entry is in one file. A lock that's
+// left lying counts for a few seconds.
+function cacheEdit(fn) {
+  const lock = `${CACHE}.lock`, held = () => { try { fs.mkdirSync(lock); return true; } catch (e) { return e.code !== "EEXIST"; } };
+  try { fs.mkdirSync(path.dirname(CACHE), { recursive: true }); } catch { /* then the write fails too */ }
+  for (let i = 0; !held() && i < 100; i++) {
+    try { if (Date.now() - fs.statSync(lock).mtimeMs > 3000) fs.rmdirSync(lock); } catch { /* gone */ }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+  try { const all = cacheAll(); fn(all); writeAtomic(CACHE, JSON.stringify(all)); } catch { /* a cache */ } finally { try { fs.rmdirSync(lock); } catch { /* gone */ } }
 }
+// facts: a plain value (a program's path, false) as it is, or merged into what's there; or fn(what's there) -> facts.
+function cachePut(key, facts) {
+  cacheEdit((all) => {
+    const was = all[key] && typeof all[key] === "object" ? all[key] : {}, now = typeof facts === "function" ? facts(was) : facts;
+    all[key] = now && typeof now === "object" ? { ...was, ...now } : now;
+  });
+}
+const noteUsage = (agent, id, { rows = null, none = false, signedIn = null }) => cachePut(`${agent}:${id}`, (was) => ({ ...F.usageFacts(was, { rows, none, signedIn, now: Date.now() }), ...(signedIn !== null && { signedIn }) }));
 
 // --- Folders --------------------------------------------------------------------------
 
@@ -251,6 +265,7 @@ function codexAsk(bin, env) {
     const t = setTimeout(finish, 10000);
     p.on("error", finish);
     p.on("close", finish);
+    p.stdin.on("error", () => {}); // it went, or stopped listening, before all was written: close or the clock ends this
     p.stdout.on("data", (b) => {
       out += b;
       if (!sent && /"id":\s*1\b/.test(out)) {
@@ -292,16 +307,17 @@ async function identity(agent, id) {
 }
 
 async function usage(agent, id) {
-  const bin = binOf(agent);
-  if (!bin) return { signedIn: null, rows: null, top: null };
-  if (id !== F.MAIN && !fs.existsSync(F.accountDir(HOME, agent, id))) return { agent, id, signedIn: false, rows: null, top: null };
+  const bin = binOf(agent), none = { agent, id, signedIn: false, rows: null, top: null };
+  if (!bin) { noteUsage(agent, id, {}); return { signedIn: null, rows: null, top: null }; }
+  if (id !== F.MAIN && !fs.existsSync(F.accountDir(HOME, agent, id))) { noteUsage(agent, id, { signedIn: false }); return none; }
+  cachePut(`${agent}:${id}`, { askAt: Date.now() });
   const env = quietEnv(envOf(agent, id));
   let rows = null, signedIn = null, r = null;
   // Antigravity signed out: not asked (a run would make its own folders where the shared
   // conversations go, and there's nothing to show).
   if (agent === "agy" && (await identity(agent, id)).signedIn === false) {
-    cachePut(`${agent}:${id}`, { signedIn: false, top: null, usageAt: Date.now() });
-    return { agent, id, signedIn: false, rows: null, top: null };
+    noteUsage(agent, id, { signedIn: false });
+    return none;
   }
   // Its keychain unlocked first, else macOS would ask for it (or say it's not found).
   if (agent === "agy") agyKeychain(id);
@@ -309,8 +325,8 @@ async function usage(agent, id) {
     r = await run(bin, ["-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}'], { env, timeout: 60000 });
     rows = F.claudeRows(r.stdout);
   } else if (agent === "codex") {
-    const a = F.codexAnswers(await codexAsk(bin, env));
-    rows = a.rows; signedIn = a.signedIn;
+    const text = await codexAsk(bin, env), a = F.codexAnswers(text);
+    rows = a.rows; signedIn = /"id":\s*[23]\b/.test(text) ? a.signedIn : null; // no answer in time doesn't mean signed out
   } else {
     r = await run(bin, ["-p", "/usage", "--output-format", "json", "--log-file", "/dev/null"], { env, timeout: 60000 });
     rows = F.agyRows(r.stdout);
@@ -318,11 +334,8 @@ async function usage(agent, id) {
   if (r) signedIn = rows ? true : F.saysSignedOut(`${r.stdout}\n${r.stderr}`) ? false : null;
   // Claude signed out prints only a cost summary: its own status says.
   if (signedIn === null && agent === "claude") signedIn = (await identity(agent, id)).signedIn;
-  const top = F.topRow(rows);
-  const facts = { top: top ?? null, usageAt: Date.now() };
-  if (signedIn !== null) facts.signedIn = signedIn;
-  cachePut(`${agent}:${id}`, facts);
-  return { agent, id, signedIn, rows, top: top ?? null };
+  noteUsage(agent, id, { rows, signedIn, none: signedIn === true && (rows ? !rows.length : r?.code === 0) });
+  return { agent, id, signedIn, rows, top: F.topRow(rows) ?? null };
 }
 
 // --- Commands -------------------------------------------------------------------------
@@ -359,8 +372,8 @@ async function list(args) {
           row.label = F.label(agent, a, row.email);
           const facts = { email: idn.email, plan: idn.plan, signedIn: idn.signedIn, at: Date.now() };
           // Codex's identity comes with its limits.
-          if (idn.rows) { facts.top = F.topRow(idn.rows) ?? null; facts.usageAt = Date.now(); row.top = facts.top; row.usageAt = facts.usageAt; }
-          cachePut(key, facts);
+          if (idn.rows) { row.top = F.topRow(idn.rows) ?? null; row.usageAt = Date.now(); }
+          cachePut(key, (was) => ({ ...facts, ...(idn.rows && F.usageFacts(was, { rows: idn.rows, none: true, now: row.usageAt })) }));
         }).catch(() => {}));
       }
     }
@@ -663,8 +676,7 @@ async function remove(agent, id) {
   s.accounts = s.accounts.filter((a) => a.id !== id);
   if (s.default === id) s.default = F.MAIN;
   save(store);
-  const all = cacheAll(); delete all[`${agent}:${id}`];
-  try { writeAtomic(CACHE, JSON.stringify(all)); } catch { /* a cache */ }
+  cacheEdit((all) => { delete all[`${agent}:${id}`]; });
   return { agent, id, removed: true };
 }
 
@@ -815,7 +827,16 @@ async function main(argv) {
   const json = (o) => process.stdout.write(JSON.stringify(o) + "\n");
   switch (cmd) {
     case "list": return json(await list(args));
-    case "usage": account(load(), pos[0], pos[1]); return json(await usage(pos[0], pos[1]));
+    case "usage": {
+      account(load(), pos[0], pos[1]);
+      const { rows, ...r } = await usage(pos[0], pos[1]);
+      return json(args.includes("--all") ? { ...r, rows } : r);
+    }
+    case "note": {
+      const a = account(load(), pos[0], pos[1]), out = args.includes("--signed-out"), rows = out || args.includes("--failed") ? null : F.reportRows(pos[0], pos[2] ?? "");
+      noteUsage(pos[0], a.id, { rows, none: Boolean(rows), signedIn: out ? false : rows ? true : null });
+      return json({ agent: pos[0], id: a.id, noted: rows?.length ?? 0 });
+    }
     case "prepare": return json({ agent: pos[0], id: prepare(pos[0], flag(args, "--name")) });
     case "add": {
       if (F.validAgent(pos[0]) && !binOf(pos[0])) throw new Fail(`herdr-ws-account: ${F.TITLES[pos[0]]} isn't installed`, 127);

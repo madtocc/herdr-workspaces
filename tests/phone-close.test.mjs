@@ -102,6 +102,26 @@ test("the question says what would end, and Close ends it with its helpers, in o
   assert.deepEqual(w.told, [{ phone: ANN.id, name: ANN.name, kind: "close", session: t.address, made: t.created_ms, is: "in", was: { ws: "acme", name: "Claude Code" } }]);
 });
 
+test("Stop of an automation's run: the same as closing its session, and Settings says whose run it was; another run's name counts for nothing", async () => {
+  const w = await world(), t = await w.add({ state: "working" }), other = await w.add({ state: "working" }), looked = [], dir = `${w.h}/.herdr/runner`;
+  w.m.reads.gate.looked = { note: (x) => looked.push([x.what, x.on, x.how, x.ws, x.n]), drop() {} };
+  const run = (id, x) => ({ id, ws: "acme", name: "review", at: Date.now(), status: "started", terminal: x.address });
+  t.labels["automation.run"] = other.labels["automation.run"] = "review";
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(`${dir}/switch`, "on\n");
+  fs.writeFileSync(`${dir}/alive`, JSON.stringify({ at: Date.now(), pid: 1 }));
+  fs.writeFileSync(`${dir}/state.json`, JSON.stringify({ runs: [run("1-aaaaa", t), run("2-bbbbb", other)], automations: {}, prs: {} }));
+  const { autoruns } = w.m.reads, own = autoruns.own(run("1-aaaaa", t)), { seen } = await w.asks(t); // by then it's known whose folder that is
+  assert.equal(own?.id, t.address);
+  assert.deepEqual(autoruns.over(run("1-aaaaa", t), null), { stop: { session: t.address, made: t.created_ms }, cancel: false, ends: null });
+  const n = number();
+  assert.equal((await w.close(t, seen, { run: "1-aaaaa", n })).is, "in");
+  assert.deepEqual([looked, w.told.at(-1).run], [[["auto", "review", "stop", "acme", n]], "1-aaaaa"]);
+  assert.equal(autoruns.over(run("1-aaaaa", t), null).stop, null);
+  assert.equal((await w.close(other, (await w.asks(other)).seen, { run: "1-aaaaa" })).is, "in");
+  assert.deepEqual([looked.length, w.told.at(-1).run], [1, undefined]);
+});
+
 test("a plain terminal: at its prompt, with a program, and with one nobody can read", async () => {
   const w = await world(), t = await w.add({ shell: true }), at = await w.asks(t);
   assert.deepEqual([at.kind, at.app, at.state, at.program, at.talk, at.seen.split(".")[3]], ["terminal", null, null, null, null, "0"]);

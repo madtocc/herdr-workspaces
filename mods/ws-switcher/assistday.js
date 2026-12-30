@@ -7,7 +7,7 @@
 //   evening  as every always-on agent's, with the messages that made no task
 // With nothing new either is one line, and raises no notice.
 import { dayKey, summaryDue, summaryWhen, daySummary } from "./alwaysfacts.js";
-import { morningAt, rowsOf, askedLook, stateWords, agoWords, line, newsLine } from "./assistfacts.js";
+import { isOpen, morningAt, rowsOf, askedLook, stateWords, agoWords, line, newsLine, newsOf, newLine } from "./assistfacts.js";
 import { INBOX_FIRST } from "./assistchat.js";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -59,7 +59,10 @@ export function newRows(view, seen, a, tasks = []) {
   return { keys: keys.slice(0, SEEN_MAX), view: { at: view.at, n: groups.reduce((n, g) => n + g.n, 0), groups, notes: view.notes } };
 }
 
-// { text, changed, label, inbox?, noted }: noted is kept with the state's summaries for the next one.
+// The tasks one of these messages may speak of or count: which workspaces it's about goes by them (alwaysphone.js aboutOf).
+const toldOf = (file, since) => Object.values(file?.tasks ?? {}).filter((r) => isOpen(r) || (r.updated ?? 0) > since);
+
+// { text, changed, label, inbox?, noted, told, inboxOf? }: noted is kept with the state's summaries for the next one.
 // st: the state with its tasks as findings (for what couldn't be read); bodies: of the tasks changed since; inbox: Needs you whole, or
 // null when it couldn't be read.
 export function morningMessage(a, st, { file, bodies, who, inbox, now }) {
@@ -68,20 +71,20 @@ export function morningMessage(a, st, { file, bodies, who, inbox, now }) {
   const some = (l, one, many) => (l.length ? [`${l.length === 1 ? one : many(l.length)} (${named(l)})`] : []);
   const things = [...some(did.replies, "wrote a reply", (k) => `wrote ${k} replies`), ...some(did.looks, "looked something up", (k) => `looked ${k} things up`), ...some(did.settled, "saw that one thing is settled", (k) => `saw that ${k} things are settled`)];
   const fresh = Object.values(file.tasks).some((r) => r.state === "needs" && (r.updated ?? 0) > since), noted = { toldAt: now, ...(got ? { inbox: got.keys } : {}) };
-  const missed = inbox ? "" : "Needs you couldn't be read just now.", label = "Morning message";
+  const from = { told: toldOf(file, since), inboxOf: inbox?.about ?? [] }, missed = inbox ? "" : "Needs you couldn't be read just now.", label = "Morning message";
   if (!things.length && !fresh && !got?.view.n && !day.gap) {
     const text = [`Good morning. ${first ? "Nothing new" : `Nothing new since ${when(since, now)}`}. ${n ? `${n === 1 ? "One thing still needs" : `${n} things still need`} you.` : "Nothing needs you."}`, missed].filter(Boolean).join(" ");
-    return { text, changed: false, label, noted };
+    return { text, changed: false, label, noted, ...from };
   }
   const text = [`Good morning.${things.length ? ` Since ${when(since, now)} I ${joined(things)}.` : ""}`,
     n ? `${n === 1 ? "One thing needs" : `${n} things need`} you: ${needs.rows.map((r) => `“${line(r.title, 120)}”${r.run || r.why === "found" || r.replied ? ` (${stateWords(r).replace(/[.]$/, "").replace(/^./, (c) => c.toLowerCase())})` : ""}`).join(", ")}${n > needs.rows.length ? ` and ${n - needs.rows.length} more` : ""}.` : "No task needs you.",
-    day.dueLine, ...day.cover, missed, got?.view.n ? `In Needs you, ${got.view.n === 1 ? "one thing is" : `${got.view.n} things are`} new:` : ""].filter(Boolean).join("\n");
-  return { text, changed: true, label, noted, ...(got?.view.n ? { inbox: got.view } : {}) };
+    day.dueLine, ...day.cover, missed, got?.view.n ? newLine(got.view.n) : ""].filter(Boolean).join("\n");
+  return { text, changed: true, label, noted, ...from, ...(got?.view.n ? { inbox: got.view } : {}) };
 }
 // The evening one: every agent's own, with the news. st, file as above.
 export function eveningMessage(a, st, file, now) {
-  const sum = daySummary(a, st, "evening", now), news = newsLine(file, Number(st.summaries?.newsAt ?? 0)), since = Number(st.summaries?.lastAt ?? 0);
-  const noted = { newsAt: now, morning: dayKey(now) };
-  if (sum.changed || news) return { ...sum, text: news ? `${sum.text}\n${news}` : sum.text, changed: true, noted };
-  return { ...sum, text: `Evening summary, ${dayKey(now)}: nothing new${since ? ` since ${when(since, now)}` : ""}.`, noted };
+  const sum = daySummary(a, st, "evening", now), from = Number(st.summaries?.newsAt ?? 0), news = newsLine(file, from), since = Number(st.summaries?.lastAt ?? 0);
+  const noted = { newsAt: now, morning: dayKey(now) }, told = { told: toldOf(file, since), news: newsOf(file, from) };
+  if (sum.changed || news) return { ...sum, text: news ? `${sum.text}\n${news}` : sum.text, changed: true, noted, ...told };
+  return { ...sum, text: `Evening summary, ${dayKey(now)}: nothing new${since ? ` since ${when(since, now)}` : ""}.`, noted, ...told };
 }

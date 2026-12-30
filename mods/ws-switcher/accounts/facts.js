@@ -89,6 +89,12 @@ export function label(agent, account, email) {
   return account?.id === MAIN ? TITLES[agent] : `${TITLES[agent]} account ${account?.id}`;
 }
 
+// The same for a phone, which never hears an address: its given name, else "Claude", "Codex 2". i: which of its agent's it is, from 0.
+export function nameOnly(agent, account, i) {
+  if (account?.name && !account.name.includes("@")) return account.name;
+  return account?.id === MAIN ? TITLES[agent] : `${TITLES[agent]} ${i + 1}`;
+}
+
 // The folder an account keeps (not main's: the agent's own).
 export const accountDir = (home, agent, id) => `${home}/.herdr/accounts/${agent}/${id}`;
 
@@ -290,6 +296,20 @@ export function agyRows(text) {
     }
   });
   return rows.length ? rows : null;
+}
+
+// The rows in what an agent's own usage report printed, whoever asked for it (Codex's: the app-server's answer, by any number), or null.
+export function reportRows(agent, text) {
+  if (agent === "claude") return claudeRows(text);
+  if (agent === "agy") return agyRows(text);
+  for (const line of String(text).split("\n")) { let o; try { o = JSON.parse(line); } catch { continue; } if (o?.result?.rateLimits) return codexRows(o.result); }
+  return null;
+}
+// What the cache keeps of one try. was: the account's entry. rows and rowsAt stay as they were when nothing could be read (usageAt says
+// when that was), and so does top, the one Settings > Accounts shows, unless it's signed out. none: the program answered and tells no numbers.
+export function usageFacts(was, { rows = null, none = false, signedIn = null, now }) {
+  const got = Boolean(rows?.length);
+  return { top: got ? topRow(rows) : none || signedIn === false ? null : was?.top ?? null, usageAt: now, rowsAt: got ? now : was?.rowsAt ?? null, ...(got && { rows }), none: !got && none };
 }
 
 // Signed out, as an agent's print run says it.

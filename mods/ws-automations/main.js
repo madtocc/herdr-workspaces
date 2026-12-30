@@ -55,11 +55,12 @@ import { exec } from "./posix.js";
 import { parseWhen, describe, nextAt, shortTime } from "./when.js";
 import { KNOBS, words, programOf, knobsIn, configModels, listable, keptModels, listModels, shownModels, knobsText, SHORT_LIST, typeahead, markSegments } from "./knobs.js";
 import { runCheck, runShellScript, checkEnv } from "./check.js";
-import { splitFront, fieldValue, withFrontFields, normCheck, normScript, parseDuration, formatDuration, effectiveTimeout, effectiveNotify, SHELLS, canOnce } from "./autofacts.js";
+import { LOG_FILE, readState, seenLines, withLines, write as writeSeen } from "./putawayfacts.js";
+import { runWord, splitFront, fieldValue, withFrontFields, switched, normCheck, normScript, parseDuration, formatDuration, effectiveTimeout, effectiveNotify, SHELLS, canOnce } from "./autofacts.js";
 import { DRAFTER_NAMES, DRAFT_MODEL, DRAFT_TIMEOUT, SCHEMA, GUIDE, buildDraftCommand, parseDraftOutput, pickDrafters } from "./drafter.js";
 import { automationSetting, parseSettings, SETTINGS_FILE, platformWords, featureOn } from "./settingsfacts.js";
 import { accountAgent, accountValue, accountChoices, showAccounts } from "./pinfacts.js";
-import { lookWord, noOutcome, soonAfter, tryLimit, scriptStops, followersLine, allowAsk, allowParts, carrySource, staleParts } from "./lookfacts.js";
+import { lookWord, soonAfter, tryLimit, scriptStops, followersLine, allowAsk, allowParts, carrySource, staleParts } from "./lookfacts.js";
 import * as fs from "fs/promises";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { autosDraw, autoKey } from "./autolistfacts.js";
@@ -86,7 +87,6 @@ const AWAY = "Show the sidebar to do this";
 const notificationsOn = () => featureOn(shared("workspaces.settings"), "notifications");
 const MODEL_WORD = /^[A-Za-z0-9._:/@-]+$/;
 const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
-const STATE = { working: "working", blocked: "needs you", done: "finished", idle: "finished" };
 // Moves a file to the Trash ($1), or into $2 where there's no Trash command. Prints where.
 const TRASH = `
 if command -v trash >/dev/null 2>&1; then trash "$1" && echo Trash && exit 0; fi
@@ -215,22 +215,12 @@ const SAMPLES = {
 };
 const fillIn = (text, vars) => String(text ?? "").replace(/\{\{\s*([\w.]+)\s*\}\}/g, (all, k) => (vars[k] ?? all));
 
-// A run's state now: its agent's status, else whether its terminal is still open.
+// A run's state now, in the screen's words (autofacts.js runWord): its agent's status, else whether its terminal is still open.
 function runState(r, ag, tm) {
   if (!r) return null;
-  if (r.timedOut) return "timed out";
-  if (r.status === "needs_auth") return "needs sign-in";
-  if (r.status !== "started") return r.status;
-  // A script's run: how it ended (a tab one is followed like an agent's until it ends).
-  if (r.kind === "shell" && r.closed) return r.outcome === "failed" ? (r.exitCode != null ? `exit ${r.exitCode}` : "failed") : r.outcome === "nothing to do" ? "nothing to do" : `exit ${r.exitCode ?? 0}`;
-  // The runner closed its tab once its agent was done (automations.js: finished).
-  // How it went, when that needs a look (failed, or no Outcome line); else as it was.
-  if (r.closed) return r.outcome === "failed" ? "failed" : noOutcome(r, notificationsOn()) ? "no outcome" : "finished, closed";
-  const a = ag.find((x) => x.address === r.terminal);
-  if (a) return STATE[a.status] ?? a.status;
-  // Not an agent (or not one that reports): its tab is still open, or it's gone.
-  // `stuck`: an agent that reported nothing a minute in, so it's asking something first.
-  return tm.some((x) => x.address === r.terminal && x.state === "live") ? (r.stuck ? "needs you" : "open") : "closed";
+  const a = r.terminal ? ag.find((x) => x.address === r.terminal) : null;
+  const { state, also } = runWord(r, { agent: a?.status ?? null, live: tm.some((x) => x.address === r.terminal && x.state === "live"), notifications: notificationsOn() });
+  return state === "check" ? "failed" : also; // its row says which: the note begins with "Its check failed"
 }
 
 // A run's Stop is offered while its tab is open and it works, needs you, or is a program still open.
@@ -333,6 +323,8 @@ export default class Automations extends View {
     this.pausing = false;     // the pause is being written
     this.pauseFailed = null;  // why it couldn't be, until the next press on it
     // A pause ends by the clock: the header and the rows are drawn again when it does.
+    this.runsSeen = null; // what was looked at in Needs you's file (putawayfacts.js), once it was read
+    if (!checking()) cx.timer.every(2000, (cx) => this.looked(cx));
     if (!checking()) cx.timer.every(5000, (cx) => { if (this.drewPaused !== undefined && this.drewPaused !== pausedNow(this.pause(), Date.now())) cx.notify(); });
     // One that turns itself off after its first run did so while it's open here: its page follows.
     if (!checking()) cx.timer.every(1000, (cx) => this.turnedOff(cx));
@@ -438,6 +430,22 @@ export default class Automations extends View {
   }
 
   def() { return defOf(this.workspace) ?? nowhere(); }
+  // While this screen is in front, the runs of its workspace count as looked at: one line in Needs you's file each time one ended since
+  // the last (putawayfacts.js seenLines). The bell and phones go by the same mark.
+  looked(cx) {
+    const ws = this.workspace;
+    if (this.seeing || window()?.visible === false || window()?.active === false || !defOf(ws)) return;
+    this.seeing = true;
+    cx.spawn(async () => {
+      try {
+        const file = `${home()}/${LOG_FILE}`, runs = shared("workspaces.automation.runs") ?? [], now = Date.now();
+        if (this.runsSeen && !seenLines(this.runsSeen, runs, [ws], now).length) return;
+        this.runsSeen = await readState({ readTextFile, exec, file }); // a phone may have looked meanwhile
+        const lines = seenLines(this.runsSeen, runs, [ws], now);
+        if (lines.length && (await writeSeen({ exec, setShared, file }, lines, this.runsSeen)).ok) this.runsSeen = withLines(this.runsSeen, lines);
+      } finally { this.seeing = false; }
+    });
+  }
   none() { return !defOf(this.workspace); }
   // This workspace's pause (pausefacts.js), the one going on or the last one.
   pause() { return defOf(this.workspace)?.paused ?? null; }
@@ -1168,16 +1176,9 @@ export default class Automations extends View {
       try {
         const old = await readTextFile(a.file);
         if (old === null) throw new Error(`${tilde(a.file)} is gone.`);
-        let fields = { enabled: on ? null : "false" }, off = [];
-        if (global) {
-          const { entries } = split(old);
-          const was = namesIn(field(entries, "off")).filter((w) => w !== ws);
-          const everywhere = !no(field(entries, "enabled"));
-          off = !on ? [...was, ws] : everywhere ? was : (shared("workspaces.defs") ?? []).map((d) => d.id).filter((w) => w !== ws);
-          fields = { ...(on ? { enabled: null } : {}), off: off.join(", ") };
-        }
         // Its other lines and its body as they are.
-        const text = automationText(old, fields, undefined);
+        const text = switched(old, { on, ws: none ? null : ws, every: global, all: (shared("workspaces.defs") ?? []).map((d) => d.id) });
+        const off = global ? namesIn(field(split(text).entries, "off")) : [];
         await writeTextFile(a.file, text, old);
         if (this.same(a) && this.snap) {
           this.snap = global ? { ...this.snap, text, enabled: true, off, offHere: !on } : { ...this.snap, text, enabled: on };

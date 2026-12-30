@@ -14,11 +14,13 @@ import { masterOn, parseDecision, parseJsonc, parseSpec } from "../specfacts.js"
 import { agentDismissals } from "../inboxfacts.js";
 import { NOTIF_FILE } from "../notif.js";
 import { LOG_FILE } from "../putawayfacts.js";
+import { requestsFile } from "./readshow.js";
 
 const QUIET = 300;     // ms without a change in a workspace's files before they're looked at
 const MOST = 1000;     // but no longer than this after the first one
 const APART = 5000;    // between the end of a workspace's reading and its next one
 const STATS = 5000;    // how often the few files are looked at that no watch tells of
+const READS = 2000;    // and the requests for a one-time read, which wait ten minutes at most
 const OUTSIDE = 50000; // and the specs and decisions that lie in repos: with the reading and the sending, told within a minute
 const FIRST = 60000;   // the longest that whoever asked waits for the first reading of all
 const SLEPT = 60000;   // a longer gap between two looks: the Mac was asleep
@@ -90,6 +92,7 @@ export class Awake {
     if (slept || gap < 0) papers.slept(gap); // the time it was asleep makes no list older
     if (slept || Math.abs(now - this.statsAt) >= STATS) { this.statsAt = now; this.stats(); }
     if (slept || Math.abs(now - this.outAt) >= OUTSIDE) { this.outAt = now; this.outside(); }
+    if (slept || Math.abs(now - (this.readsAt ?? 0)) >= READS) { this.readsAt = now; const is = this.readStamp(); if (is !== this.readsWas) { this.readsWas = is; if (this.since === null) this.compare(); } }
     for (const ws of [...this.late]) this.check(ws, now);
     if (!rest) { gate.check(); papers.look(now); }
     if (this.since !== null) this.compare();
@@ -101,9 +104,10 @@ export class Awake {
     const { home, appHome, needs } = this.reads, alive = needs.alive(), of = (f) => stampOf(f) ?? "none";
     return {
       options: of(`${home}/.herdr/phone/options.json`), settings: of(`${home}/.herdr/settings.jsonc`),
-      rest: [of(`${home}/${NOTIF_FILE}`), of(`${home}/${LOG_FILE}`), of(`${home}/.herdr/runner/state.json`), of(`${home}/.herdr/runner/switch`), alive, alive || of(`${appHome}/shared.json`)].join(),
+      rest: [of(`${home}/${NOTIF_FILE}`), of(`${home}/${LOG_FILE}`), of(`${home}/.herdr/runner/state.json`), of(`${home}/.herdr/runner/switch`), alive, alive || of(`${appHome}/shared.json`), alive || of(`${home}/.herdr/runner/automations.json`)].join(),
     };
   }
+  readStamp() { const { gate, home } = this.reads; return gate.look().on.map((w) => stampOf(requestsFile(home, w.id)) ?? "none").join(); }
   masterNow() { try { return masterOn(fs.readFileSync(`${this.reads.home}/.herdr/settings.jsonc`, "utf8")); } catch { return false; } }
   stats() {
     const was = this.stamps, is = this.stamps = this.stampsNow();
@@ -247,7 +251,7 @@ export class Awake {
   // what of the agents was put away in the bell, also by a phone.
   word(answer = null) {
     const { gate, needs, papers } = this.reads, { on } = gate.look(), a = answer ?? needs.answer(on);
-    return JSON.stringify([on.map((w) => [w.id, papers.isRead(w.id)]), agentDismissals(needs.counted().dismissed), a.waits.filter((x) => x.kind !== "agent").map((x) => [x.kind, x.ws, x.id, x.since, x.n]), a.rest.runs, a.rest.allow, a.away?.n]);
+    return JSON.stringify([on.map((w) => [w.id, papers.isRead(w.id)]), agentDismissals(needs.counted().dismissed), a.waits.filter((x) => x.kind !== "agent").map((x) => [x.kind, x.ws, x.id, x.since, x.n]), a.rest.runs, a.rest.allow, a.away?.n, this.reads.shows?.word(on) ?? []]);
   }
   // Something may be different. answer: what needs.js just said, with a phone there.
   compare(answer = null) {
