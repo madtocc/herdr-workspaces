@@ -874,11 +874,12 @@ ours at the end, after Privacy:
   list, whether it's hidden and which projects show in the sidebar. With Face ID it also
   changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
   for all), which folders are its projects, and its choices under Specs. What you change on
-  the Mac at the same moment stays. What your always-on agents found and your
-  assistant's tasks stay on the Mac for now.
+  the Mac at the same moment stays. Your automations, your assistant's tasks and what
+  your always-on agents found are there too.
   - **Alerts** (also experimental): an Android phone rings when something waits for you,
     with the app closed, once you've set up a free Google project of your own. The page
-    Alerts walks you through it.
+    Alerts walks you through it. It also rings when your assistant or an
+    always-on agent needs you.
   - **Add a phone** shows a code after Touch ID or your password. It works once and
     ends after 5 minutes. Your phones are listed, to rename or remove; a removed one
     is cut off at once.
@@ -900,6 +901,13 @@ ours at the end, after Privacy:
   - **An answer from a chat counts only for what the phone showed**: if the agent asks
     something else by then, or its session went on in another conversation, nothing goes
     in. A question that can't be shown whole is answered in the terminal.
+  - **Automations**: their runs and reports, Run now, on and off, stop and cancel. A check or a
+    script is allowed with Face ID every time, for exactly the text shown; so is an agent's
+    one-time read.
+  - **Assistant and always-on agents**: tasks, with starting, answering and stopping their agents,
+    what the other agents found, and a chat with each. Nothing runs or is allowed from a phone
+    while the background runner is off and Herdr is closed: a chat message waits.
+  - **Plans**: how much of each account's limits is used, and when they reset.
   - **Starting an agent**: those of the + menu and your presets, in the workspace's folder, a
     project or a worktree, with a task and, if you like, another model or effort. It gets the
     same instructions and account as one you start here, and stands in Agents under its
@@ -943,8 +951,8 @@ ours at the end, after Privacy:
     What phones did lists the last 100 things and, for 30 days, every agent a phone started,
     every setting it changed, every file with a lock it opened and everything it shared; What
     phones looked at says from when to when it looked at files, changes or conversations. Of
-    what was read or written only a card's title or a note's first line is in it; a workspace
-    stands there by its name.
+    what was read or written only a card's or a task's title, a note's first line or what a
+    one-time read asked for is in it; a workspace stands there by its name.
   - **Changing what agents are told takes Face ID**, and counts only while the text the
     phone showed still stands there. What stood there before is kept for 30 days, so the
     phone can put it back. Each phone has a switch to stop asking for Face ID, in the
