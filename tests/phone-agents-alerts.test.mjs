@@ -44,7 +44,7 @@ async function world(o = {}, { here = HERE } = {}) {
     m = w.start();
     a = new Alerts({ file: `${m.dir}/alerts.json`, home: w.h, reads: m.reads, lives: { asks: async () => ({ mark: 1, s: `s-${w.question}`, q: { id: w.question, kind: "permission", title: "Bash command", text: "npm test\n\nDo you want to proceed?", cut: false, held: false, submit: false, options: [1, 2].map((n) => ({ n, label: n === 1 ? "Yes" : "No", about: "", picked: n === 1, ticked: null, lasting: false, own: false })) } }) }, phones: () => m.phones, refuses: () => null, sender, always: m.tasks.from, now: () => Date.now() + w.late, log: (...x) => m.logs.push(x.join(" ")), times: { gather: 60, more: 20, asks: 20, slept: 1e9, again: 100 } });
     a.start(); a.set(true);
-    beat = setInterval(() => { m.reads.look(); a.look(); }, 40);
+    beat = setInterval(() => { m.reads.look(); if (!w.blind) a.look(); }, 40);
   };
   const stop = async () => { clearInterval(beat); await a.stop(); await m.end(); };
   start();
@@ -277,6 +277,18 @@ on("a result that's dealt with within the minute doesn't ring again as done; one
   a.works(); await wait(150); a.rests(); // told more in its terminal: the task says nothing of that
   await minute(w);
   assert.deepEqual([w.rings().length, kindsOf(w.last())], [3, ["agents", "done"]]);
+}, {}, NOASK);
+
+on("a result found because its agent stopped, and dealt with before the files are looked at again, goes away, too", async (w) => {
+  const a = worker(w);
+  a.works(); await wait(150);
+  w.blind = true; // no look at the files in between: only the engine tells
+  a.says("needs", "result"); a.rests();
+  await until(() => w.rings().length === 1, 5000);
+  a.says("away", null, 1, { from: "needs/result" });
+  w.blind = false;
+  await until(() => w.last().list.length === 0, 5000);
+  assert.equal(w.rings().length, 1);
 }, {}, NOASK);
 
 on("one that rang as done, before the task said its result, doesn't ring as the task; a session of no task rings as ever", async (w) => {

@@ -228,18 +228,20 @@ export class Alerts {
   // What stands, brought up to now, and written down: true, or false while it can't be told.
   refresh() { return this.gathering ??= this.gather().finally(() => { this.gathering = null; }); }
   async gather() {
-    let found = null, gaps;
+    let found = null, gaps, agents = null;
     for (let i = 0; i < 2; i++) {
       gaps = this.gaps; // one that comes while this is at it counts for the next one, too
       await this.reads.sessionsNow();
       if (this.on) await this.list.know?.(this.reads.gate.look().on);
       found = this.on ? this.found() : null;
+      agents = this.agentsNow(); // as they were for this look, with nothing to wait for in between
       if (!found) { this.unknown(); return false; }
       const busy = found.items.map((x) => this.read(x)).filter(Boolean);
       if (i || !busy.length) break;
       await Promise.all(busy);
     }
     this.recheck = null;
+    this.agents = agents;
     this.first = found.again === null ? null : { at: found.again, set: this.now() };
     const keys = new Set(found.items.map((x) => x.key));
     for (const [key, w] of this.words) if (!keys.has(key)) { w.end(); this.words.delete(key); }
@@ -266,6 +268,9 @@ export class Alerts {
     if (was !== JSON.stringify(items.map((x) => [x.k, x.v]))) this.nudge();
     return true;
   }
+
+  // What the always-on agents' files say, in short (alertitems.js stamp()), or null while no phone gets it.
+  agentsNow(now = this.reads.gate.look()) { return (Object.values(this.s.phones).some((p) => this.isOn(p) && gets(p, "agents")) && this.list.stamp?.(now.on, this.now())) || null; }
 
   // All that waits, as it's known at this moment: { items, unread, again } (alertitems.js), or null while it isn't.
   found() {
@@ -485,8 +490,10 @@ export class Alerts {
       // What no watch tells of: a workspace was switched, something was closed in the Mac's bell or put away there, an always-on agent's file is another one, a phone may have alerts again.
       const stamp = (f) => { try { const s = fs.statSync(`${this.home}/${f}`); return `${s.ino} ${s.size} ${s.mtimeMs}`; } catch { return null; } };
       const bell = [stamp(NOTIF_FILE), stamp(LOG_FILE)];
-      const now = this.reads.gate.look(), agents = Object.values(this.s.phones).some((p) => this.isOn(p) && gets(p, "agents")) ? this.list.stamp?.(now.on, this.now()) : null, text = JSON.stringify([bell, agents, now.on.map((w) => w.id), Object.keys(this.s.phones).filter((id) => this.lets(id))]);
-      if (now.sure && text !== this.seen) { this.seen = text; this.changed(); }
+      const now = this.reads.gate.look(), text = JSON.stringify([bell, now.on.map((w) => w.id), Object.keys(this.s.phones).filter((id) => this.lets(id))]);
+      // The agents are held against what was last gone by, not against the last look here: something else may have had a new result found and rung in
+      // between, and once that's dealt with they are as they were at that look.
+      if (now.sure && (text !== this.seen || this.agentsNow(now) !== this.agents)) { this.seen = text; this.changed(); }
     }
   }
   lookOff() {
