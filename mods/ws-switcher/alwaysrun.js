@@ -26,11 +26,11 @@ import {
   turnsLeft, turnsToday, useTurns, recordAttempt, recordFailure, recordWaiting, recordBehind, recordSkipped, recordOk, reviewPrompt, blockerOf, DUE_WITHIN_MIN,
   pinSource, checkLockPath, CHECK_STALE_S, utf8Length, runsChecks,
   chatPath, chatInDir, chatLockPath, emptyChat, parseChat, serializeChat, chatBelongs, chatRequest, takeRequest, nextRequest, startAnswer, giveAnswer, mayAnswer, turnsTold,
-  chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
+  chatPrompt, parseChatOutput, citedRefs, coverageGaps, pendingEvents, markDelivered, markQuiet, liveNow, tasksNow, noticeOf, summaryDue, summaryWhen, daySummary, noteSummary, dayEvidence, dayKey,
   localIso, SUPPORTED_PROVIDERS, ACCOUNT_PROVIDERS, PROVIDER_NAMES, engineArgv, engineSchema, engineNote, strictSchema, parseEngineOutput,
   positionOwner, ownPosition, pickOf,
 } from "./alwaysfacts.js";
-import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage,
+import { MESSAGE_SEEN, OPEN_MAX, numbered, notGone, whereOf, openForCheck, askedOf, openCount, taskSchema, taskPrompt, validateTasks, applyTasks, noteBatch, finishPage, fromStart,
   toFindings, placesFor, folderOf, offSpaces, leaveSpaces, taskEvents } from "./assistfacts.js";
 import { AssistFiles } from "./assistfiles.js";
 import { Costs } from "./costs.js";
@@ -129,11 +129,6 @@ export function mergedWatch(a, sid, now) {
     alert: { ...ws[0].alert, dueWithin: Math.max(...ws.map((w) => w.alert?.dueWithin ?? DUE_WITHIN_MIN)) },
     until: untils.some((u) => !u) ? null : untils.sort().at(-1), hours: ws[0].hours, ids: ws.map((w) => w.id) };
 }
-// Whether a source has an active watch in its hours now (each watch's own hours).
-// Whether the assistant's tasks may be told now.
-const tasksNow = (a, now) => { const l = a.watches ?? [], on = l.filter((w) => watchState(w, now) === "active"), of = on.length ? on : l; return !of.length || of.some((w) => inHours(w.hours, now)); };
-const liveNow = (a, sid, now) => (a.watches ?? []).some((w) => (w.sources ?? []).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
-
 // What a failed turn's program said itself: its error result, or what it printed when that isn't JSON. Never the model's
 // words or the prompt's, which can say "usage limit" too.
 function ownSaid(r) {
@@ -475,7 +470,8 @@ export class AlwaysRunner {
           const inBaseline = Boolean(st.baseline?.[sid]) || (cursor === null && !(st.checks?.[sid]?.lastOk));
           if (inBaseline) {
             const touched = new Set([...ops.map((o) => o.key), ...raised.raised]);
-            s2 = markDelivered(s2, pendingEvents(again.a, s2, now).filter((e) => e.kind === "finding" && touched.has(e.id)).map((e) => e.key), now);
+            s2 = markQuiet(s2, pendingEvents(again.a, s2, now).filter((e) => e.kind === "finding" && touched.has(e.id)).map((e) => e.key), now);
+            if (batch) s2 = { ...s2, ...fromStart(s2, (await this.files.tasks(again.a)).file, sid, keep.map((it) => it.id), now) };
             const b = { ...(s2.baseline ?? {}) };
             if (more) b[sid] = true; else delete b[sid];
             s2 = { ...s2, baseline: b };
@@ -793,7 +789,7 @@ export class AlwaysRunner {
         if (!a || a.mode !== a0.mode || a.paused) return st;
         if (quiet) {
           const { file } = await this.files.tasks(a), l = file.corrupt ? [] : taskEvents(file, st.delivered);
-          const next = l.length ? markDelivered(st, l.map((e) => e.key), now) : st;
+          const next = markQuiet(st, l.map((e) => e.key), now);
           // Its first message comes on the first morning after its trial.
           return dayDue(a, st, who, now) === "morning" ? noteSummary(next, "morning", now) : next;
         }

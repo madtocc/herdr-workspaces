@@ -5,10 +5,11 @@
 //   plan()  what one phone is sent now: a ring, a state (silent), or nothing.
 //   sent()  only once Google took it. A plan that wasn't sent changes nothing, so the next one rings for the same.
 //
-// An item is { key, kind, what, is, ws, place, name, since, to, turn, sign, count?, ask?, qs?, anew? }. Its `k` says whose alert it is,
+// An item is { key, kind, what, is, ws, place, name, since, to, turn, sign, count?, ask?, qs?, anew?, title?, rests? }. Its `k` says whose alert it is,
 // its `v` which question, round or failure. A phone rings once for each pair. qs: a spec's questions, each as a hash: it's new
 // when one is among them that wasn't there before, never for one that was answered. null: they can't be read. anew: when a Not now
-// on it ended because it changed: it's new if it was marked before that.
+// on it ended because it changed: it's new if it was marked before that. rests: it doesn't begin to ring now, and stands only on a phone
+// where it rang (an agent's hours are over).
 //
 //   Mark   { v, is, sign, turn, since, seen, gone, kind?, w?, n?, qs?, answered?, unseen? }: seen: when this v began. gone: when it was
 //          first missed, or null. w: whose it is, as a hash. n: its count. qs: the questions it had. unseen: it was missed at the first look
@@ -22,10 +23,14 @@ import { short } from "./alertseal.js";
 const MINUTE = 60000;
 export const BACK = 2 * MINUTE;     // back within this: it's the same
 // A run that failed stays the same one however late it's back: while the background runner is off, an older list is read, and
-// all it says of old failures would ring again. The bell keeps a failure for seven days.
+// all it says of old failures would ring again. The bell keeps a failure for seven days. The same for what an always-on agent found:
+// its file says by its sign what is another one, and one that couldn't be read for a while isn't.
 const RAN = 8 * 24 * 60 * MINUTE;
 const ASKED = 50;                   // how many of a spec's questions a mark remembers
-const backFor = (kind) => (kind === "runs" ? RAN : BACK);
+export const isLasting = (kind) => kind === "runs" || kind === "agents";
+const backFor = (kind) => (isLasting(kind) ? RAN : BACK);
+// Whether a phone gets this kind. One that never said a word of "agents" is an older app, which couldn't show it.
+export const gets = (phone, kind) => (kind === "agents" ? phone.kinds?.agents === true : phone.kinds?.[kind] !== false);
 const FLICKER = 10000;              // gone for less than this: nobody ended a turn and began another one in it
 const FEW = 3;                      // more than these within a minute ring as one, with their number
 const AFTER = 9 * MINUTE;           // a ring lives for ten minutes at Google, so a state follows before that
@@ -68,7 +73,7 @@ export function mark(marks, items, now, answered = new Set(), blind = false, unr
       const seen = Math.max(now, (old?.seen ?? 0) + 1); // the counter: never the same for one key, also when the clock went back
       next[k] = { v: short(JSON.stringify([item.key, item.is, sign, turn, seen]), 8), is: item.is, sign, turn, since, seen, gone: null };
     } else { const { unseen: _was, ...rest } = m; next[k] = { ...rest, sign: sign ?? m.sign, turn, since, gone: null }; }
-    if (item.kind === "specs" || item.kind === "runs") Object.assign(next[k], { kind: item.kind, w: whose(item.ws), ...(item.count && { n: item.count }) });
+    if (item.kind === "specs" || isLasting(item.kind)) Object.assign(next[k], { kind: item.kind, w: whose(item.ws), ...(item.count && { n: item.count }) });
     if (item.qs !== undefined) {
       const had = m?.qs ?? [], qs = item.qs && item.qs.slice(0, ASKED);
       next[k].qs = qs ? [...had.filter((q) => !qs.includes(q)), ...qs].slice(-ASKED) : m?.qs ?? null;
@@ -118,8 +123,8 @@ export function plan(phone, items, { now, away, held: dark = [] }) {
   const none = { send: null, c: null, list: [], n: 0, many: false, rungs: {}, again: null, also: [], rest: [] };
   if (!phone.fid || !phone.key || phone.may !== true) return none;
   const off = new Set((phone.off ?? []).map(fold)), rung = phone.rung ?? {}, hush = phone.hush ?? {};
-  const mine = items.filter((x) => !off.has(fold(x.ws)) && phone.kinds?.[x.kind] !== false);
-  const offs = new Set([...off].map(whose)), kept = dark.filter((x) => !offs.has(x.w) && phone.kinds?.[x.kind] !== false);
+  const mine = items.filter((x) => !off.has(fold(x.ws)) && gets(phone, x.kind) && (!x.rests || rung[x.k] === x.v));
+  const offs = new Set([...off].map(whose)), kept = dark.filter((x) => !offs.has(x.w) && gets(phone, x.kind));
 
   const fresh = phone.quiet && away !== true ? [] : mine.filter((x) => rung[x.k] !== x.v);
   const held = fresh.length > 0 && within(phone.manyAt, now, MINUTE);

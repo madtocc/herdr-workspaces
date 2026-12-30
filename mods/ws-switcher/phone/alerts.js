@@ -10,7 +10,7 @@
 
 import fs from "node:fs";
 import { AlertBook } from "./alertbook.js";
-import { mark, tidy, plan, sent, counted, rungAll, nextC, whose } from "./alertfacts.js";
+import { mark, tidy, plan, sent, counted, rungAll, nextC, whose, isLasting, gets } from "./alertfacts.js";
 import { AlertItems } from "./alertitems.js";
 import { AlertDesk, heldBack } from "./alertdesk.js";
 import { newKey, seal, body, testBody, wordsOf, trustWords, short } from "./alertseal.js";
@@ -37,6 +37,7 @@ const SILENT = 5 * 60000;  // Google without an answer for this long is a troubl
 // The sender's words that a phone hears as another one.
 const HEARD = { keychain: "key", project: "denied", api: "denied" };
 const KINDS = ["asks", "specs", "runs", "done"];
+const ALL = [...KINDS, "agents"]; // an older app sends the four, and gets none of the fifth
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const within = (promise, ms, late = null) => { let t; return Promise.race([promise, new Promise((done) => { t = setTimeout(done, ms, late); })]).finally(() => clearTimeout(t)); };
@@ -56,18 +57,18 @@ function fieldsOf(a) {
   if (![a.fresh, a.quiet, a.bare, a.may].every(isBool) || !(a.held === null || isBool(a.held))) throw bad("a switch");
   if (!(a.slowed === null || (Number.isSafeInteger(a.slowed) && a.slowed >= 0))) throw bad("slowed");
   const k = a.kinds;
-  if (!k || typeof k !== "object" || Object.keys(k).length !== KINDS.length || !KINDS.every((n) => Object.hasOwn(k, n) && isBool(k[n]))) throw bad("the kinds");
+  if (!k || typeof k !== "object" || !Object.keys(k).every((n) => ALL.includes(n)) || !KINDS.every((n) => Object.hasOwn(k, n)) || !Object.values(k).every(isBool)) throw bad("the kinds");
   if (!Array.isArray(a.off) || a.off.length > 500 || !a.off.every((x) => typeof x === "string" && x.length <= 200)) throw bad("the workspaces");
-  return { fid: a.fid, kinds: Object.fromEntries(KINDS.map((n) => [n, k[n]])), off: [...new Set(a.off)], quiet: a.quiet, bare: a.bare, may: a.may, held: a.held, slowed: a.slowed };
+  return { fid: a.fid, kinds: Object.fromEntries(ALL.filter((n) => Object.hasOwn(k, n)).map((n) => [n, k[n]])), off: [...new Set(a.off)], quiet: a.quiet, bare: a.bare, may: a.may, held: a.held, slowed: a.slowed };
 }
 
 export class Alerts {
   // file: alerts.json. home, own, google: what alertsend.js takes. reads, lives: reads.js and live.js. phones(): the list.
   // refuses(id): why nothing may go to that phone, or null (worker.js, bars()). linesOf(id): its open lines. list: what waits
-  // (alertitems.js). desk: desk.js. times: for a test.
-  constructor({ file, home, own = false, google = null, reads, lives, phones, refuses, linesOf = () => [], list = null, desk, now = Date.now, log = () => {}, times = {}, sender = null }) {
+  // (alertitems.js), and always what it asks for the always-on agents (alwaysreads.js). desk: desk.js. times: for a test.
+  constructor({ file, home, own = false, google = null, reads, lives, phones, refuses, linesOf = () => [], always = null, list = null, desk, now = Date.now, log = () => {}, times = {}, sender = null }) {
     Object.assign(this, { home, reads, lives, phones, refuses, linesOf, now, log });
-    this.list = list ?? new AlertItems({ reads });
+    this.list = list ?? new AlertItems({ reads, always });
     this.desk = new AlertDesk({ ...(desk && { desk }), now, log });
     this.times = { gather: GATHER, reading: READING, more: MORE, hold: HOLD, last: LAST, sweep: SWEEP, patience: PATIENCE, again: AGAIN, asks: ASKS, slept: SLEPT, settle: SETTLE, ...times };
     this.sender = sender ?? new Sender({ home, own, google, now, log });
@@ -231,6 +232,7 @@ export class Alerts {
     for (let i = 0; i < 2; i++) {
       gaps = this.gaps; // one that comes while this is at it counts for the next one, too
       await this.reads.sessionsNow();
+      if (this.on) await this.list.know?.(this.reads.gate.look().on);
       found = this.on ? this.found() : null;
       if (!found) { this.unknown(); return false; }
       const busy = found.items.map((x) => this.read(x)).filter(Boolean);
@@ -244,8 +246,8 @@ export class Alerts {
     const all = found.items.map((x) => { const ask = this.words.get(x.key)?.ask ?? null; return asksOf(x) ? { ...x, sign: ask?.q ?? null, ...(ask && { ask }) } : x; });
     // What's put away is marked too: brought back it isn't new, and a phone that got it new hasn't rung for it.
     const put = new Set((found.hidden ?? []).map((x) => x.key));
-    // A run's mark is kept for days, but not over its workspace being switched off: on again, what waits there is new.
-    const ons = new Set(this.reads.gate.look().on.map((w) => whose(w.id))), known = Object.fromEntries(Object.entries(this.s.marks).filter(([, m]) => m.kind !== "runs" || ons.has(m.w)));
+    // A run's or an always-on agent's mark is kept for days, but not over its workspace being switched off: on again, what waits there is new.
+    const ons = new Set(this.reads.gate.look().on.map((w) => whose(w.id))), known = Object.fromEntries(Object.entries(this.s.marks).filter(([, m]) => !isLasting(m.kind) || ons.has(m.w)));
     const marked = mark(known, [...all, ...(found.hidden ?? [])], this.now(), this.answered, this.marked !== this.gaps, found.unread), { marks, held = [] } = marked, was = JSON.stringify(this.items.map((x) => [x.k, x.v]));
     const items = marked.items.filter((x) => !put.has(x.key)), away = marked.items.filter((x) => put.has(x.key));
     if (this.guarded) this.marked = gaps; // else nobody hears what comes after this look
@@ -479,10 +481,10 @@ export class Alerts {
     if (this.first && this.over(this.first)) { this.first = null; this.changed(); }
     if (this.over(this.files)) {
       this.files = { at: this.now() + this.times.again, set: this.now() };
-      // What no watch tells of: a workspace was switched, something was closed in the Mac's bell or put away there, a phone may have alerts again.
+      // What no watch tells of: a workspace was switched, something was closed in the Mac's bell or put away there, an always-on agent's file is another one, a phone may have alerts again.
       const stamp = (f) => { try { const s = fs.statSync(`${this.home}/${f}`); return `${s.ino} ${s.size} ${s.mtimeMs}`; } catch { return null; } };
       const bell = [stamp(NOTIF_FILE), stamp(LOG_FILE)];
-      const now = this.reads.gate.look(), text = JSON.stringify([bell, now.on.map((w) => w.id), Object.keys(this.s.phones).filter((id) => this.lets(id))]);
+      const now = this.reads.gate.look(), agents = Object.values(this.s.phones).some((p) => this.isOn(p) && gets(p, "agents")) ? this.list.stamp?.(now.on, this.now()) : null, text = JSON.stringify([bell, agents, now.on.map((w) => w.id), Object.keys(this.s.phones).filter((id) => this.lets(id))]);
       if (now.sure && text !== this.seen) { this.seen = text; this.changed(); }
     }
   }
@@ -521,7 +523,7 @@ export class Alerts {
   heard() { const { state, why } = this.is(); return { state, why: why && (HEARD[why] ?? why) }; }
 
   async answer(phone, { since }, on) {
-    const id = phone.id, none = { n: 0, ...this.heard(), google: null, mine: null, last: null, refused: null, stands: null };
+    const id = phone.id, none = { n: 0, ...this.heard(), all: ALL, google: null, mine: null, last: null, refused: null, stands: null };
     if (["off", "setup"].includes(none.state)) return none;
     const google = await this.values();
     const sure = await this.refresh().catch(() => false);
@@ -551,11 +553,11 @@ export class Alerts {
   }
 
   async here(phone, a) {
-    const id = phone.id, set = fieldsOf(a), not = (is) => ({ is, key: null });
+    const id = phone.id, set = fieldsOf(a), kept = (p) => (Object.hasOwn(set.kinds, "agents") || typeof p?.kinds?.agents !== "boolean" ? set : { ...set, kinds: { ...set.kinds, agents: p.kinds.agents } }), not = (is) => ({ is, key: null });
     if (!this.load()) throw no("failed", "alerts.json can't be read");
     const { state } = this.is();
     if (state === "off" || state === "setup") return not(state);
-    const more = (p) => Boolean(p?.key) && (KINDS.some((n) => set.kinds[n] && p.kinds?.[n] === false) || (p.off ?? []).some((w) => !set.off.includes(w)));
+    const more = (p) => Boolean(p?.key) && (ALL.some((n) => set.kinds[n] && !gets(p, n)) || (p.off ?? []).some((w) => !set.off.includes(w)));
     const name = this.nameOf(await this.values()), known = a.fresh || more(this.s.phones[id]) ? await this.refresh().catch(() => false) : true;
     if (!this.on) return not("off");
     if (!this.knows(id)) throw no("removed");
@@ -564,12 +566,12 @@ export class Alerts {
     if (a.fresh) {
       // Whatever waits counts as rung: the person has the phone in their hand.
       key = newKey();
-      p = { ...rungAll({ last: null, burst: was?.burst ?? null }, this.items), ...set, key, project: name, refused: null, ...(!known ? { later: true } : this.dark.length && { later: this.dark }) };
+      p = { ...rungAll({ last: null, burst: was?.burst ?? null }, this.items), ...kept(was), key, project: name, refused: null, ...(!known ? { later: true } : this.dark.length && { later: this.dark }) };
       for (const m of [this.due, this.waits, this.asking, this.given, this.guests]) m.delete(id);
     } else {
       if (!was?.key || (was.project && name && was.project !== name)) return not("fresh");
       if (was.bare !== set.bare) this.given.delete(id);
-      p = { ...was, ...set, project: was.project ?? name, refused: null, ...(was.bare !== set.bare && { stood: "-" }) }; // each entry looks different now
+      p = { ...was, ...kept(was), project: was.project ?? name, refused: null, ...(was.bare !== set.bare && { stood: "-" }) }; // each entry looks different now
       if (more(was)) p = this.shown(was, p);
     }
     this.put(id, p);
@@ -580,7 +582,7 @@ export class Alerts {
 
   // A kind or a workspace was turned on on the phone itself: what waits there counts as rung, the person is in the app.
   shown(was, p) {
-    const all = (x) => plan({ ...x, fid: "-", key: "-", may: true }, this.items, { now: this.now(), away: false }).list, had = new Set(all(was).map((x) => x.k));
+    const items = this.items.map(({ rests: _rests, ...x }) => x), all = (x) => plan({ ...x, fid: "-", key: "-", may: true }, items, { now: this.now(), away: false }).list, had = new Set(all(was).map((x) => x.k));
     return { ...counted(p, all(p).filter((x) => !had.has(x.k))), ...(p.later !== true && this.dark.length && { later: [...new Set([...(p.later ?? []), ...this.dark])] }) };
   }
 

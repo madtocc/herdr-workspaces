@@ -60,6 +60,7 @@ import { Tasks } from "./tasks.js";
 import { AlwaysChat } from "./alwayschat.js";
 import { AgentNumbers } from "./numbers.js";
 import { Compacts } from "./compact.js";
+import { Plans } from "./plans.js";
 import { SliceBack } from "./sliceback.js";
 import { signedBy } from "./startsig.js";
 import { Outages, EVERY } from "./around.js";
@@ -170,11 +171,12 @@ export class Worker {
     this.tasks = new Tasks({ reads: this.reads, does: this.does, starts: this.starts, home: this.reads.home, log: this.d.log, ...d.tasks });
     this.chats = new AlwaysChat({ reads: this.reads, does: this.does, tasks: this.tasks, home: this.reads.home });
     this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
+    this.plans = new Plans({ reads: this.reads, home: this.reads.home, dir: d.dir, now: this.d.now, log: this.d.log, ...d.plans });
     this.compacts = new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });
     this.reads.board.startingOf = (ws, name) => this.cardStarts.starting(ws, name);
     this.reads.board.owed = (ws, name) => this.owes.on(ws, name);
-    this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), now: this.d.now, log: this.d.log, ...(d.desk ? { desk: d.desk } : {}), ...d.alerts });
+    this.alerts = new Alerts({ file: this.book.file("alerts.json"), home: this.reads.papers.home, own: d.own, google: d.google, reads: this.reads, lives: this.lives, phones: () => this.book.phones(), refuses: (id) => this.bars(id), linesOf: (id) => this.lines.get(id), always: this.tasks.from, now: this.d.now, log: this.d.log, ...(d.desk ? { desk: d.desk } : {}), ...d.alerts });
     this.left = new Left({ dir: d.dir, log: this.d.log, ...d.left });
     this.quit = null;         // set once it has to end: the exit code
   }
@@ -237,6 +239,7 @@ export class Worker {
     this.did.stop();
     this.looked.stop();
     const alerts = this.alerts.stop(why === "off");
+    this.plans.stop();
     this.settings.stop();
     this.starting.stop();
     this.newWs.stop();
@@ -308,6 +311,7 @@ export class Worker {
     this.backs.look(rest);
     this.agentNumbers.look();
     this.tasks.look();
+    this.plans.look();
     this.alerts.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.wantsAwake);
     this.writeState();

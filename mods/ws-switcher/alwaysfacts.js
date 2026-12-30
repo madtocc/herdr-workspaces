@@ -1693,6 +1693,17 @@ export function markDelivered(st, keys, now = Date.now()) {
   const kept = Object.entries(d).sort((x, y) => y[1] - x[1]).slice(0, DELIVERED_KEEP);
   return { ...st, delivered: Object.fromEntries(kept) };
 }
+// The same for what was there from the start (a first reading, a trial, tasks that became findings again): quiet keeps apart what
+// nobody was told of, or a phone that has alerts of its own couldn't tell it from what the Mac did tell.
+export function markQuiet(st, keys, now = Date.now()) {
+  if (!arr(keys).length) return st;
+  const { delivered } = markDelivered({ delivered: st.quiet }, keys, now);
+  return { ...markDelivered(st, keys, now), quiet: delivered };
+}
+// Whether what a source brought may be told now: a watch on it is active, and in its hours (each watch's own).
+export const liveNow = (a, sid, now) => arr(a?.watches).some((w) => arr(w.sources).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
+// Whether the assistant's tasks may be told now: in the hours of any of its watches, its last ones' when none is on.
+export const tasksNow = (a, now) => { const l = arr(a?.watches), on = l.filter((w) => watchState(w, now) === "active"), of = on.length ? on : l; return !of.length || of.some((w) => inHours(w.hours, now)); };
 // One notice for an agent's events (and a summary due with them). The desktop sees no message text unless the person
 // turned previews on: only the agent's name and how many things.
 export function noticeOf(a, events, { preview = false, summary = null } = {}) {

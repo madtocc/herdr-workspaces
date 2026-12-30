@@ -8,7 +8,7 @@
 import { FRESH, clock, dateWords, daysAgo, whenWords } from "./phonefacts.js";
 
 export const DID = "What phones did";
-export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. Of what was read or written, only a card's title or a note's first line is ever in it. A workspace stands there by its name.";
+export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. Of what was read or written, only a card's or a task's title, a note's first line or what a one-time read asked for is ever in it. A workspace stands there by its name.";
 export const DID_STEP = 20; // lines at first, and with each "Show 20 more"
 export const DID_MOST = 100; // lines at once; after that "Older" puts the next ones in their place, because a render has 50 ms
 export const LOOKED = "What phones looked at";
@@ -249,7 +249,7 @@ export function allowedText(raw, sum) {
 export function thingWords(e, face, whole = false) {
   const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e)
     : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : e.what === "auto" ? autoWords(e) : otherWords(e);
-  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went|ran)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone", ran: "run" })[w])}` : s;
+  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went|ran|wrote)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone", ran: "run", wrote: "written" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.
 const forAll = (e) => (e.what === "auto" && e.for === "all") || e.what === "setting" && (e.for === "all" || e.on === "face" || (e.on === "back" && e.how === "guide"));

@@ -164,14 +164,7 @@ export class Accounts {
     r.pid = child.pid ?? null;
     this.keep();
   }
-  // What cli.js needs to find claude and gh, and claude its own sign-in. launchd's PATH is bare, so it's the person's.
-  env() {
-    let own = "";
-    try { own = fs.readFileSync(`${this.dir}/path`, "utf8").trim(); } catch {}
-    const env = { HOME: this.home, PATH: `${own || `/opt/homebrew/bin:/usr/local/bin:${this.home}/.local/bin`}:/usr/bin:/bin:/usr/sbin:/sbin` };
-    for (const k of ["USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"]) if (process.env[k]) env[k] = process.env[k];
-    return env;
-  }
+  env() { return programEnv(this.home, this.dir); }
 
   // Its process ended. code: null when that isn't known, because another program had begun it.
   async over(r, code = null) {
@@ -268,5 +261,13 @@ export class Accounts {
   changed(ws) { try { this.onChange(ws); } catch (e) { this.log("a check of an account:", e?.code ?? e?.name); } }
 }
 
+// What the CLIs need to find claude and gh, and claude its own sign-in. launchd's PATH is bare, so it's the person's.
+export function programEnv(home, dir) {
+  let own = "";
+  try { own = fs.readFileSync(`${dir}/path`, "utf8").trim(); } catch {}
+  const env = { HOME: home, PATH: `${own || `/opt/homebrew/bin:/usr/local/bin:${home}/.local/bin`}:/usr/bin:/bin:/usr/sbin:/sbin` };
+  for (const k of ["USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"]) if (process.env[k]) env[k] = process.env[k];
+  return env;
+}
 const args = (r) => ["check", "--ws", r.ws, "--connection", r.account];
 const runs = (file) => { try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; } };

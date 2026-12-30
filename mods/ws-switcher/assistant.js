@@ -48,7 +48,7 @@
 //
 // Each answers { task, rev } (the task's new one), or { ok: false, stale: true, error } when the task, or who the assistant
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
-import { plainId, DAILY_TURNS, turnsToday, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered, summaryFits } from "./alwaysfacts.js";
+import { plainId, DAILY_TURNS, turnsToday, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markQuiet, summaryFits } from "./alwaysfacts.js";
 import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, TASK_DOES, TASK_BACK, move, change,
   place, putRow, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, seenRow, replyAs, morningAt } from "./assistfacts.js";
 
@@ -472,7 +472,7 @@ export class Assistant {
     const st = (a.sources ?? []).reduce((s, src) => finishPage(s, file, src), st0);
     const next = toFindings(file, st, { bodies: await this.files.bodies(a, Object.values(file.tasks)) });
     // What was only a task is on its page already: no notice tells it again.
-    const known = markDelivered(next, pendingEvents(a, next).filter((e) => e.kind === "finding" && !st0.findings?.[e.id]).map((e) => e.key));
+    const known = markQuiet(next, pendingEvents(a, next).filter((e) => e.kind === "finding" && !st0.findings?.[e.id]).map((e) => e.key));
     return () => this.files.writeTextFile(path, serializeState(known), text);
   }
   async aside(path) {

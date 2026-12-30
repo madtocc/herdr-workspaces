@@ -8,7 +8,7 @@
 import crypto from "node:crypto";
 import { agentsPath, parseAgentsFile, statePath, parseState } from "../alwaysfacts.js";
 import { assistantPath, parseAssistant, tasksPath, parseTasks, emptyTasks, bodyPath, parseBody } from "../assistfacts.js";
-import { tasksOf, taskOf, agentOf, rowOf, groupsOf, wantsBody, lit, darkOf, placesOf } from "../alwaysphone.js";
+import { tasksOf, taskOf, agentOf, rowOf, groupsOf, wantsBody, lit, darkOf, placesOf, ringsFor } from "../alwaysphone.js";
 import { placeKey } from "./fence.js";
 
 const AGAIN = 60000; // how often it is looked whose the folders are while a phone follows
@@ -107,6 +107,30 @@ export class AlwaysReads {
     const a = this.agents(ws).agents.find((x) => x.id === id && x.gen === gen);
     return a ? this.agentIn({ ...a, ws }) : null;
   }
+
+  // --- what rings ---
+
+  // Every agent of these workspaces that may need the person: [{ a, file }], file being the assistant's tasks, else null. While nobody can
+  // say which one is the assistant, one that has tasks is left out.
+  keepers(on) {
+    const its = this.assistant();
+    return on.flatMap((d) => this.agents(d.id).agents.filter((a) => a.mode === "live" && !a.paused).flatMap((a0) => {
+      const a = { ...a0, ws: d.id };
+      if (its.corrupt) return Object.keys(this.tasks(a).tasks).length ? [] : [{ a, file: null }];
+      return [{ a, file: its.agent === a.id && its.ws === a.ws && its.gen === a.gen ? this.tasks(a) : null }];
+    }));
+  }
+  // [{ a, ...one of alwaysphone.js ringsFor() }]. now: ms.
+  rings(on, now) {
+    const w = { ...this.world(), now };
+    return this.keepers(on).flatMap(({ a, file }) => ringsFor(a, this.state(a), file, w).map((x) => ({ a, ...x })));
+  }
+  // The folders whose workspace isn't known yet, so that what's about them stays on the Mac until it is.
+  unknown(on) {
+    const { strays } = this.reads.homes;
+    return !strays ? [] : [...new Set(this.keepers(on).flatMap(({ a, file }) => [...(a.sources ?? []).map((s) => s.folder), ...Object.values(file?.tasks ?? {}).map((r) => r.project)]))].filter((f) => typeof f === "string" && f.startsWith("/") && !strays.has(f));
+  }
+  async know(on) { const l = this.unknown(on); if (l.length) await this.reads.homes.strays.see(l); }
 
   // --- hearing of changes ---
 

@@ -28,6 +28,7 @@ import { TaskStart } from "./taskstart.js";
 import { filesOf, writtenAt, lives } from "./askfiles.js";
 import { sumOf } from "./presses.js";
 import { write } from "./book.js";
+import { masked } from "./does.js";
 import { no as stop } from "./homes.js";
 
 const TRIES = 3;             // of a write whose file moved meanwhile, each with the same rev
@@ -357,4 +358,4 @@ export class Tasks {
   }
 }
 const ended = (s) => (s.is === "in" ? { is: "in" } : s.is === "back" ? no("silent") : s.is === "no" ? no(str(s.why) || "busy", typeof s.said === "string" ? { said: s.said.slice(0, 300) } : {}) : null);
-const short60 = (t) => { const c = [...str(t)]; return c.length > 60 ? `${c.slice(0, 59).join("")}…` : c.join(""); };
+const short60 = (t) => { const c = [...masked(str(t))]; return c.length > 60 ? `${c.slice(0, 59).join("")}…` : c.join(""); };

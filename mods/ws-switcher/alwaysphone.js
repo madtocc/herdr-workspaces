@@ -5,8 +5,8 @@
 // w, what stands around it, made anew for each answer:
 //   { on(ws) -> whether phones may have it, owner(folder) -> the id of the workspace a folder is in, or null, defs: the workspaces that
 //     are on, key(ws, folder) -> the folder's key, goes(terminal) -> { session, made } or null, runner, now }
-import { runsChecks, failingSources, watchState, nextAttempt, agentRow, rowLabel, reportOf, belongsTo, dueReason, refOk, httpsOrigin, redact, turnsToday, DAILY_TURNS, CHAT_TEXT_MAX, CHAT_RUNNING_STALE_MS } from "./alwaysfacts.js";
-import { CHAT, REFS_MAX, GROUP_FIRST, rowsOf, stateWords, nextOf, whoName, whereOf, refKey, isCut, isWriting, canAnswer, showsReply, replyText, answersTo, gapsOf, lookKey, hasFound, lookSays, placesFor, folderOf } from "./assistfacts.js";
+import { runsChecks, failingSources, watchState, nextAttempt, agentRow, rowLabel, reportOf, belongsTo, dueReason, refOk, httpsOrigin, redact, turnsToday, needsYouItems, eventKey, liveNow, tasksNow, DAILY_TURNS, CHAT_TEXT_MAX, CHAT_RUNNING_STALE_MS } from "./alwaysfacts.js";
+import { CHAT, REFS_MAX, GROUP_FIRST, rowsOf, stateWords, nextOf, whoName, whereOf, refKey, isCut, isWriting, canAnswer, showsReply, replyText, answersTo, gapsOf, lookKey, hasFound, lookSays, placesFor, folderOf, taskEvents } from "./assistfacts.js";
 
 export const SHOWN_MAX = 200, LIST_MAX = 50, OVER_MAX = 20;
 const arr = (v) => (Array.isArray(v) ? v : []), str = (v) => (typeof v === "string" ? v : "");
@@ -169,6 +169,22 @@ export function groupsOf(file, w, a, shown = {}) {
   const many = Object.fromEntries(["needs", "suggested", "working", "done"].map((k) => [k, Number.isInteger(shown?.[k]) ? Math.max(1, Math.min(SHOWN_MAX, shown[k])) : GROUP_FIRST]));
   const { needs, suggested, working, done } = rowsOf(lit(file, w, a), { shown: many });
   return { needs, suggested, working, done };
+}
+
+// --- what rings ---
+
+// What of an agent needs the person, for the alerts of a phone (phone/alertitems.js): [{ what: "task" | "finding", id, title, sign, since,
+// rests }]. file: its tasks when it's the assistant, whose report is told by them alone, else null. sign: which question, result or
+// opening it is, as the Mac's own notices tell them apart. rests: outside the agent's hours, so it doesn't begin to ring now. What was
+// there from the start (state.quiet) is none of it, and nothing is of a trial or a paused agent.
+export function ringsFor(a, st, file, w) {
+  const now = w.now;
+  if (a.mode !== "live" || a.paused || st?.corrupt || file?.corrupt) return [];
+  const own = st && belongsTo(a, st) ? st : null, quiet = own?.quiet ?? {}, dark = darkSources(a, w);
+  const one = (what, id, title, sign, since, rests) => ({ what, id, title: redact(title), sign, since: since ?? null, rests });
+  if (file) return taskEvents(lit(file, w, a), quiet).map((e) => one("task", e.id, e.title, e.key, e.at, !tasksNow(a, now)));
+  return !own ? [] : needsYouItems(a, own, { now }).map((x) => own.findings[x.findingId]).filter((f) => !darkFinding(f, a, w, dark) && !quiet[eventKey(f)])
+    .map((f) => one("finding", f.id, f.title, eventKey(f), f.raisedAt ?? f.updated, !liveNow(a, f.source, now)));
 }
 
 // --- the other always-on agents ---

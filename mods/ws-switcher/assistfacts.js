@@ -33,7 +33,7 @@
 //          made: a model was asked for them (assistlearn.js).
 //          ask: what's asked, in the check's own words. start: what the agent of the last Start was told.
 // The group a task is drawn in follows from its state (groupOf) and is never kept.
-import { ROOT, DEFAULT_HOURS, summaryWhen, plainId, redact, statePath, isActive, dayKey, localIso, talkWords, REVIEW_RULES, corruptAside, positionOwner, ownPosition, applyReview, recordSkipped, useTurns } from "./alwaysfacts.js";
+import { ROOT, DEFAULT_HOURS, summaryWhen, plainId, redact, statePath, isActive, dayKey, localIso, talkWords, REVIEW_RULES, corruptAside, positionOwner, ownPosition, applyReview, recordSkipped, useTurns, markQuiet } from "./alwaysfacts.js";
 
 export const ASSIST_V = 1;
 export const OPEN_MAX = 300, DONE_MAX = 500, DONE_DAYS = 14, GONE_MAX = 2000, GONE_DAYS = 90, NEWS_MAX = 100, NEWS_DAYS = 2, REFS_MAX = 8;
@@ -472,7 +472,12 @@ export function finishPage(st0, file, src, now = Date.now()) {
   const page = { items: Object.entries(obj(b.seen) ?? {}).map(([id, revision]) => ({ id, revision })), next: b.next };
   const s = useTurns(recordSkipped(applyReview(st, { source: sid, page, ops: [], now }), sid, b.skipped, now), 1, now);
   if (first && b.more) baseline[sid] = true; else delete baseline[sid];
-  return { ...s, baseline, batch: { ...(s.batch ?? {}), [sid]: b.id } };
+  return { ...s, baseline, ...(first && fromStart(s, file, sid, Object.keys(obj(b.seen) ?? {}), now)), batch: { ...(s.batch ?? {}), [sid]: b.id } };
+}
+// The tasks a page of a source's first reading made (all their messages are in it) never ring on a phone: { quiet }. The Mac tells them.
+export function fromStart(st, file, sid, seen, now = Date.now()) {
+  const its = new Set(seen), rows = Object.entries(file?.tasks ?? {}).filter(([, r]) => arr(r.refs).length && arr(r.refs).every((x) => x.source === sid && its.has(x.id)));
+  return { quiet: markQuiet({ quiet: st.quiet }, taskEvents({ tasks: Object.fromEntries(rows) }).map((e) => e.key), now).quiet ?? {} };
 }
 
 // --- findings and tasks ---

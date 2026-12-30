@@ -30,6 +30,7 @@ import fs from "node:fs";
 import * as A from "../actsigned.js";
 import { verified, unbase64, LONGEST } from "../signfacts.js";
 import { keyOf } from "./book.js";
+import { redact } from "../alwaysfacts.js";
 import { no as stop } from "./homes.js";
 
 const FOR = 300000, AHEAD = 60000;       // how old a message may be, and how far ahead of this Mac's clock
@@ -38,6 +39,11 @@ const WAIT = 10000;                      // ms until the phone hears that it goe
 const ACT = /^[0-9a-f]{16}$/;
 const no = (why, more) => ({ is: "no", why, ...more });
 const later = (p, ms, or) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(r, ms, or); })]).finally(() => clearTimeout(t)); };
+
+// What Settings lists of a press holds no address and nothing that looks like a key, whoever put one into a task's title or a name.
+const ADDRESS = /\b(?:https?:\/\/|www\.)\S+|[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+/g;
+export const masked = (text) => redact(text).replace(ADDRESS, "•••"); // before it's cut: half of one isn't found any more
+const plain = (look) => ({ ...look, ...Object.fromEntries(["on", "item"].filter((k) => typeof look[k] === "string").map((k) => [k, masked(look[k])])) });
 
 export class Does {
   // presses: setting.js's. book: book.js. dir: ~/.herdr/phone. refuses(phone id): why it may not come in, or null. used(number): whether a
@@ -73,7 +79,7 @@ export class Does {
       step: (word) => { x.how.step = word; },
       begin: ({ look, by }) => {
         this.still(x, key);
-        this.presses.begin(x, { was: null, to: x.sum, by, look });
+        this.presses.begin(x, { was: null, to: x.sum, by, look: plain(look) });
       },
     };
     const { is, why, ...more } = (await fn(run)) ?? {};
