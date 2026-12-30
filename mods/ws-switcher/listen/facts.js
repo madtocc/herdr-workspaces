@@ -136,13 +136,16 @@ export function silent(samples, rate) {
   }
   return all === 0 || loud / all < 1 / 3;
 }
+// 5 minutes of an episode take 6 MB at most, so a shorter or longer one as much for each second.
+export const BYTES_PER_SECOND = 6e6 / 300;
 // Why a made file isn't an episode, or null.
-export function soundProblem({ there, seconds, isSilent }, episode) {
+export function soundProblem({ there, seconds, isSilent, bytes = 0 }, episode) {
   if (!there) return "No sound file came back";
   if (!(seconds > 0)) return "The file that came back isn't a sound";
   if (seconds < expectedSeconds(episode) / 2) return `The sound stops too early: ${clock(seconds)} where about ${clock(expectedSeconds(episode))} was due`;
   if (seconds > SECONDS_MAX) return `The sound is longer than ${SECONDS_MAX / 60} minutes: ${clock(seconds)}`;
   if (isSilent) return "The sound that came back is silent";
+  if (bytes > seconds * BYTES_PER_SECOND) return `The sound file is too big for its length: ${(bytes / 1e6).toFixed(1)} MB for ${clock(seconds)}`;
   return null;
 }
 // How long the next script may be after one whose sound was too long, by the pace that voice really had.
@@ -155,14 +158,22 @@ export const keyOf = (id) => (/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-
 export const validVoice = (name) => /^[a-z0-9][a-z0-9-]{0,31}$/.test(String(name ?? ""));
 
 export const BUSY = ["waiting", "writing", "checking", "voices"];
-// What show says of a kept state: only the fields the page draws.
-export function answer(state, { about = "", episode = null, file = null } = {}) {
+// What show says of where an episode stands: only the fields the page draws. state: the job's progress or how it ended,
+// or the episode that's there. old: the spec changed since it was made. remake: how making a new one of a ready episode
+// ended, when it didn't give one. stopped: what's to know after a stop.
+export function answer(state, { about = "", episode = null, file = null, old = false, remake = null, stopped = "" } = {}) {
   const s = state?.state ?? "none";
   const out = { ok: true, about, state: s };
   if (s === "waiting") out.waitsFor = state.waitsFor ?? "another spec";
-  if (s === "ready") Object.assign(out, { seconds: state.seconds, made_at: state.made_at, file, ...(state.note ? { note: state.note } : {}) });
-  if (s === "wrong") out.wrong = state.wrong ?? [];
-  if (s === "failed") Object.assign(out, { why: state.why, todo: state.todo ?? null, kept: Boolean(episode) });
-  if (episode && !BUSY.includes(s)) out.script = episode.turns.map((t) => ({ who: WHO[t.voice], text: t.text }));
+  if (s === "ready") Object.assign(out, { seconds: state.seconds, made_at: state.made_at, file, ...(state.note ? { note: state.note } : {}), ...(old ? { old: true } : {}), ...(remake ? { remake: ended(remake, remake.kept) } : {}) });
+  else Object.assign(out, ended(state, Boolean(episode)));
+  if (stopped) out.stopped = stopped;
+  if (episode && !BUSY.includes(s) && s !== "stopping" && s !== "none") out.script = episode.turns.map((t) => ({ who: WHO[t.voice], text: t.text }));
   return out;
+}
+// Why one that was made didn't end as an episode, in the fields of its state.
+function ended(s, kept) {
+  if (s?.state === "wrong") return { state: "wrong", wrong: s.wrong ?? [] };
+  if (s?.state === "failed") return { state: "failed", why: s.why, todo: s.todo ?? null, kept: Boolean(kept) };
+  return {};
 }

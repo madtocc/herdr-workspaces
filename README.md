@@ -542,10 +542,15 @@ nothing of Specs shows or runs, and agents are told nothing about it.
 Experimental): a proposed or accepted spec's page has **Listen**, which makes an
 episode of a few minutes in two voices, one explaining the spec and one asking
 what a doubtful reviewer would. One agent writes the script, a second checks it
-against the spec, and the line says which step it's at. **Play** opens the episode
-in your Mac's player, and **Read script** shows the words. Nothing is made and
+against the spec, and the line says which step it's at. **Play** plays it right
+there, with pause, 15 seconds back and forward, a bar to jump with and a speed, and
+it goes on while you look at something else: the bottom bar has its pause button and
+its name, which takes you back. **Read script** shows the words. Nothing is made and
 nothing is sent until you press it; beside the button stands where the script
-goes. The voices are made today in Brave, on Google AI Studio with your own
+goes. **Stop** ends one that's being made. When the spec has changed since, the
+line says so before you play it and offers **Make a new one**; the old one can
+still be heard. Turning the switch off deletes nothing, and deleting a spec takes
+its episode with it. The voices are made today in Brave, on Google AI Studio with your own
 account, by an agent that needs Claude in Chrome.
 
 Once it's on, it's still off until you turn it on for a workspace: the workspace
@@ -1619,6 +1624,8 @@ aistudio.google.com in a tab of its own, sends the script there on your Google
 account, has the page save the sound in `~/Downloads` as `Generated Audio <date> -
 <time>.wav` and closes the tab; the sound is made small and kept in
 `~/.herdr/listen/` with the script, and that file goes from Downloads to the Trash.
+Stop (or turning the switch off) ends the two agents at once, gives the browser one
+30 s to close its tab, and keeps what was there before.
 
 The launcher reads `meta.json` and `~/.herdr/settings.jsonc` when it starts an agent
 in a workspace, to list that workspace's secrets by name, note and rules in its

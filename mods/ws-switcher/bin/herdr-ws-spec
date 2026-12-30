@@ -3994,6 +3994,7 @@ function cmdSpecDelete(w, all, id, flags) {
     return its.length ? JSON.stringify(seen, null, 2) + "\n" : null;
   }));
   for (const d of sp.diagrams ?? []) for (const x of ["html", "key"]) step(`${d.name}'s page couldn't be removed`, () => fs.rmSync(`${renderedDir(w)}/${d.render}.${x}`, { force: true }));
+  step("Its episode couldn't be removed", () => forgetEpisode(w, sp.id));
   const marked = [];
   for (const k of all.cards.filter(mine)) {
     const r = writeCard(k.file, (now) => (mine(now) ? { ok: true, card: now.id, fields: { spec: null, deleted_spec: sp.id }, line: `- ${localToday()}: ${W.deletedCardLine(sp.title)}` } : { ok: true }));
@@ -4004,6 +4005,13 @@ function cmdSpecDelete(w, all, id, flags) {
   const message = W.trashedWords(sp.title, tildeOf(where), process.platform === "win32" ? "Recycle Bin" : "Trash");
   out({ ok: true, id: sp.id, title: sp.title, trashed: where, message, cards: marked, decisions: waiting.map((d) => ({ id: d.id, title: d.title })), problems },
     [message, ...(marked.length ? [`${W.wordList(marked)} can't be built any more.`] : []), ...waiting.map((d) => `${d.id} ${d.title} stays in force, and isn't asked about again.`), ...problems].join("\n"));
+}
+// Listen's folder of a spec (~/.herdr/listen): herdr-ws-listen ends what's made or played of it and removes it. A
+// withdrawn spec keeps its own.
+function forgetEpisode(w, id) {
+  if (!fs.existsSync(`${HOME}/.herdr/listen/${w.id}/${id.replace("/", "__")}`)) return;
+  const r = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "herdr-ws-listen"), "forget", id, "--workspace", w.id], { encoding: "utf8", timeout: 20000 });
+  if (r.status !== 0) throw r.error ?? new Error("herdr-ws-listen didn't do it");
 }
 // Only a spec's own folder goes, and only from inside the workspace's specs folder: never what a link leads to.
 function notItsFolder(w, sp, entry) {

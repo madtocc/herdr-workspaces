@@ -213,6 +213,9 @@ hiddenwsfacts.js ws-switcher ws-settings
 # Closing a view shown full size: the tab bar's × asks, the view's full-size copy takes the ask and starts over.
 viewclose.js ws-tabs ws-files ws-changes ws-board ws-notes ws-history ws-worktrees ws-specs
 
+# Listen's player: herdr-ws-listen, a spec's Listen line and the bottom bar read its files by the same rules.
+playfacts.js ws-switcher ws-specs ws-status
+
 # Always-on agents: the switcher's store, the agent's screen, its Agents row and Needs you read the same rules.
 alwaysfacts.js ws-switcher ws-agents ws-inbox ws-always
 # Starting an agent on a card, the board's way, for the assistant's code tasks (the switcher's assistwork.js), with what it reads.
