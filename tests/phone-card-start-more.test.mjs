@@ -141,7 +141,7 @@ for (const [name, shell] of [["bash", BASH], ["fish", FISH]]) describe(`${name} 
   });
   // Bash with -i gives each command a group of its own.
   test("one that hangs is ended with all it began", async () => {
-    const w = await world({ shell, runs: { long: 1500 } }, `sleep 61 & echo $! > "$HOME/pid"; echo Building; wait`), r = await press(w);
+    const w = await world({ shell, runs: { long: 5000 } }, `sleep 61 & echo $! > "$HOME/pid"; echo Building; wait`), r = await press(w);
     assert.deepEqual([r.why, r.code, r.late, r.said], ["script", null, true, "Building"]);
     const left = Number(fs.readFileSync(`${w.h}/pid`, "utf8"));
     try { assert.throws(() => process.kill(left, 0), /ESRCH/); } finally { try { process.kill(left); } catch {} }

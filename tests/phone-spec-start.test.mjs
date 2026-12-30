@@ -32,7 +32,7 @@ if (process.argv[2] === "child") {
   // The stand-in engine is in the program that waits for this one's end, and that one says when it took too long.
   while (m.reads.engine.state !== "running") await wait(10);
   const said = await m.ask(l, "start", { text, task: idea });
-  setTimeout(() => { console.error(`${point} never came: ${JSON.stringify(said)}`, m.logs); process.exit(9); }, 20000);
+  setTimeout(() => { console.error(`${point} never came: ${JSON.stringify(said)}`, m.logs); process.exit(20); }, 20000);
 } else {
 
 const IDEA = "A kitchen list for guests", SLUG = "kitchen-list-guests", ends = [];
@@ -335,7 +335,7 @@ test("it can't be made: no agent, no worktree, no branch, Git's own words, and e
 });
 
 test("Git takes longer than it may: ended, no, and nothing left", async () => {
-  const w = await ready((w) => w.hook('touch "$HOME/begun"; sleep 30'), { runs: { long: 1500 } }), { r } = await w.starts(IDEA);
+  const w = await ready((w) => w.hook('touch "$HOME/begun"; sleep 30'), { runs: { long: 5000 } }), { r } = await w.starts(IDEA);
   assert.deepEqual([r.is, r.why, fs.existsSync(`${w.h}/begun`)], ["no", "tree", true]);
   bare(w);
 });

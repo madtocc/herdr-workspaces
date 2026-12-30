@@ -29,14 +29,15 @@ export const nameOf = ({ phone, act }) => `${phone}-${act}`;
 
 // Behind the shell's files: $1 the folder, $2 where what it says goes, then the command. `begun` says that it got here. The tail has
 // a group of its own (set -m), so it's still there to write when the command's is ended; where a sh can't do that without a terminal, it only
-// ends with the last resort.
+// ends with the last resort. The pipe's name goes before the tail begins: newer Linux has one (uutils) that opens its input again by that name, and
+// when it went just then the tail ended, and the command with it at its first word. Its file is open before the pipe is, so before the command begins:
+// the folder of a quick one goes at once, and what it left running still talks.
 const INNER = `d=$1 o=$2 u=$(umask); shift 2; umask 077
 command -p mkfifo "$o/pipe" && : > "$o/begun" || exit 1
 set -m
-sh -c 'trap "" TERM; command -p tail -c ${KEPT} < "$1/pipe" > "$1/new"; command -p mv -f "$1/new" "$1/out"' sh "$o" 2> /dev/null &
+sh -c 'trap "" TERM; exec > "$1/new" < "$1/pipe"; command -p rm -f "$1/pipe"; command -p tail -c ${KEPT}; command -p mv -f "$1/new" "$1/out"' sh "$o" 2> /dev/null &
 set +m
 exec > "$o/pipe" 2>&1
-command -p rm -f "$o/pipe"
 umask "$u"
 cd -- "$d" || exit 1
 exec "$@"`;
