@@ -5,7 +5,8 @@
 // the panel with every limit and when it resets (panel(): this mod opened as an overlay).
 // PLANS lists the plans: Claude's from Claude Code's own /usage (else its newest status
 // line, readStatusLines()), Antigravity's from its own /usage and Codex's from its app-server,
-// each asked every 10 minutes (readUsage()). Another agent's plan is a new entry there with a parser in
+// each asked every 10 minutes (readUsage()), not one that a phone's page asked for since, and what was read is
+// kept in the accounts cache as well (herdr-ws-account note). Another agent's plan is a new entry there with a parser in
 // usagefacts.js.
 // While Plan usage is off in Settings > Features nothing is asked or read (no /usage, no
 // status lines, the panel's Refresh ignored) and the bar shows no usage: the bar's copy
@@ -66,7 +67,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, home, appHome, shared, setShared, props, openOverlay, closeOverlay, checking, readTextFile, writeTextFile, notify, settings } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { claudeReportRows, agyReportRows, codexReportRows, codexRolloutRows, claudeStatusRows, barPlans, canTurnOff, customizeRows, planOn, unitOn, usageUnits, panelBlocks, barText, subBarText, hoverLines, resetsText, agoText, staleOf, followFeature, firstWaiting, isWarm, defaultAccounts, envArgs, accountLabel, pendingText } from "./usagefacts.js";
+import { leavesAlone, noteArgs, claudeReportRows, agyReportRows, codexReportRows, codexRolloutRows, claudeStatusRows, barPlans, canTurnOff, customizeRows, planOn, unitOn, usageUnits, panelBlocks, barText, subBarText, hoverLines, resetsText, agoText, staleOf, followFeature, firstWaiting, isWarm, defaultAccounts, envArgs, accountLabel, pendingText } from "./usagefacts.js";
 import { SETTINGS_FILE, parseSettings, featureOn, withUsageSetting } from "./settingsfacts.js";
 import { askQueue } from "./drawerfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
@@ -155,11 +156,14 @@ async function accountEnv(agent, id) {
   const r = await exec(ACCOUNT_BIN(), ["env", agent, id], { timeout: 30000, cwd: home() }).catch(() => null);
   return r?.code === 0 ? envArgs(r.stdout) : null;
 }
-// Whether the accounts cache says this account is signed out (an Antigravity run there would only
-// make folders and open nothing).
-async function cachedSignedOut(agent, id) {
-  try { return JSON.parse(await fs.readFile(ACCOUNTS_CACHE(), "utf8"))?.[`${agent}:${id}`]?.signedIn === false; } catch { return false; }
+// What the accounts cache has of an account: signedIn (an Antigravity run on one that's signed out would only make folders and
+// open nothing), and usageAt, when somebody last asked for its usage.
+async function cachedAccount(agent, id) {
+  try { return JSON.parse(await fs.readFile(ACCOUNTS_CACHE(), "utf8"))?.[`${agent}:${id}`] ?? null; } catch { return null; }
 }
+const cachedSignedOut = async (agent, id) => (await cachedAccount(agent, id))?.signedIn === false;
+// What the bar read is kept there, too, by the CLI's own hand: a phone's page of the plans shows it.
+const noteUsage = (agent, id, r) => { const args = noteArgs(agent, r, signedOut(r)); if (args) exec(ACCOUNT_BIN(), ["note", agent, id, ...args], { timeout: 30000, cwd: home() }).catch(() => {}); };
 
 // Runs an agent's program: on the app's PATH, else where your shell finds it (taking
 // only the path from the shell's output, so whatever else it prints can't get in).
@@ -334,6 +338,7 @@ export default class WorkspaceStatus extends View {
         if (!refresh && Date.now() - (this.away[p.key] ?? 0) < SIGNED_OUT_WAIT) return;
         const account = this.accounts?.[p.key] ?? "main";
         const current = () => (this.accounts?.[p.key] ?? "main") === account;
+        if (!refresh && leavesAlone(this.data[p.key], await cachedAccount(p.key, account), account, USAGE_EVERY)) return;
         if (p.key === "agy" && account !== "main" && await cachedSignedOut(p.key, account)) {
           this.away[p.key] = Date.now();
           if (current()) this.failed(p.key, "signedout");
@@ -348,6 +353,7 @@ export default class WorkspaceStatus extends View {
         if (!current()) return;
         if (!env) { this.failed(p.key, "error"); return; }
         const r = await ask(p.bin, p.args, p.script, env);
+        noteUsage(p.key, account, r);
         if (!current()) return;
         if (signedOut(r)) this.away[p.key] = Date.now();
         else delete this.away[p.key];

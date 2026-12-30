@@ -46,6 +46,10 @@ const covered = (r) => { for (const k of WORDS) if (r[k]) r[k] = k === "said" &&
 // Antigravity's last words as an earlier reader told them may have been cut without a "…", until they're read again.
 const unsaid = ({ conv, said }) => conv.startsWith("agy:") && said.length >= 200 && !said.endsWith("…");
 
+// The conversation of a run of the runner's, as a phone names it, or null.
+const AGENT = { "claude-code": "claude", antigravity: "agy" };
+export const convOf = (r) => (r?.conv?.id ? `${AGENT[r.conv.provider] ?? r.conv.provider}:${r.conv.id}` : null);
+
 export class Ties {
   // holds: holds.js, which session holds or held what, and who began it. stand(now): sessions.js, { where(terminal, made): the id
   // of the workspace it's in now, or null, space(id): the same of a space }. runs(): the runner's. onAsked(): whose the folders
@@ -220,8 +224,7 @@ export class Ties {
   ran() {
     const list = this.runs();
     if (this.ranOf?.list === list) return this.ranOf;
-    const AGENT = { "claude-code": "claude", antigravity: "agy" };
-    const pairs = list.filter((r) => r?.ws && r.conv?.id).map((r) => [`${AGENT[r.conv.provider] ?? r.conv.provider}:${r.conv.id}`, r.ws]);
+    const pairs = list.filter((r) => r?.ws && r.conv?.id).map((r) => [convOf(r), r.ws]);
     return (this.ranOf = { list, pairs, text: JSON.stringify(pairs) });
   }
 

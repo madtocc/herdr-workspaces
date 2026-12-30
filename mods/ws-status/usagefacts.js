@@ -494,6 +494,22 @@ export function staleOf(data, now = Date.now()) {
   return { ago: agoText(data.at, now), why: data.away ? "not signed in" : "couldn't refresh" };
 }
 
+// Whether the bar leaves a plan alone at its ten minutes: somebody else asked for this account since the bar did last (a phone's page
+// does, through herdr-ws-account; entry: what its cache has of the account), and what the bar shows is under twenty minutes old. every:
+// how often the bar asks. Its own last ask, noted a little after it began, is never "somebody else".
+export function leavesAlone(data, entry, account, every, now = Date.now()) {
+  const age = now - (entry?.usageAt ?? 0), mine = now - (data?.at ?? 0);
+  return Boolean(data?.rows?.length) && (data.account ?? "main") === account && age >= 0 && age < every - 90000 && mine >= 0 && mine < 2 * every - 90000;
+}
+// What of an ask's output herdr-ws-account needs to keep its numbers (`note`): its report's lines alone, as arguments, or null when the
+// program isn't there.
+export function noteArgs(agent, r, out) {
+  if (!r || r.code === 127) return null;
+  if (out) return ["--signed-out"];
+  const has = { claude: "usage_report", agy: '"command"', codex: '"rateLimits"' }[agent], lines = r.code === 0 ? String(r.stdout).split("\n").filter((l) => l.includes(has)) : [];
+  return lines.length ? [lines.join("\n")] : ["--failed"];
+}
+
 // Whether an add-on is on, for a copy that read ~/.herdr/settings.jsonc itself at start
 // and follows shared "workspaces.settings" after: `was`, what it took last (null until
 // the file is read); `heard`, the shared value it saw last; `now`, the shared value now

@@ -88,10 +88,10 @@ function seatOf(t, spaces, mine) {
 
 export class Sessions {
   // engine, homes, gate; runs(): the runner's open runs; appHome: where the window keeps shared.json. holds, ties: holds.js
-  // and ties.js, which conversation a session holds and whether a phone may see it.
+  // and ties.js, which conversation a session holds and whether a phone may see it. autos: autoruns.js, which session is a run's.
   // more(t): what else an agent's record has, put there by numbers.js. It only looks up what's known, so nothing waits here.
-  constructor({ engine, homes, gate, home, appHome, runs = () => [], holds = null, ties = null, log = () => {} }) {
-    Object.assign(this, { engine, homes, gate, home, appHome, runs, holds, ties, log, looked: new Map(), placed: new WeakMap(), born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, isNew: () => false, more: () => ({}), whose: new Spaces(`${home}/.herdr/phone/spaces.json`, log), stood: { spaces: new Map(), sessions: new Map() } });
+  constructor({ engine, homes, gate, home, appHome, runs = () => [], holds = null, ties = null, autos = null, log = () => {} }) {
+    Object.assign(this, { engine, homes, gate, home, appHome, runs, holds, ties, autos, log, looked: new Map(), placed: new WeakMap(), born: new Map(), kept: new Map(), assigned: null, across: null, by: new Map(), held: false, isNew: () => false, more: () => ({}), whose: new Spaces(`${home}/.herdr/phone/spaces.json`, log), stood: { spaces: new Map(), sessions: new Map() } });
   }
   forget() { this.kept.clear(); this.looked.clear(); this.stood.spaces.clear(); this.stood.sessions.clear(); this.born.clear(); this.by = new Map(); this.place = null; }
   // Where a terminal stands: in a workspace that's "on" (as the switches are at `now`), "off", or in "none".
@@ -138,7 +138,7 @@ export class Sessions {
   // (strays.js): see() does, and seen() says whether it's known of all of them. Nothing is said of a session before.
   folders() { const { terminals, spaces } = this.engine; return new Set([...[...terminals.values()].filter((t) => !t.id.includes("/")), ...(spaces ?? [])].map((x) => x.folder).filter(Boolean)); }
   seen() { const { strays } = this.homes; return !strays || [...this.folders()].every((f) => strays.has(f)); }
-  async see() { await this.homes.strays?.see(this.folders(), { files: true }); }
+  async see() { await this.homes.strays?.see(this.folders(), { files: true }); await this.autos?.see(); }
 
   // Who is where, by the rules in places.js, asked for one session or for all of them. unseen(): whether that went by a folder
   // that wasn't looked at yet, so it isn't known. more: sessions that are over, as seat() noted them.
@@ -146,6 +146,7 @@ export class Sessions {
     const at = Date.now(), { terminals, spaces } = this.engine, on = new Set(now.on.map((d) => d.id)), { strays } = this.homes;
     let unseen = false;
     const owners = new Map(), ownerOf = (f) => { if (f && strays?.has(f) === false) unseen = true; if (!owners.has(f)) owners.set(f, this.homes.owner(f, now.all)); return owners.get(f); };
+    const free = new Map(), clear = (f) => { if (!free.has(f)) free.set(f, now.all.unsure ? false : this.autos.clear(f, now)); if (free.get(f) === undefined) unseen = true; return free.get(f); };
     // A window that didn't find an off workspace's file gives its spaces to another one by folder, and writes that.
     const gone = (d) => Boolean(d && (d.gone || d.error) && now.isOff(d.id)), sure = Object.assign([...now.all], { isOff: now.isOff });
     const barred = now.all.some(gone) ? (f) => { const d = f ? this.homes.owner(f, sure) : null; return gone(d) ? d.id : null; } : () => null;
@@ -154,7 +155,7 @@ export class Sessions {
     for (const t of more) if (mine.get(t.id)?.made !== t.made) mine.set(t.id, { live: false, folder: "", ...t });
     const lost = new Set((now.all.lost ?? []).map(fold)), ifLost = (ws) => (ws && lost.has(fold(ws)) ? ws : null), told = (ws) => (ws === undefined ? undefined : ifLost(ws));
     const last = (id, made) => (lost.size && this.holds ? told(this.holds.stoodIn(id, made)) : null), lastIn = (id) => (lost.size ? told(this.whose.get(id)) : null);
-    const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred, broken: new Set(now.all.filter(gone).map((d) => d.id)), stood: this.stood, last, lastIn });
+    const p = places({ terminals: mine, spaces, ...this.maps(at, now.isOff), defs: now.all, isOff: now.isOff, runs: this.runs(), tabs: this.autos?.tabs(), clear, born: this.born, now: at, ownerOf: (f) => ownerOf(f)?.id ?? null, barred, broken: new Set(now.all.filter(gone).map((d) => d.id)), stood: this.stood, last, lastIn });
     return { mine, on, p, unseen: () => unseen };
   }
   // The same as ties.js and holds.js ask it: where a session is, or for a moment longer was when it ended, and whose a space

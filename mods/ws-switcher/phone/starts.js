@@ -17,6 +17,7 @@ import { asksOf, asksRead } from "../asksfacts.js";
 import { programAt } from "../skipfacts.js";
 import { takes } from "../picfacts.js";
 import { MAIN, envFor, normalize, validAgent } from "../accounts/facts.js";
+import { accountLabel, accountsOf } from "../pinfacts.js";
 import { ShellEnv } from "./shellenv.js";
 import { ask, needed, told } from "./disk.js";
 
@@ -148,6 +149,19 @@ export class Starts {
     return [...own, ...every.filter((g) => !own.some((o) => o.name === g.name))].filter((p) => !p.error && isName(p.name));
   }
 
+  // Whom an automation starts, by the name in its file: { app, model, effort, account }, null for each that isn't said. id: the account
+  // that the automation names itself. An account is called by its name in Herdr, never by its mail address.
+  async named(def, name, id = null) {
+    const look = new Look(), p = (await this.presets(def, look)).find((x) => x.name === name), run = p ? words(p.command) : (await this.agents(this.window(), look)).find((a) => a.key === name)?.run ?? [name];
+    const program = programIn(run), set = knobsIn(run), app = Object.hasOwn(KNOBS, program) ? program : null, account = id ?? p?.account ?? null;
+    let called = null;
+    if (account && app && validAgent(app)) {
+      try { called = accountsOf(JSON.parse((await look.needs(`${this.home}/.herdr/accounts.json`)) ?? "{}"), app).names[account] ?? null; } catch {}
+      called = accountLabel(app, account, { name: called?.includes("@") ? null : called });
+    }
+    return { app, model: isWord(set.model) ? set.model : null, effort: isWord(set.effort) ? set.effort : null, account: called };
+  }
+
   // --- what each one would start on ---
 
   // What the Mac kept of each program's models, and what the menu was last started on.
@@ -229,8 +243,11 @@ export class Starts {
     }
     for (const p of presets) {
       const run = words(p.command), program = programIn(run);
+      const { argv } = presetLaunch(p, "", { launcher });
       out.push({
-        row: await row({ who: `${p.scope} ${p.name}`, name: p.name, kind: "preset", app: Object.hasOwn(KNOBS, program) ? program : agents.find((a) => programIn(a.run) === program)?.key ?? null, about: p.description, sum: p.sum, argv: presetLaunch(p, "", { launcher }).argv, run, account: p.account, task: "first" }),
+        // As the Mac's own page of a task has it, by the window's word for where it's from (defs.js), and the folder of the account it starts on, as account() says it.
+        preset: { ...p, scope: p.scope === "own" ? "workspace" : "global" }, config: () => this.account(argv, p.account, read, env),
+        row: await row({ who: `${p.scope} ${p.name}`, name: p.name, kind: "preset", app: Object.hasOwn(KNOBS, program) ? program : agents.find((a) => programIn(a.run) === program)?.key ?? null, about: p.description, sum: p.sum, argv, run, account: p.account, task: "first" }),
         // The pick goes into the command before the launcher is put in front of it.
         command: (model, effort, task) => {
           const l = presetLaunch(model || effort ? { ...p, command: joinWords(picked(run, model, effort)) } : p, task, { launcher }), at = l.argv.indexOf("--instructions");

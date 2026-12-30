@@ -21,7 +21,9 @@ import { Holds } from "./holds.js";
 import { Ties } from "./ties.js";
 import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
+import { ReadShow } from "./readshow.js";
 import { Cards } from "./cards.js";
+import { AutoRuns } from "./autoruns.js";
 import { Board } from "./board.js";
 import { NoteRead } from "./noteread.js";
 import { Files } from "./files.js";
@@ -45,18 +47,20 @@ const MINUTE = 60000;  // how often it's looked who holds what, with no phone th
 export class Reads {
   // home, appHome (Herdr's folder), options(): what's switched off, socket(): the engine's, bin: herdr-ws-spec, log.
   // times: { longest (of one command), within (of an answer), pause } in ms, and reading: what histread.js takes, chats: what chats.js hands to chatread.js, for a test.
-  constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {}, chats = {} }) {
+  constructor({ home, appHome, options, socket, bin, node, log = () => {}, linger = LINGER, minute = MINUTE, times = {}, reading = {}, chats = {}, shows = {} }) {
     this.homes = new Homes(home);
     this.gate = new Gate({ options, homes: this.homes, log });
     this.engine = new Engine({ socket, home, mayRead: (t) => this.lines > 0 && this.sessions.stands(t.id) === "on", opens: (t, at, above) => mayOpen(this.files.fence, this.sessions.place?.(t.id), at, above), log, titles: () => this.on, onChange: () => { if (this.guards.same()) return; this.holds.moved(); this.moved(); } });
     this.guards = new Guard(this);
     this.awake = new Awake(this);
     this.needs = new Needs({ home, appHome, reads: this });
+    this.autoruns = new AutoRuns({ reads: this, home });
+    this.shows = new ReadShow({ reads: this, home, node, log, ...shows });
     this.cards = new Cards({ may: (at, ws, now) => this.needs.may(at, ws, now), watched: () => Boolean(this.watcher) });
     const runs = () => this.needs.runner().runs;
     this.holds = new Holds({ engine: this.engine, home, stand: () => this.sessions.stand(this.gate.look()), isRead: (c) => this.ties.isRead(c), readTo: (c, f) => this.ties.readTo(c, f), seen: (c) => this.ties.seen(c), root: (c) => this.ties.root(c), began: (c) => this.ties.by.get(c)?.began, onChange: () => this.moved(), log });
     this.ties = new Ties({ gate: this.gate, homes: this.homes, holds: this.holds, stand: (now) => this.sessions.stand(now), runs });
-    this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs, holds: this.holds, ties: this.ties, log });
+    this.sessions = new Sessions({ engine: this.engine, homes: this.homes, gate: this.gate, home, appHome, runs, holds: this.holds, ties: this.ties, autos: this.autoruns, log });
     this.papers = new Papers({ home, homes: this.homes, gate: this.gate, sessions: this.sessions, engine: this.engine, bin, node, log, ...times, onChange: (ws) => { if (!this.on) return this.awake.compare(); this.gate.nudge("specs", ws); this.settings.touched(ws); this.look(); } });
     this.papers.watching = this.awake;
     this.settings = new Settings({ homes: this.homes, gate: this.gate, papers: this.papers, log, onChange: (ws) => this.gate.nudge("settings", ws) });
@@ -86,7 +90,7 @@ export class Reads {
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
       .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return briefOf(w, { gate: this.gate, homes: this.homes, now }); })
       .add("sessions", "one", async (_p, a, _l, [w]) => { await this.sessionsNow(); return this.sessions.answer(w.id, a.since); })
-      .add("needs", "all", async (_p, _a, _l, on) => { await this.ready(); return this.needs.answer(on); })
+      .add("needs", "all", async (_p, _a, _l, on) => { await this.ready(); await this.autoruns.known(on); return this.needs.answer(on); })
       .add("specs", "one", async (_p, _a, _l, [w], now) => { await this.ready(); return this.papers.list(w, now); })
       .add("spec", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.spec(w, a.item, since); })
       .add("decision", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.decision(w, a.item, since); })
@@ -245,6 +249,7 @@ export class Reads {
   // rest: nobody is there, and it was looked a moment ago whose the folders are.
   look(rest = false) {
     this.histread.look();
+    if (this.on || this.guards.on) this.shows.look();
     if (!this.on) {
       if (!rest) this.settled(); // the page Phone says how many belong to no workspace
       this.awake.look(Date.now(), rest);
@@ -268,6 +273,10 @@ export class Reads {
       if (this.was[what] !== undefined && this.was[what] !== text) this.gate.nudge(what);
       this.was[what] = text;
     }
+    this.autoruns.look();
+    const asked = this.shows.heard(on);
+    if (this.was.asked !== undefined && this.was.asked !== asked) this.gate.nudge("needs");
+    this.was.asked = asked;
     this.board.look();
     this.notes.look();
     if (!this.homes.looking) this.homes.look();
@@ -285,7 +294,7 @@ export class Reads {
       list: this.homes.listed(on).map((w) => ({
         ...w, read: this.papers.isRead(w.id), needs: count(n.waits, w.id), finished: count(n.finished, w.id),
         working: (this.sessions.by.get(w.id) ?? []).filter((s) => s.state === "works" && !s.parent).length,
-        asks: count(n.waits, w.id, (x) => x.kind === "agent"), ...(this.papers.isRead(w.id) && { specs: this.papers.kept.get(w.id).on }),
+        asks: count(n.waits, w.id, (x) => x.kind === "agent"), reads: this.shows.list([w]).filter((r) => r.state === "pending").length, ...(this.papers.isRead(w.id) && { specs: this.papers.kept.get(w.id).on }),
       })),
     };
   }

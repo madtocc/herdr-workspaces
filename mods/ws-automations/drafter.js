@@ -25,18 +25,18 @@ b=$1; shift
 PATH="$d:$PATH" BROWSER="$d/open" "$b" "$@" </dev/null
 rc=$?; rm -rf "$d"; exit $rc`;
 
-// What the drafter answers with: every field, as strings (card, keep and terminal booleans).
+// What the drafter answers with: every field, as strings (once, card, keep and terminal booleans).
 // Every key is required, as codex's --output-schema wants.
 export const SCHEMA = {
   type: "object", additionalProperties: false,
-  required: ["scope", "name", "description", "when", "run", "shell", "terminal", "agent", "model", "effort", "folder", "check", "dedupe", "timeout", "notify", "missed", "card", "keep", "prompt", "note"],
+  required: ["scope", "name", "description", "when", "run", "shell", "terminal", "agent", "model", "effort", "folder", "check", "dedupe", "timeout", "notify", "missed", "once", "card", "keep", "prompt", "note"],
   properties: {
     scope: { type: "string", enum: ["workspace", "global"] }, name: { type: "string" }, description: { type: "string" }, when: { type: "string" },
     run: { type: "string", enum: ["agent", "shell"] }, shell: { type: "string", enum: ["bash", "zsh", "sh"] }, terminal: { type: "boolean" },
     agent: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, folder: { type: "string" },
     check: { type: "string" }, dedupe: { type: "string", enum: ["", "changed", "always"] },
     timeout: { type: "string" }, notify: { type: "string", enum: ["", "problems", "results", "all", "none"] }, missed: { type: "string", enum: ["", "run", "skip", "always"] },
-    card: { type: "boolean" }, keep: { type: "boolean" }, prompt: { type: "string" }, note: { type: "string" },
+    once: { type: "boolean" }, card: { type: "boolean" }, keep: { type: "boolean" }, prompt: { type: "string" }, note: { type: "string" },
   },
 };
 
@@ -76,6 +76,7 @@ Fields:
 - timeout: "" for the default (2 minutes for a shell run, no limit for an agent), or a length like "30s", "5m", "20m", "1h", or "none". Give one when a run could hang or should never run long (an agent's quick report: "20m"; a long build script: "20m"). A script without terminal stops at 10 minutes whatever this says.
 - notify: "" for the default (a shell run tells only about problems; an agent run tells its results, failures and when it needs the person), or "problems", "results", "all" (also when it starts) or "none". "results" for a script whose output the person wants to read each time.
 - missed: "" for the default (a schedule missed while the computer was off or asleep runs once when it can, within 12 hours), "skip" (never run late: a reminder for that exact time) or "always" (catch up once however late: a weekly backup). "" for anything but a schedule.
+- once: false (the default): it stays on and starts every time. true when it waits for one thing and is done after it ("when the pull request is approved, tell me", "once that card is done, start the next one", "wait until the build is accepted, then stop"): Herdr turns it off at its first run, so the prompt never says to turn it off. With a schedule that looks for the thing, give a check that prints nothing until it's there: without one, its first time is its run. false for link and for "once <date>", which needs no help.
 - card: true only when the person wants each run as a card on the board. false for a shell run.
 - keep: whether a run's tab stays open after it finishes. false (the default): an agent's tab closes a few seconds after it's done, and the run stays listed under History. Choose true when the automation asks the person questions or is a conversation with them (a triage, an interview, a daily check-in they answer in its tab): an agent that ends its turn with a question looks finished, and its tab would close. Also true when the person says to keep the runs open. For a shell run, true keeps its tab open (with terminal true).
 - prompt: for an agent run, the agent's whole task. It starts fresh and knows nothing of this conversation, so say what to look at (full paths, repos), what to do, what to leave alone, and how to finish (one line saying what it did or found). Keep it short and concrete, with numbered steps when there are several. It only reads and reports unless the person asks it to change something, and it never pushes, posts, comments, merges, deletes or messages anyone unless the person asked for exactly that. A scheduled check that finds nothing new changes nothing and says so. It can use these fill-ins: {{date}} {{time}} {{workspace}} {{folder}} {{event}} (what set it off); for board triggers {{task}} {{task.id}} {{task.title}} {{task.file}}; agent triggers {{agent}} {{terminal}} {{space}}; files triggers {{files}} {{file}}; github triggers {{pr}} or {{issue}} (number, title, author, link, labels and description) {{number}} {{title}} {{url}} {{author}} {{repo}} {{labels}}, and {{workflow}} for ci failed; automation done or failed {{output}} {{upstream}} {{outcome}}; link {{text}}; with a check {{check}} (what it printed). For anything but a schedule, what set it off is added at the end by itself unless the prompt uses one of these.

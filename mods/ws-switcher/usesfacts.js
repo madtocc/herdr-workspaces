@@ -189,6 +189,10 @@ function writes(id, rule, names) {
 // The connectors on that an agent wouldn't get at all, since their tools can't be read: [id]. names: the tools read.
 export const blindOf = (items, names) => items.filter((c) => c.read && c.on && c.rules.every((r) => !writes(c.id, r, names))).map((c) => c.id);
 
+// A start's connectors as it shows them, each with whether it's on. picks: the task's own.
+export const viewOf = (items, uses, picks = null) => arr(items).map((c) => ({ ...c, on: isOn(c.id, uses, picks) }));
+// Those of them that its agent wouldn't get, by what was last read of their tools: none while that's still being read.
+export const blindNow = (items, tools, now = Date.now()) => (tools && !reading(tools, now, TOOLS_RUN_MS) && (tools.names || tools.failed) ? blindOf(items, tools.names) : []);
 // What the Start card hands over: { [id]: { on, rules } } as it showed them.
 export const shownOf = (items) => Object.fromEntries(items.map((c) => [c.id, { on: c.on, rules: c.rules }]));
 export const cleanShown = (v) => (obj(v) ? cleanUses(v) : null);
@@ -233,6 +237,8 @@ export function grant({ shown = null, uses = {}, servers = [], tools = null, wit
 
 // --- words ---
 
+// What stands beside one that doesn't just work.
+export const NOTES = { auth: "Needs signing in", failed: "Doesn't answer now", pending: "Claude asks you about it in the agent's tab" };
 export const usesWords = (n) => (n === 0 ? "no connectors" : n === 1 ? "1 connector" : `${n} connectors`);
 export const listed = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l.at(-1)}`);
 export const nameOf = (id) => ({ slack: "Slack", gmail: "Gmail", googlecalendar: "Google Calendar" }[id] ?? connName(id));

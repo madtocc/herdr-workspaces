@@ -9,6 +9,7 @@
 // whose tab isn't the task's. A task on a branch of its own runs as a card on the workspace's board, and follows it
 // (assistcard.js); its agent is the card's, also one the board started on it later.
 import { terminalOf } from "./runfacts.js";
+import { labelsWith } from "./phonestartfacts.js";
 import { outcomeOf } from "./notif.js";
 import { presetLaunch, withTask } from "./defs.js";
 import { presetEngine, engineOf } from "./alwaysrun.js";
@@ -19,9 +20,10 @@ import { ReplyWork } from "./assistreply.js";
 import { LookWork } from "./assistlook.js";
 import { StartedWork } from "./assiststarted.js";
 import { ASKS_NEW, WENT_ON, questionOf, sendReply } from "./askfacts.js";
-import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, denyArgs, taskLabel } from "./assistfacts.js";
+import { START_WAIT_MS, RESULT_MAX, QUESTION_MAX, CLOSING, long, move, putRow, logged, emptyBody, linksIn, follow as toState, presetMark, denyArgs, taskLabel, line } from "./assistfacts.js";
 import { Conns } from "./assistconns.js";
-import { grant, cleanShown, connectorsOf, listed, nameOf } from "./usesfacts.js";
+import { asksOf, asksRead } from "./asksfacts.js";
+import { folderMark, grant, cleanShown, connectorsOf, listed, nameOf } from "./usesfacts.js";
 
 export const LOOK_MS = 2000;
 const HELD = 1500;           // a state counts once two looks in a row saw it
@@ -35,6 +37,9 @@ const SLOW_LOOK = 10000;     // how often the screen of one that says nothing is
 const hex = (n) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 const said = (r, what) => String(r?.stderr ?? "").trim() || String(r?.stdout ?? "").trim() || what;
 const base = (p) => String(p).split("/").pop();
+// What's refused, and why in one word for a phone (assistant.js).
+const refuse = (why, text) => Object.assign(new Error(text), { why });
+const LESS = { yes: 0, unknown: 1, never: 2 }; // how little an agent asks before it acts
 
 // Where a program's own word is in a command: past env, VAR=x and herdr-ws-agent with its options, which come in pairs.
 export function programAt(argv) {
@@ -68,15 +73,15 @@ export class AssistWork {
 
   folderOf(ws, project) {
     const d = (this.defs() ?? []).find((x) => x?.id === ws && !x.error);
-    if (!d) throw new Error("That workspace isn't there any more");
+    if (!d) throw refuse("folder", "That workspace isn't there any more");
     const folder = project ? (String(project).startsWith("/") ? project : (d.folders ?? []).find((f) => base(f) === project)) : d.root || d.folders?.[0];
-    if (!folder) throw new Error(project ? `${d.name ?? ws} has no project ${project} any more` : `${d.name ?? ws} has no folder to start in: pick a project`);
+    if (!folder) throw refuse("folder", project ? `${d.name ?? ws} has no project ${project} any more` : `${d.name ?? ws} has no folder to start in: pick a project`);
     return folder;
   }
   presetOf(asked) {
     const p = this.presetsFor(asked.ws).find((x) => x.name === asked.preset);
-    if (!p) throw new Error(`The agent ${asked.preset || "you picked"} isn't there any more: pick another`);
-    if (presetMark(p) !== asked.mark) throw new Error("The agent's setup changed. Look again.");
+    if (!p) throw refuse("changed", `The agent ${asked.preset || "you picked"} isn't there any more: pick another`);
+    if (presetMark(p) !== asked.mark) throw refuse("changed", "The agent's setup changed. Look again.");
     return p;
   }
   async has(test, ...args) { return (await this.exec("sh", ["-c", test, "sh", ...args]).catch(() => ({ code: 1 }))).code === 0; }
@@ -84,17 +89,31 @@ export class AssistWork {
     const folder = this.folderOf(asked.ws, asked.project), preset = this.presetOf(asked);
     // Its real path too: a space's folder is what its shell says, with links followed.
     const at = await this.exec("sh", ["-c", 'cd "$1" 2>/dev/null && pwd -P', "sh", folder]).catch(() => ({ code: 1 }));
-    if (at.code !== 0) throw new Error(`The folder ${folder} isn't there any more`);
+    if (at.code !== 0) throw refuse("folder", `The folder ${folder} isn't there any more`);
     const { argv } = presetLaunch(preset, asked.text), i = argv[0] === "env" ? 1 : 0;
     const words = [...new Set([argv.slice(i).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)), argv[programAt(argv)]])];
-    for (const w of words) if (!w || !(await this.has('command -v -- "$1" >/dev/null 2>&1', w) || (await this.inShell(w)))) throw new Error(`${w || "Its program"} isn't installed on this computer`);
+    for (const w of words) if (!w || !(await this.has('command -v -- "$1" >/dev/null 2>&1', w) || (await this.inShell(w)))) throw refuse("missing", `${w || "Its program"} isn't installed on this computer`);
     const before = this.agentAt(row);
-    if (before && ["working", "blocked"].includes(before.status) && row.why !== "ask") throw new Error("Its earlier agent is still at work in its tab");
+    if (before && ["working", "blocked"].includes(before.status) && row.why !== "ask") throw refuse("state", "Its earlier agent is still at work in its tab");
+    if (asked.asks !== undefined && !(await this.asksStill(preset, folder, asked))) throw refuse("changed", "Whether it asks before it acts changed. Look again.");
     const card = asked.branch === true ? await this.cards.check(a, row, asked, folder) : null;
     asked.deny = await this.denied(a, asked, preset);
     // A branch has a space of its own, as the board gives one.
     if (asked.branch === true) return { space: `sp${hex(32)}`, tab: `tb${hex(32)}`, up: false, card };
     return { space: (this.spaceFor(asked.ws, folder) ?? this.spaceFor(asked.ws, String(at.stdout).trim()))?.id ?? `sp${hex(32)}`, tab: `tb${hex(32)}`, up: false };
+  }
+  // Whether it still asks at least as much as the phone's page said (asked.asks), by its settings as they are now. config: the
+  // folder of the account it starts on, null for the program's own, false when nobody can tell; accounts: the mark of accounts.json,
+  // which says what that account is.
+  async asksStill(preset, folder, { asks, config = false, accounts }) {
+    const home = this.home(), at = async (what, f) => {
+      const r = await this.exec("sh", ["-c", `[ -e "$1" ] || [ -L "$1" ] || exit 3; ${what} "$1"`, "sh", f]);
+      if (r.code !== 0 && r.code !== 3) throw new Error("it can't be read");
+      return r.code === 3 ? null : r.stdout;
+    };
+    if (folderMark((await at("cat", `${home}/.herdr/accounts.json`)) ?? "") !== accounts) return false;
+    const { argv } = presetLaunch(preset, ""), now = config === false ? asksOf(argv) : await asksRead(argv, { home, folder, config: config ?? undefined }, (f) => at("cat", f), async (d) => (await at("ls -1A", d))?.split("\n").filter(Boolean) ?? null);
+    return LESS[now] <= LESS[asks];
   }
   // The person's own shell may know programs that Herdr's environment doesn't, and that's where the agent starts.
   async inShell(w) {
@@ -127,12 +146,12 @@ export class AssistWork {
     // The card couldn't name them: it said that the agent starts without any.
     if (!shown) return grant({}).deny;
     const now = account ? await this.conns.tools(a, { account, folder: this.folderOf(asked.ws, asked.project) }) : null, servers = now?.servers;
-    if (!servers) throw new Error("Herdr can't tell any more what its account has. Look again.");
+    if (!servers) throw refuse("changed", "Herdr can't tell any more what its account has. Look again.");
     const g = grant({ shown, uses: file.uses, servers, tools: now.names ?? null, without });
-    if (g.turned.length) throw new Error(`${listed(g.turned)} can write in Slack, Gmail or Google Calendar, so ${g.turned.length === 1 ? "it's" : "they're"} off now. Look again.`);
-    if (g.more.length) throw new Error(`It would have ${listed(g.more)} now, which wasn't in the list. Look again.`);
+    if (g.turned.length) throw refuse("changed", `${listed(g.turned)} can write in Slack, Gmail or Google Calendar, so ${g.turned.length === 1 ? "it's" : "they're"} off now. Look again.`);
+    if (g.more.length) throw refuse("changed", `It would have ${listed(g.more)} now, which wasn't in the list. Look again.`);
     const named = (id) => connectorsOf(servers).find((c) => c.id === id)?.name ?? nameOf(id);
-    if (g.blind.length) throw new Error(`${listed(g.blind.map(named))} couldn't be read just now, so its agent would start without ${g.blind.length === 1 ? "it" : "them"}. Press Start again if that's fine.`);
+    if (g.blind.length) throw refuse("changed", `${listed(g.blind.map(named))} couldn't be read just now, so its agent would start without ${g.blind.length === 1 ? "it" : "them"}. Press Start again if that's fine.`);
     return g.deny;
   }
   // A command without those, in the person's shell, as every agent of a task starts.
@@ -151,14 +170,21 @@ export class AssistWork {
     if (row.run.n > 1) await this.endOthers(a, row);
     if (asked.branch === true) {
       const deny = asked.deny ?? await this.denied(a, asked, this.presetOf(asked));
-      return this.cards.launch(a, row, asked, folder, async (at, argv) => (await this.run(a, row, at, this.shellArgv(argv, deny))).terminal);
+      return this.cards.launch(a, row, asked, folder, async (at, argv) => {
+        // A new worktree has only the settings that are in git.
+        if (asked.asks !== undefined && at !== folder && !(await this.asksStill(this.presetOf(asked), at, asked))) throw refuse("changed", "In its new worktree it would ask less before it acts than the phone showed");
+        return (await this.run(a, row, at, this.shellArgv(argv, deny))).terminal;
+      });
     }
     return this.run(a, row, folder, await this.argvOf(a, asked));
   }
   async run(a, row, folder, argv) {
-    const { space, tab, name } = row.run;
+    const { space, tab, name } = row.run, [, phone, act] = /^(p[0-9a-f]{10})-([0-9a-f]{16})$/.exec(row.run.by ?? "") ?? [];
+    const its = { "herdr.space": space, "herdr.tab": tab, "herdr.seen": "0", "ws.task": taskLabel(a, row.id) };
+    // Started from a phone with no window open, only these say whose its new space is.
+    const labels = phone ? labelsWith({ ws: row.run.ws, phone, act, name: line(row.title, 120) || name }, its) : its;
     const r = await this.exec("hc", ["run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder, "--name", name,
-      "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`, "--label", "herdr.seen=0", "--label", `ws.task=${taskLabel(a, row.id)}`, "--", ...argv], { timeout: 60000 });
+      ...Object.entries(labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]), "--", ...argv], { timeout: 60000 });
     let out = null;
     try { out = JSON.parse(r.stdout); } catch { /* said below */ }
     const terminal = out?.address ?? out?.terminal?.address ?? out?.terminal ?? null;
@@ -185,7 +211,7 @@ export class AssistWork {
     }
   }
   async end(a, row) {
-    if (row.run?.handed) throw new Error("Its agent was started from the board: stop it in its tab");
+    if (row.run?.handed) throw refuse("board", "Its agent was started from the board: stop it in its tab");
     if (row.run?.tab) await this.kill(await this.listed(a, row.id, [`herdr.tab=${row.run.tab}`]));
   }
   // The agents of the attempts before this one: a task has one at a time.
@@ -197,15 +223,15 @@ export class AssistWork {
   // An answer typed into its waiting agent (askfacts.js sendReply): only while it asks what the task shows. { state, why,
   // question? }: question, what it asks now, when that's why it wasn't sent.
   async answer(row, question, text) {
-    const no = (why) => ({ state: "failed", why });
-    if (terminalOf({ terminal: row.run.terminal, tab: row.run.tab }, this.terminals() ?? [])?.state !== "live") return no("Its tab was closed, so there's no one to answer");
-    if (this.agentAt(row)?.status === "working") return no(WENT_ON);
+    const no = (why, word) => ({ state: "failed", why, word });
+    if (terminalOf({ terminal: row.run.terminal, tab: row.run.tab }, this.terminals() ?? [])?.state !== "live") return no("Its tab was closed, so there's no one to answer", "ended");
+    if (this.agentAt(row)?.status === "working") return no(WENT_ON, "on");
     const flat = (s) => String(s ?? "").replace(/\s+/g, " ").trim(), at = (screen) => asks(screen.join("\n"));
     const r = await sendReply({ hc: (args) => this.exec("hc", args, { timeout: 90000 }), sending: this.sending, address: row.run.terminal, text,
       menu: (screen) => at(screen).menu, same: (screen) => row.why !== "ask" || flat(at(screen).text) === flat(question?.text) });
     if (!r.screen) return r;
     const now = at(r.screen);
-    return { state: "failed", why: now.menu ? "It shows choices, and only its terminal can pick one. Your answer wasn't sent." : ASKS_NEW, ...(row.why === "ask" ? { question: now } : {}) };
+    return { state: "failed", word: now.menu ? "menu" : "asks", why: now.menu ? "It shows choices, and only its terminal can pick one. Your answer wasn't sent." : ASKS_NEW, ...(row.why === "ask" ? { question: now } : {}) };
   }
 
   // --- following ---

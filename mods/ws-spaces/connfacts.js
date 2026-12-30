@@ -720,7 +720,9 @@ export function disconnectPreview(c, deps, accounts = null) {
 //                       last 15 minutes (for the screens). A request belongs to the workspace and the terminal it came from.
 //     request { id: "rq-…", ws, agent, terminal, pid, pidStart, service, op, in, from?, to?, limit, page?, at, expiresAt,
 //               state: "pending" | "reading" | "done" | "denied" | "dismissed" | "expired" | "closed" | "refused" | "failed",
-//               shownBy?: "<pid>@<start>" (the Herdr window that showed it), connection?: "c-…", account?: name,
+//               shownBy?: "<pid>@<start>" (the Herdr window that showed it, or the part for phones), connection?: "c-…", account?: name,
+//               found?: [{ id, name }] (several have that name: the person picks one), resolveError?, resolveKind? (why none was found),
+//               finding?: "<pid>@<start>" (the look for it), answeredBy?: { by: "mac" | a phone's id, act: its press's number or null },
 //               resource?: { id, name }, nameUse?: { runs, calls } (finding the resource by name: read runs, and their
 //               tool calls or GitHub's gh calls), print?, approvedLimit?, why?, endedAt? }
 //   <ws>/results/<id>.json  the result, written only while its requester still waits, read and removed by it.

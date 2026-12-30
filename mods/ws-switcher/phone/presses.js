@@ -25,7 +25,8 @@ import { NEW } from "../startsigned.js";
 const DAY = 24 * 3600000;
 const ACT = /^[0-9a-f]{16}$/;
 // What the page Phone hears of already when it's begun: whether it runs shows only seconds later.
-const RUNS = ["start", "continue", "card", "build", ...NEW, "workspace"];
+const RUNS = ["start", "continue", "card", "build", ...NEW, "workspace", "auto", "read",
+  "task-done", "task-away", "task-back", "task-undo", "task-place", "task-reply", "task-start", "task-answer", "task-stop", "found-handled", "found-snooze", "agent-check", "agent-pause", "agent-resume", "chat-say", "chat-cancel", "chat-again"];
 
 // A value as text, for comparing: an object's keys in any order.
 const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) ?? "";
@@ -139,7 +140,7 @@ export class Presses {
     const { act, phone, ws, sum, what } = x, begun = x.state === "begun";
     Object.assign(x, { state, at: this.now(), ...more });
     delete x.note;
-    try { this.write({ act, state, at: x.at, phone, ws, ...(begun || !sum ? {} : { sum, what }), ...(x.left && { left: true }), ...(x.rest && { rest: x.rest }), ...more }); } catch (e) { this.log("a press's end:", e?.code ?? e?.name); }
+    try { this.write({ act, state, at: x.at, phone, ws, ...(begun || !sum ? {} : { sum, what }), ...(x.left && { left: true }), ...(x.rest && { rest: x.rest }), ...more }); } catch (e) { x.unkept = true; this.log("a press's end:", e?.code ?? e?.name); }
     if (state === "in" || begun) this.note(x);
   }
   // What it made is still there and has to go later (rest), or it's gone (null): kept with its end, whenever that is.

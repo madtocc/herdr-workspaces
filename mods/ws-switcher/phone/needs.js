@@ -8,6 +8,7 @@ import * as I from "../inboxfacts.js";
 import * as P from "../putawayfacts.js";
 import { Away, underHidden, hex, keyOf, wasOf, THING, CLOSE } from "./away.js";
 import { parseJsonc } from "../specfacts.js";
+import { leftBehind } from "../autofacts.js";
 import { short } from "./homes.js";
 import { fenceOf } from "./fence.js";
 import { inOwn } from "./setfacts.js";
@@ -44,17 +45,34 @@ export class Needs {
     const dir = `${this.home}/.herdr/runner`;
     return this.file(`${dir}/switch`, (t) => t.trim()) === "on" && Math.abs(Date.now() - this.file(`${dir}/alive`, JSON.parse)?.at) < ALIVE;
   }
-  // The automations' runs and the cards' pull requests, from whoever wrote them last (as herdr-ws-inbox): the background
-  // runner while it lives, else the window, else what the runner remembers. listAt: when the lists were written by
+  // Whether the runner that ran is gone for good: quiet for a while, and turned off or its process isn't there. One that beat a
+  // moment ago is still there, also switched off, and so is one whose process only slept with the Mac.
+  over() {
+    const dir = `${this.home}/.herdr/runner`, last = this.file(`${dir}/alive`, JSON.parse);
+    if (Math.abs(Date.now() - last?.at) < ALIVE) return false;
+    if (this.file(`${dir}/switch`, (t) => t.trim()) !== "on") return true;
+    try { process.kill(last?.pid, 0); return false; } catch (e) { return e.code !== "EPERM"; }
+  }
+  // The automations' runs and lists and the cards' pull requests. While the background runner lives, what it published.
+  // Else the runs are what it remembers, which whoever runs automations writes and both published lists are copies of; the
+  // rest is what the window wrote last, else what the runner remembers. With no window open nobody runs them, so what was
+  // going when the runner ended is over, as the Mac's screen says once it's open. listAt: when the lists were written by
   // whoever ran the automations (putawayfacts.js listTimes): the window's can be as old as the last time Herdr was
   // open, in a file saved just now.
   runner() {
     const dir = `${this.home}/.herdr/runner`, json = (f, none) => this.file(f, JSON.parse, none), arr = (v) => (Array.isArray(v) ? v : []), obj = (v) => (v && typeof v === "object" ? v : {});
     const state = `${dir}/state.json`, window = `${this.appHome}/shared.json`;
     if (this.alive()) { const s = json(state); if (s) return { listAt: { allow: s.automationsAt ?? null, prs: s.prsAt ?? null }, runs: arr(s.runs), automations: obj(s.automations), prs: obj(s.prs) }; }
-    const w = json(window);
-    if (Array.isArray(w?.["workspaces.automation.runs"])) return { listAt: P.listTimes((k) => w[k]), runs: w["workspaces.automation.runs"], automations: obj(w["workspaces.automations"]), prs: obj(w["workspaces.prs"]) };
-    return { listAt: P.listTimes(() => null), runs: arr(json(`${dir}/automations.json`)?.runs), automations: {}, prs: obj(json(`${dir}/prs.json`)?.items) };
+    const w = json(window), seen = Array.isArray(w?.["workspaces.automation.runs"]) ? w["workspaces.automation.runs"] : null;
+    let runs = json(`${dir}/automations.json`)?.runs;
+    runs = Array.isArray(runs) ? runs : seen ?? [];
+    if (runs.some((r) => r?.status === "queued" || r?.status === "running") && !this.reads.sessions.windows().length && this.over()) {
+      // When it was over: the runner's last sign of life, which stays as it is, so the time does too.
+      const beat = json(`${dir}/alive`)?.at;
+      runs = runs.map((r) => leftBehind(r, Math.max(r?.began ?? r?.at ?? 0, beat ?? 0)));
+    }
+    if (seen) return { listAt: P.listTimes((k) => w[k]), runs, automations: obj(w["workspaces.automations"]), prs: obj(w["workspaces.prs"]) };
+    return { listAt: P.listTimes(() => null), runs, automations: {}, prs: obj(json(`${dir}/prs.json`)?.items) };
   }
   // Whether a card's file may be read. One that's a link out of the workspace's own folder goes by the rule of Files, which has to
   // look first: until then it doesn't count. One it said no to is looked at again after a minute.
@@ -152,7 +170,7 @@ export class Needs {
   bell(on, waits) {
     const { sessions } = this.reads, features = this.features();
     const ids = new Set(on.map((w) => w.id)), waiting = new Set(waits.map((w) => w.id));
-    const { listAt, runs, automations, prs } = this.runner(), mine = runs.filter((r) => r && ids.has(r.ws));
+    const { listAt, prs, ...said } = this.runner(), { runs: mine, automations } = this.reads.autoruns.mine(said, on), { runs } = said;
     const store = this.counted(runs), gone = I.agentDismissals(store.dismissed);
     const agents = [...sessions.by].filter(([w]) => ids.has(w)).flatMap(([w, list]) => list.filter((s) => s.state).map((s) => ({ address: s.id, status: { asks: "blocked", works: "working", finished: "done" }[s.state] ?? "idle", tab: null, space: w, program: { name: s.name, key: s.app } })));
     const tabless = mine.map((r) => ({ ...r, tab: null })), ours = Object.fromEntries(Object.entries(prs).filter(([f, e]) => ids.has(e?.ws ?? /\/workspaces\/([^/]+)\/tasks\/[^/]+$/.exec(f)?.[1])));
@@ -166,7 +184,7 @@ export class Needs {
     const all = { allow: here(bell.allow), prs: here(bell.prs) }, v = this.away.view(all, on, listAt), allow = v.shown.allow, hidden = all.allow.filter((x) => !allow.includes(x));
     const ranOf = (list) => list.map((x) => { const r = runOf(x), a = x.bell?.allow; return { key: x.key, status: x.status, runId: r?.id ?? null, terminal: r?.terminal ?? null, times: r?.times ?? null, first: r?.first ?? (r?.times > 1 ? null : r?.at ?? null), ws: x.workspace, name: x.name, since: x.at ?? null, ...(a && { thing: `allow:${a.name}:${a.part}` }) }; });
     const waitingFor = (list) => ranOf(list.map((x) => ({ ...x, status: "waiting" })));
-    return { blocked, allow, prs: v.shown.prs, ran: [...ranOf(blocked), ...waitingFor(allow)], runs: mine, all, off: { ran: waitingFor(hidden) }, began, listAt };
+    return { blocked, allow, prs: v.shown.prs, ran: [...ranOf(blocked), ...waitingFor(allow)], runs: mine, all, off: { ran: waitingFor(hidden) }, began, runOf, listAt };
   }
 
   // Everything of these workspaces as it is now: what waits, and the view of what's hidden (putawayfacts.js view(): specs and
@@ -199,11 +217,12 @@ export class Needs {
     return {
       herdr: engine.state ?? "not-running", read: on.every((w) => papers.isRead(w.id)), waits: waits.sort(late), finished: finished.sort(late),
       rest: {
-        runs: named(bell.blocked, (x) => ({ title: short(x.text, 160), key: keyOf(x.key), was: wasOf(bell.began(x)), how: CLOSE })),
-        allow: named(bell.allow, (x) => ({ title: short(x.bell.title, 160), ...this.mark("allow", x) })),
+        runs: named(bell.blocked, (x) => ({ title: short(x.text, 160), run: bell.runOf(x)?.id ?? null, key: keyOf(x.key), was: wasOf(bell.began(x)), how: CLOSE })),
+        allow: named(bell.allow, (x) => ({ title: short(x.bell.title, 160), name: x.name ?? null, ...this.mark("allow", x) })),
         prs: named(bell.prs, (x) => ({ title: short(x.title || x.card, 160), number: Number.isInteger(x.number) ? x.number : null, url: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(x.url ?? "") ? x.url : null, why: short(x.reason, 80), ...this.mark("prs", x) })),
         try: { n: Object.values(tries).reduce((a, b) => a + b, 0), ws: tries },
       },
+      reads: this.reads.shows?.rows(on) ?? [],
       away: { n: v.hidden.count, ...(v.state.broken && { broken: true }), ...((v.hidden.things.length || v.hidden.workspaces.length) && { some: true }), sum: hex(JSON.stringify(underHidden(v))), ws: awayWs },
     };
   }

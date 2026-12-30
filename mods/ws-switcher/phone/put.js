@@ -5,10 +5,12 @@
 // so what's there is compared once more right before the new text takes its place. A window can't be kept from
 // writing in between, as it can't today between itself and herdr-ws-spec: that's 0.5 ms as a rule, 4 ms for one in twenty, 10 ms
 // at most (measured on a Mac at work). With a write about every 30 ms from both, 2 to 3 of 100 of the other one's are lost.
+// Whoever asks for `exact` (an automation's switch) loses none: there the two files change places, and what came out is looked at.
 
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 const TRIES = 5;       // how often the change is made again because somebody else wrote in between
 const WAITS = 150;     // how often to look for the lock again,
@@ -34,7 +36,7 @@ const same = (a, b) => (a === null || b === null ? a === b : a.equals(b));
 // Puts `next` where `was` (seen()) is: "in", "changed" when it isn't there any more, or "write" when it can't be written.
 // was.bytes null: the file is made, and never over one that came meanwhile. next null: it goes. last(): asked when all is
 // ready, right before; what it throws goes on, and nothing was written. Never makes a folder.
-export function swap(file, was, next, last = () => {}) {
+export function swap(file, was, next, last = () => {}, exact = false) {
   let at = file, mode = 0o644, tmp = null;
   if (next === null) return away(file, was, last);
   try {
@@ -54,11 +56,75 @@ export function swap(file, was, next, last = () => {}) {
     last();
     if ((was.bytes !== null && fs.realpathSync(file) !== at) || !same(seen(file).bytes, was.bytes)) { drop(tmp); return "changed"; }
   } catch (e) { drop(tmp); if (e?.syscall) return "write"; throw e; }
+  if (exact && was.bytes !== null) { const r = trade(at, tmp, was.bytes, Buffer.from(next)); if (r) return r; }
   try { if (was.bytes === null) { fs.linkSync(tmp, at); drop(tmp); } else fs.renameSync(tmp, at); }
   catch (e) { drop(tmp); return was.bytes === null && e.code === "EEXIST" ? "changed" : "write"; }
-  try { const d = fs.openSync(path.dirname(at), "r"); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch {}
+  flush(path.dirname(at));
   return "in";
 }
+const flush = (dir) => { try { const d = fs.openSync(dir, "r"); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch {} };
+
+// Two files change places in one step (RENAME_SWAP on a Mac, RENAME_EXCHANGE on Linux), which node can't and perl can. It's all in one small
+// program, so what doesn't belong out is out for a few microseconds, and it finishes when this one is ended meanwhile. It compares
+// once more, swaps, and looks at what came out. Not what the change was made from: somebody wrote right then, and that goes back in at
+// once; what comes out this time is the new text, or something later still, which goes back in as well. The file is never missing. Says
+// in, changed (whoever asked makes the change again on what's there now), cant, or stuck (the disk swapped once and won't again).
+// Lost can only be what somebody wrote twice within those microseconds, the second time without the first.
+export const SWAP = { perl: "/usr/bin/perl", code: `use strict;
+my ($call, $cwd, $at, $tmp) = @ARGV; $call += 0; $cwd += 0;
+sub inside { open(my $h, "<:raw", $_[0]) or return ""; local $/; my $t = <$h>; defined $t ? $t : "" }
+sub trade { syscall($call, $cwd, $tmp, $cwd, $at, 2) == 0 }
+sub says { print $_[0]; exit 0 }
+binmode(STDIN); my $was = do { local $/; <STDIN> }; $was = "" unless defined $was;
+my $put = inside($tmp);
+says("changed") if inside($at) ne $was;
+# compared
+trade() or says(-e $at ? "cant" : "changed");
+# swapped
+my $out = inside($tmp);
+says("in") if $out eq $was;
+while (trade()) { my $now = inside($tmp); says("changed") if $now eq $put; $put = $out; $out = $now; }
+says(-e $at ? "stuck" : "changed");
+` };
+const CALL = { darwin: { any: [488, -2] }, linux: { x64: [316, -100], arm64: [276, -100] } }[process.platform]; // renameatx_np, renameat2; and "from this folder"
+const short = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 12);
+function traded(at, tmp, was) {
+  const call = CALL?.any ?? CALL?.[process.arch];
+  if (!call) return "cant";
+  return spawnSync(SWAP.perl, ["-e", SWAP.code, ...call.map(String), at, tmp], { input: was, env: {}, encoding: "utf8" }).stdout || "ended";
+}
+// "in", "changed", or null: this disk can't swap, or there's no perl. Then it's renamed as every other file, with the gap that has.
+// The hidden file says in its name whose it is, what the change was made from and what it is, so sweep() knows what it holds.
+function trade(at, tmp, was, next) {
+  const mine = `${tmp.slice(0, -4)}.${process.pid}.${short(was)}.${short(next)}.tmp`;
+  try { fs.renameSync(tmp, mine); } catch { return null; } // a name too long for it
+  const r = traded(at, mine, was);
+  if (r !== "in" && r !== "changed") try { // it didn't begin, or didn't end: by what is where
+    if (same(fs.readFileSync(mine), next) && same(seen(at).bytes, was)) { fs.renameSync(mine, tmp); return null; }
+    return !back(at, mine, true) ? "write" : same(seen(at).bytes, next) ? "in" : "changed";
+  } catch { return "write"; }
+  drop(mine);
+  flush(path.dirname(at));
+  return r;
+}
+const MINE = /\.phone-[0-9a-f]{8}\.(\d+)\.([0-9a-f]{12})\.([0-9a-f]{12})\.tmp$/;
+// One that was ended around its swap. What it holds is the new text, what that was made from, or what the file has: it goes. Else it's
+// what somebody wrote at that very moment: it goes back in, unless the file was written since. Then it stays where it is, and this
+// says false, as it does while somebody else is still at it.
+function back(at, tmp, own = false) {
+  try {
+    const [, pid, was, next] = MINE.exec(tmp), held = fs.readFileSync(tmp);
+    if (!own && Number(pid) !== process.pid && Date.now() - fs.statSync(tmp).ctimeMs < LEFT && !gone(Number(pid))) return false;
+    const now = seen(at).bytes;
+    if (![was, next].includes(short(held)) && !(now && same(now, held))) {
+      if (!now || short(now) !== next || traded(at, tmp, now) !== "in") return false;
+      flush(path.dirname(at));
+    }
+    drop(tmp);
+    return true;
+  } catch (e) { return e?.code === "ENOENT"; }
+}
+const gone = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e?.code !== "EPERM"; } };
 // Makes a file that isn't there yet, and never over one that is: { is: "in", done }, "taken" (something has that name) or "write". The
 // text goes into a hidden file beside it, and link() gives that one its second name. begin(the hidden one's name): once it's
 // whole on the disk, last(): right before the link; what either throws goes on, and nothing was made. done(): takes the hidden
@@ -88,12 +154,14 @@ function away(file, was, last) {
 }
 const isThere = (file) => { try { fs.lstatSync(file); return true; } catch { return false; } };
 const drop = (tmp) => { if (tmp) fs.rmSync(tmp, { force: true }); };
-// What a writer that was ended in the middle left beside a file.
+// What a writer that was ended in the middle left beside a file. False: something is left there still, a change of somebody's (back()).
 export function sweep(file) {
   let at = file;
   try { at = fs.realpathSync(file); } catch {}
   const begin = `.${path.basename(at)}.phone-`;
-  try { for (const n of fs.readdirSync(path.dirname(at))) if (n.startsWith(begin) && n.endsWith(".tmp")) drop(`${path.dirname(at)}/${n}`); } catch {}
+  let clean = true;
+  try { for (const n of fs.readdirSync(path.dirname(at))) if (n.startsWith(begin) && n.endsWith(".tmp")) { const f = `${path.dirname(at)}/${n}`; if (MINE.test(n)) clean = back(at, f) && clean; else drop(f); } } catch {}
+  return clean;
 }
 
 // --- the lock ---
@@ -144,10 +212,10 @@ export async function hold(lock, { waits = WAITS, apart = APART } = {}) {
 
 // change(text) gives the new text, { gone: true } for no file any more, or { no: why }. It's asked again when somebody else
 // wrote in between, so it looks at what's there and not at what it knew. text is null when there's no file, and a text
-// given then makes one; else it's the file's, a byte order mark and its line ends too. begin(was, to): after it and before
-// anything is written, each time; not when nothing changes. lock: a file to hold meanwhile, or null. last(): as in swap().
+// given then makes one; else it's the file's, a byte order mark and its line ends too. exact: nothing that's written
+// meanwhile is lost (trade()). begin(was, to): after it and before anything is written, each time; not when nothing changes. lock: a file to hold meanwhile, or null. last(): as in swap().
 // Answers { is: "in", text } or { is: "no", why }: why is change()'s own word, or write, unsafe (not UTF-8) or busy.
-export async function put(file, change, { lock = null, begin = () => {}, last = () => {}, waits } = {}) {
+export async function put(file, change, { lock = null, begin = () => {}, last = () => {}, waits, exact = false } = {}) {
   const held = lock ? await hold(lock, { waits }) : null;
   if (typeof held === "string") return { is: "no", why: held };
   try {
@@ -160,7 +228,7 @@ export async function put(file, change, { lock = null, begin = () => {}, last = 
       if (next === was.text) return { is: "in", text: next };
       begin(was.text, next);
       // One that stood still for over a minute (the Mac slept) may have lost its lock to somebody who writes now.
-      const r = swap(file, was, next, () => { last(); if (held && !held.still()) throw new Lost(); });
+      const r = swap(file, was, next, () => { last(); if (held && !held.still()) throw new Lost(); }, exact);
       if (r === "in") return { is: "in", text: next };
       if (r === "write") return { is: "no", why: "write" };
     }

@@ -62,7 +62,7 @@ const markKey = (ws, key) => `${ws}\n${key}`;
 const saidOf = ({ since, turn }) => ({ ...(typeof since === "number" && { since }), ...(typeof turn === "number" && { turn }) });
 
 // anew: the things whose Not now ended because they changed, and when (a phone rings for them again).
-export const emptyState = () => ({ broken: false, marks: {}, archived: {}, closed: {}, anew: {} });
+export const emptyState = () => ({ broken: false, marks: {}, archived: {}, closed: {}, anew: {}, seen: {} });
 export const brokenState = () => ({ ...emptyState(), broken: true });
 
 // --- reading ---
@@ -75,6 +75,7 @@ function fold(state, l) {
   else if (l.act === "back" && k) { delete state.marks[k]; delete state.anew[k]; }
   else if (l.act === "over" && k) { const m = state.marks[k]; if (m && m.how === "later" && m.at === l.of) { delete state.marks[k]; if (l.why === "changed") state.anew[k] = l.at; } }
   else if (l.act === "dismiss" && typeof l.key === "string") state.closed[l.key] = { at: l.at, ...saidOf(l) };
+  else if (l.act === "runs-seen") state.seen[l.ws] = Math.max(l.at, state.seen[l.ws] ?? 0);
   else if (l.act === "archive-ws") state.archived[l.ws] = l.at;
   else if (l.act === "back-ws" || l.act === "forget") {
     delete state.archived[l.ws];
@@ -107,7 +108,7 @@ function parseText(text) {
 
 // The state with lines just written folded in, for a screen that shows a press at once.
 export function withLines(state, lines) {
-  const out = { broken: Boolean(state?.broken), marks: { ...obj(state?.marks) }, archived: { ...obj(state?.archived) }, closed: { ...obj(state?.closed) }, anew: { ...obj(state?.anew) } };
+  const out = { broken: Boolean(state?.broken), marks: { ...obj(state?.marks) }, archived: { ...obj(state?.archived) }, closed: { ...obj(state?.closed) }, anew: { ...obj(state?.anew) }, seen: { ...obj(state?.seen) } };
   for (const raw of arr(lines)) { const l = parsed(raw); if (l) fold(out, l); }
   return out;
 }
@@ -312,6 +313,18 @@ export function closes(state, now = Date.now()) {
   return Object.fromEntries(Object.entries(obj(state?.closed)).filter(([, c]) => now - c.at < CLOSE_MS));
 }
 export const closeLine = ({ ws, key, since, turn }, now = Date.now()) => JSON.stringify({ act: "dismiss", ws, key, at: now, ...saidOf({ since, turn }) });
+
+// --- the runs a person has looked at ---
+
+// { act: "runs-seen", ws, at }: the runs of a workspace's automations that ended until then were looked at, on the Automations screen
+// or on a phone: one mark for both. Without such a line nothing is known to be new, and the first look makes one.
+export const seenLine = (ws, at) => JSON.stringify({ act: "runs-seen", ws, at });
+// When they were looked at last, or null.
+export const seenOf = (state, ws) => (Object.hasOwn(obj(state?.seen), ws) ? state.seen[ws] : null);
+// Since when a run may be new: when it ended, or was held or missed.
+export const endedAt = (r) => r?.closed ?? r?.finishedAt ?? r?.turnDone ?? r?.at ?? 0;
+// The lines of a look at these runs until `upto`: one for each workspace where a run is newer than its last one, or has none yet.
+export const seenLines = (state, runs, ids, upto) => ids.filter((ws) => { const had = seenOf(state, ws); return had === null || (had < upto && arr(runs).some((r) => r?.ws === ws && endedAt(r) > had && endedAt(r) <= upto)); }).map((ws) => seenLine(ws, upto));
 
 // --- the lines of a press ---
 

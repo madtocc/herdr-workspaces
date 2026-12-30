@@ -11,7 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING, AGENTS } from "./install.js";
+import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING, AUTOS, AGENTS } from "./install.js";
 import { parseList, read, Book } from "./book.js";
 import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
@@ -29,7 +29,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const lacks = (list, dir = "") => list.every((n) => !fs.existsSync(path.join(here, "..", dir, n)));
 // The Agents mod's come only where the package has that mod, or they'd be waited for without end.
 const mods = () => { try { return path.dirname(read(path.join(here, "../../../source"))?.toString().trim() || "/none/none"); } catch { return "/none"; } };
-const part = [START, BOARD, AWAY, HANDING].some((list) => lacks(list)) || (lacks(AGENTS, "agents") && fs.existsSync(path.join(mods(), "ws-agents")));
+const part = [START, BOARD, AWAY, HANDING, AUTOS].some((list) => lacks(list)) || (lacks(AGENTS, "agents") && fs.existsSync(path.join(mods(), "ws-agents")));
 const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
 // Node's threads are there with the first look at the disk, and disk.js has read how many: what's started from here doesn't get that number (serve).
 await fs.promises.stat(here);

@@ -38,9 +38,10 @@
 //                                                        what needs attention (signed out, not authorized, another identity).
 //                                                        S: the Gmail senders the person confirmed as the same mailbox's
 //   node cli.js disconnect --ws W --connection c-…       removed from W at once (the connector itself stays authorized)
-//   node cli.js sweep   --ws W --boot B [--elsewhere rq-…=W2,…]   one-time lookups (lookup.js): new requests shown by this window,
-//   node cli.js preview --ws W --request rq-… --connection c-…        the account the person picked, checked; the answer
-//   node cli.js answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N] [--shown S]
+//   node cli.js sweep   --ws W --boot B [--elsewhere rq-…=W2,…] [--roots rq-…=<pid>,…]   one-time lookups (lookup.js): new requests shown
+//                                                        by this window, or by the part for phones while none is open,
+//   node cli.js preview --ws W --request rq-… --connection c-… [--resource <id>] [--root <pid>]   the account the person picked, checked; the answer
+//   node cli.js answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N] [--shown S] [--by <phone>-<act> --until <ms>] [--root <pid>]
 //
 // Exit 0 with { ok: true, … } or { ok: false, outcome, error }; 2 a usage mistake; 5 refused (run by an agent).
 import { realpathSync, readdirSync } from "node:fs";
@@ -70,7 +71,7 @@ export function parse(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (a === "--refresh" || a === "--own") { o[a.slice(2)] = true; continue; }
-    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|shown|address|confirm|ids|handles|agent)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
+    if (!/^--(ws|service|account|login|pending|connection|name|query|after|request|decision|limit|boot|who|elsewhere|roots|root|by|until|resource|shown|address|confirm|ids|handles|agent)$/.test(a) || v === undefined) throw new ConnectorError("usage", `doesn't know ${a}`);
     o[a.slice(2)] = v; i++;
   }
   return o;

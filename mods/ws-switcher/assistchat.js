@@ -13,13 +13,14 @@
 //    before the answer is saved does nothing twice.
 // Needs you is read by herdr-ws-inbox at that moment. Its rows are kept on the answer (inbox), never in its text, and only texts go
 // into a later prompt: no model reads them, and none is a task.
-import { localIso, dayKey, dayEvidence, citedRefs, coverageGaps, giveAnswer, parseChat, chatPath, parseEngineOutput, blockerOf, CHAT_CONTEXT_TURNS, CHAT_CONTEXT_BYTES, CHAT_TEXT_MAX } from "./alwaysfacts.js";
+import { localIso, dayKey, dayEvidence, citedRefs, findingsOn, coverageGaps, giveAnswer, mayAnswer, turnsTold, parseChat, chatPath, parseEngineOutput, blockerOf, CHAT_CONTEXT_BYTES, CHAT_TEXT_MAX } from "./alwaysfacts.js";
 import { CHAT, OPEN_MAX, REPLY_TEXT_MAX, isOpen, openCount, openForCheck, placesFor, folderOf, offSpaces, applyTasks, putRow, refKey, replyTo, replyText, showsReply, offersReply, withReply, withReplied, plainReply, peopleIn,
-  lookKey, lookReady, looksDue, liveRun, lookFolder, lookEnds, lookSays, plainQuestion, QUESTION_LEN, groupOf, stateWords, emptyBody, logged, line, long } from "./assistfacts.js";
+  lookKey, lookReady, looksDue, liveRun, lookFolder, lookEnds, lookSays, plainQuestion, QUESTION_LEN, groupOf, stateWords, emptyBody, logged, line, long, needsLine } from "./assistfacts.js";
 import { gateFor } from "./assistlook.js";
 import { TASK_DOES } from "./assistant.js";
 import { putAside, betterLine } from "./assistlearn.js";
 import { SECTIONS } from "./inboxfacts.js";
+import { aboutOf, ownerIn, litTurns, litWorld } from "./alwaysphone.js";
 
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -59,7 +60,7 @@ export function tasksForChat(file, bodies, nameOf) {
   });
 }
 export function chatPromptFor({ agent, watch, tasks, spaces, turns, request, day, now }) {
-  let past = arr(turns).filter((t) => t.id !== request.id).slice(-CHAT_CONTEXT_TURNS).map((t) => ({ who: t.role, text: t.text, ...(t.draft ? { draft: t.draft.text } : {}) }));
+  let past = turnsTold(turns, request).map((t) => ({ who: t.role, text: t.text, ...(t.draft ? { draft: t.draft.text } : {}) }));
   while (past.length && JSON.stringify(past).length > CHAT_CONTEXT_BYTES) past = past.slice(1);
   return [
     `You are ${agent?.name ?? "the assistant"}, one person's assistant, in their chat ("I" and "me" are that person). Now: ${localIso(now)}. You have no tools. You name actions, and Herdr does them after your answer and says in its own words what was done.`,
@@ -248,25 +249,31 @@ function rowOf(section, it) {
   if (section === "review") return { text: text(`${it.id} ${it.title ?? ""}`.trim(), it.toTryTotal ? `${it.toTryUnchecked ?? 0} of ${it.toTryTotal} to try` : ""), ...(ws ? show(`board/${ws}${plain(it.id) ? `/${it.id}/reveal` : ""}`) : show("inbox")) };
   return { text: text(`#${it.number ?? "?"} ${it.title ?? ""}`.trim(), it.reason), ...(/^https:\/\/github\.com\/[^\s"']+$/.test(String(it.url ?? "")) ? { url: it.url } : show("inbox")) };
 }
-// herdr-ws-inbox's answer as the chat shows it, without the workspaces that are switched off for the assistant.
-export function inboxView(json, { off = [], nameOf = (id) => id, now = Date.now(), first = INBOX_FIRST } = {}) {
-  const groups = [];
+// What a phone needs to know of a row (alwaysphone.js needsIn): whose it is, what a tap opens, and what the part for phones finds it by,
+// which has rules of its own for whose it is. ws: of what it's about; home: of the always-on agent that has it.
+const BY = { blocked: { terminal: "terminal", run: "runId" }, allow: { automation: "name" }, specs: { paper: "id" }, review: { card: "id" }, prs: { card: "card" } };
+const ofRow = (section, it) => ({ ws: it.workspace || null, ...Object.fromEntries(Object.entries(BY[section] ?? {}).filter(([, k]) => it[k] != null).map(([as, k]) => [as, String(it[k])])), ...(section === "agents" && { title: line(it.title, 200), home: it.home ?? it.workspace ?? null, agent: it.agent ?? null, finding: it.findingId ?? null, task: it.task ?? null }) });
+// herdr-ws-inbox's answer as the chat shows it, without the workspaces that are switched off for the assistant. dark(id), for a
+// phone's question: those off for phones; then a row that names no workspace is left out as well, and so are the notes. about: whose rows these are.
+export function inboxView(json, { off = [], dark = null, nameOf = (id) => id, now = Date.now(), first = INBOX_FIRST } = {}) {
+  const groups = [], about = new Set();
   for (const s of SECTIONS) {
-    const all = arr(obj(json?.sections)?.[s.key]).filter((it) => !off.includes(it?.workspace));
-    if (all.length) groups.push({ key: s.key, title: s.title, n: all.length, rows: all.slice(0, first).map((it) => ({ ...rowOf(s.key, it), ...(it.workspace ? { ws: line(nameOf(it.workspace), 60) } : {}) })) });
+    const all = arr(obj(json?.sections)?.[s.key]).filter((it) => !off.includes(it?.workspace) && (!dark || (it?.workspace && ![it.workspace, it.home].some((id) => id && dark(id)))));
+    for (const it of all) for (const id of [it.workspace || "?", it.home]) if (id) about.add(id);
+    if (all.length) groups.push({ key: s.key, title: s.title, n: all.length, rows: all.slice(0, first).map((it) => ({ ...rowOf(s.key, it), of: ofRow(s.key, it), ...(it.workspace ? { ws: line(nameOf(it.workspace), 60) } : {}) })) });
   }
-  return { at: now, n: groups.reduce((n, g) => n + g.n, 0), groups, notes: arr(json?.notes).filter((x) => typeof x === "string" && !off.some((id) => x.startsWith(`${id}'s `))).map((x) => line(x, 200)).slice(0, 5) };
+  if (!dark && arr(json?.notes).length) about.add("?");
+  return { at: now, n: groups.reduce((n, g) => n + g.n, 0), about: [...about], groups, notes: (dark ? [] : arr(json?.notes)).filter((x) => typeof x === "string" && !off.some((id) => x.startsWith(`${id}'s `))).map((x) => line(x, 200)).slice(0, 5) };
 }
-export async function readInbox(run, now, first) {
+export async function readInbox(run, now, first, dark = null) {
   const bin = run.readers().replace(/\/always\/$/, "/bin/herdr-ws-inbox"), r = await run.exec("node", [bin, "--all", "--json"], { timeout: 60000 }).catch(() => null);
   let json = null;
   try { json = JSON.parse(String(r?.stdout ?? "")); } catch { json = null; }
   if (r?.code !== 0 || !obj(json?.sections)) return null;
   const defs = run.defs() ?? [];
-  return inboxView(json, { off: offSpaces((await run.files.assistant()).file), nameOf: (id) => defs.find((d) => d?.id === id)?.name ?? id, now, first });
+  return inboxView(json, { dark, off: offSpaces((await run.files.assistant()).file), nameOf: (id) => defs.find((d) => d?.id === id)?.name ?? id, now, first });
 }
 const INBOX_FAILED = "Needs you couldn't be read, so I can't say what waits. Open Needs you to see it.";
-const clock = (t) => { const d = new Date(t), two = (n) => String(n).padStart(2, "0"); return `${two(d.getHours())}:${two(d.getMinutes())}`; };
 
 // --- one message answered ---
 
@@ -274,30 +281,36 @@ const clock = (t) => { const d = new Date(t), two = (n) => String(n).padStart(2,
 // out to ask for something else comes back here.
 export const takes = (req) => req.kind === "ask" || (req.kind === "setup" && !req.pick && (!req.on || asksInbox(req.text)));
 
-export async function answerChat(run, a, req, { st, file }, now) {
-  const defs = run.defs() ?? [], quick = asksInbox(req.text), key = `${a.ws}/${a.id}/${req.id}`;
-  let ans = { reply: "", setup: "", draft: null, cites: [], elsewhere: [], actions: quick ? [{ do: "inbox", said: req.text }] : [], over: false }, seen = [], error = null, spaces = [];
+// off(id): off for phones, for a message from one (always false for one written on the Mac). none: whether none is off at all. The answer is then made as if those weren't there.
+const SETUP_THERE = "How I'm set up is changed on your Mac, in Setup.";
+export async function answerChat(run, agent, req, { off = () => false, none = true, ...all }, now) {
+  const phone = req.from === "phone", every = run.defs() ?? [], { a, st, file, defs } = phone ? litWorld({ a: agent, ...all, defs: every }, { off, none }) : { a: agent, ...all, defs: every };
+  const owner = ownerIn(every), quick = asksInbox(req.text), key = `${a.ws}/${a.id}/${req.id}`;
+  let ans = { reply: "", setup: "", draft: null, cites: [], elsewhere: [], actions: quick ? [{ do: "inbox", said: req.text }] : [], over: false }, seen = [], error = null, why = null, spaces = [], about = [];
   if (!quick) {
     let let_go;
-    const off = new Promise((res) => { let_go = () => res(null); });
+    const gone = new Promise((res) => { let_go = () => res(null); });
     run.offs.set(key, let_go);
     try {
       if (!file) throw new Error("Its tasks can't be read, so nothing was answered or changed.");
       const bodies = await run.files.bodies(a, openForCheck(file)), who = (await run.files.assistant()).file, chat = parseChat((await run.read(chatPath(run.home(), a))) ?? "");
       spaces = placesFor(defs, who.spaces);
       seen = tasksForChat(file, bodies, (id) => spaces.find((s) => s.id === id)?.name ?? null);
-      const prompt = chatPromptFor({ agent: a, watch: (a.watches ?? [])[0] ?? null, tasks: seen, spaces, turns: chat.turns, request: req, day: dayEvidence(a, st, dayKey(now)), now });
+      const turns = phone ? litTurns(chat.turns, { off, none }) : chat.turns;
+      about = aboutOf({ a, file, rows: seen.map((t) => file.tasks[t.id]), findings: findingsOn(st, dayKey(now)), turns: turnsTold(turns, req) }, owner);
+      const prompt = chatPromptFor({ agent: a, watch: (a.watches ?? [])[0] ?? null, tasks: seen, spaces, turns, request: req, day: dayEvidence(a, st, dayKey(now)), now });
       const schema = chatSchema(seen.map((t) => t.n), spaces.map((s) => s.id), [...new Set(spaces.flatMap((s) => s.projects))].slice(0, 200));
-      const r = await Promise.race([run.model(a, prompt, { work: "writing", kind: "chat", schema, file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" }), off]);
+      const r = await Promise.race([run.askChat(agent, req, prompt, { work: "writing", kind: "chat", schema, file: `.chat-prompt-${Math.random().toString(36).slice(2, 10)}.txt`, what: "answer" }), gone]);
       if (!r) return; // cancelled: what comes later is dropped
       const p = r.ok ? parseEngineOutput(r.provider, r.stdout, r.last) : null, got = p?.ok ? readChat(p.review) : null;
       if (got?.ok) ans = got;
-      else error = !r.ok ? r.error : blockerOf(`${p.error ?? ""} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again";
+      else if (!r.ok) ({ error, why = null } = r);
+      else error = blockerOf(`${p.error ?? ""} ${r.stderr ?? ""}`) ? "Its account needs a sign-in: sign in, then ask again" : "No answer came back: ask again";
     } catch (e) { error = String(e?.message ?? e); }
     finally { if (run.offs.get(key) === let_go) run.offs.delete(key); }
   }
-  const names = knownNames(file), own = Boolean(ans.setup && run.onSetup && askedFor(req.text, ans.setup, names));
-  const wants = ans.actions.some((x) => x.do === "inbox" && askedFor(req.text, x.said, names)),inbox = wants ? await readInbox(run, now) : null;
+  const names = knownNames(file), there = Boolean(ans.setup) && (phone || !run.onSetup), own = Boolean(ans.setup && !there && askedFor(req.text, ans.setup, names));
+  const wants = ans.actions.some((x) => x.do === "inbox" && askedFor(req.text, x.said, names)),inbox = wants ? await readInbox(run, now, undefined, none ? null : off) : null;
   // The conversation with the answer in it, once what's asked for is done. set: what the setup turn answered, when it had a part.
   const end = async (c, set = null) => {
     let did = { lines: [], refused: false }, aside = [];
@@ -316,23 +329,28 @@ export async function answerChat(run, a, req, { st, file }, now) {
         });
       } catch (e) { did = { lines: [`Nothing was changed. ${String(e?.message ?? e).replace(/[.]$/, "")}.`], refused: true }; }
     }
-    const lines = [...did.lines, ...(ans.setup && !own ? ["Nothing was changed in my setup: I act only on what you ask in your own words, not on what's quoted."] : []), ...(ans.over ? [`I do ${ACTIONS_MAX} things at a time: ask for the rest again.`] : []), ...ans.elsewhere.map((k) => ELSEWHERE[k]),
-      ...(wants ? [!inbox ? INBOX_FAILED : inbox.n ? `What needs you, as of ${clock(inbox.at)}` : inbox.notes.length ? `Nothing that could be read needs you, as of ${clock(inbox.at)}.` : `Nothing needs you, as of ${clock(inbox.at)}.`] : [])];
-    if (set?.error && !lines.length) return giveAnswer(c, req.id, set, at);
+    const lines = [...did.lines, ...(there ? [SETUP_THERE] : ans.setup && !own ? ["Nothing was changed in my setup: I act only on what you ask in your own words, not on what's quoted."] : []), ...(ans.over ? [`I do ${ACTIONS_MAX} things at a time: ask for the rest again.`] : []), ...ans.elsewhere.map((k) => ELSEWHERE[k]),
+      ...(wants ? [!inbox ? INBOX_FAILED : inbox.n || !inbox.notes.length ? needsLine(inbox.n, inbox.at) : needsLine(0, inbox.at).replace("Nothing", "Nothing that could be read")] : [])];
+    if (set?.error && !lines.length) return giveAnswer(c, req.id, { ...set, about }, at);
     if (set) lines.push(set.error ? `My setup is as it was. ${set.error}` : set.reply);
     // A question beside the change, whose answer isn't said below.
     if (set?.again && !did.lines.length && !ans.elsewhere.length && !wants && !ans.cites.length) lines.push("Ask the rest again on its own, and I'll answer that.");
     for (const x of aside) betterLine(run.files, run, a, x).catch((e) => console.log(`assistant: ${String(e?.message ?? e)}`));
     // Its own words could tell of something that wasn't done.
-    const text = [...lines, did.refused || (ans.setup && !own) || ((wants || set) && !ans.cites.length) ? "" : ans.reply].filter(Boolean).join("\n") || "I didn't get that. Can you say it another way?";
+    const text = [...lines, did.refused || (ans.setup && !own && !there) || ((wants || set) && !ans.cites.length) ? "" : ans.reply].filter(Boolean).join("\n") || "I didn't get that. Can you say it another way?";
     const turns = c.turns.map((t) => (t.id === req.id && !set ? { ...t, kind: "ask" } : t));
-    const next = giveAnswer({ ...c, turns }, req.id, error ? { error } : { reply: text, draft: ans.draft, note: set?.note ?? null, link: set?.link ?? (aside.length === 1 ? `task/${aside[0].row.id}` : null), refs: citedRefs(st, ans.cites), gaps: ans.cites.length || !lines.length ? coverageGaps(a, st, at) : [] }, at);
+    const next = giveAnswer({ ...c, turns }, req.id, error ? { error, why, about } : { reply: text, about: saysOf(`${text}\n${ans.draft ?? ""}`, spaces, [...new Set([...about, ...(inbox?.about ?? [])])]), draft: ans.draft, note: set?.note ?? null, link: set?.link ?? (aside.length === 1 ? `task/${aside[0].row.id}` : null), refs: citedRefs(st, ans.cites), gaps: ans.cites.length || !lines.length ? coverageGaps(a, st, at) : [] }, at);
     return inbox ? { ...next, turns: withInbox(next.turns, `${req.id}-a`, inbox) } : next;
   };
   // Its setup's part first, saved together with the answer; when that turn finds nothing of its own in it, the answer is what's here.
   if (own && !error && !(await run.onSetup(a, { ...req, text: ownWords(req.text, names), alone: true, say: end }, { report: true }))) return;
   // Cancelled meanwhile: nothing is done.
-  await run.editChat(a, (c) => (!c.pending.includes(req.id) || (c.running && c.running.id !== req.id) ? c : end(c)));
+  await run.editChat(a, (c) => (mayAnswer(c, req) ? end(c) : c));
+}
+// With the workspaces its words name: it's told of all of them, so that it can say where a new task goes.
+function saysOf(text, spaces, about) {
+  const words = ` ${lower(text).join(" ")} `, says = (n) => { const l = lower(n).join(" "); return Boolean(l) && words.includes(` ${l} `); };
+  return [...new Set([...about, ...spaces.filter((s) => [s.name, s.id, ...arr(s.projects)].some(says)).map((s) => s.id)])].sort();
 }
 // The list on its answer. The older answers keep how many there were, without theirs.
 export const withInbox = (turns, id, inbox) => turns.map((t) => (t.id === id ? { ...t, inbox } : t.inbox?.groups ? { ...t, inbox: { at: t.inbox.at, n: t.inbox.n } } : t));

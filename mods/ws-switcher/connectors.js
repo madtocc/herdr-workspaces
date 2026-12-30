@@ -18,8 +18,8 @@
 //   lookup-answer  { ws, request, decision: allow | deny | dismiss | narrow, limit?, who }   the person's answer from that
 //                                      prompt (the only way a request is answered); allow reads once and hands it back
 // Requests (<ws>/requests.json) are published per workspace (no result, no account content). A new one is stamped with
-// this window (its Herdr process, `boot`) and shown with a toast whose click opens its prompt; one whose window is gone
-// (Herdr restarted), whose requester went away or whose 10 minutes passed is ended by a sweep, reading nothing.
+// this window (its Herdr process, `boot`) and shown with a toast whose click opens its prompt; one whose requester
+// went away or whose 10 minutes passed is ended by a sweep, reading nothing; one whose window is gone is shown by the next.
 // Every operation is idempotent by its ids (pending, connection), so two windows doing one ask is harmless.
 import { STORE_KEY, ASK_KEY, ANSWER_KEY, DIR, parseConnections, parseAccounts, wsView, plainWs, pendingId, connId, claudeAccountId, ghLogin, parseHolds,
   parseRequests, requestId, askWords, serviceOf, label, shownOf, parseMeasured } from "./connfacts.js";
@@ -117,7 +117,7 @@ export class ConnectorStore {
     return { id: x.id, agent: label(x.agent, 40), who: label(this.who(x.terminal) ?? x.who ?? "", 60) || null, terminal: x.terminal, service: x.service, op: x.op, in: label(x.in, 200),
       from: x.from ?? null, to: x.to ?? null, limit: x.limit, page: Boolean(x.page), at: x.at, expiresAt: x.expiresAt, state: x.state, mine: Boolean(this.boot && x.shownBy === this.boot),
       connection: x.connection ?? null, account: x.account ?? null, resource: x.resource ? { name: label(x.resource.name, 120) } : null, resolveError: x.resolveError ?? null,
-      nameUse: { runs: Number(x.nameUse?.runs) || 0, calls: Number(x.nameUse?.calls) || 0 }, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null,
+      nameUse: { runs: Number(x.nameUse?.runs) || 0, calls: Number(x.nameUse?.calls) || 0 }, approvedLimit: x.approvedLimit ?? null, results: x.results ?? null, more: x.more ?? null, why: x.why ? label(x.why, 240) : null, endedAt: x.endedAt ?? null, byPhone: Boolean(x.answeredBy?.act),
       elsewhere: x.state === "pending" ? this.away(x) : null,
       // What this view draws, kept for Allow once: the prompt sends it back and the answer reads only if the file still says it.
       shown: JSON.stringify(shownOf(x)) };
@@ -125,7 +125,8 @@ export class ConnectorStore {
 
   // A workspace's waiting requests looked at again (cli.js sweep): new ones shown here (a toast), the others ended
   // when their time, their requester or the window that showed them is gone. Every 10 s while any waits; at once for
-  // a new one or one past its time.
+  // a new one or one past its time. With no window open the part for phones does the same (phone/readshow.js), and what it showed
+  // is this window's once that one is gone.
   sweepSoon(ws, requests, cx) {
     if (!cx || !this.boot || this.sweeping.has(ws)) return;
     const now = Date.now();

@@ -51,7 +51,7 @@ export const textSum = (bytes) => sha(bytes);
 export const questionSum = (q) => partsSum([q?.text, q?.why, q?.recommended, ...(q?.options ?? []).flatMap((o) => [o?.letter, o?.text])]);
 // The sum of a criterion that waits for a check by hand, the same way: { n, text, left: what's left to check }.
 export const checkSum = (c) => partsSum([c?.n, c?.text, ...(c?.left ?? [])]);
-function partsSum(parts) {
+export function partsSum(parts) {
   return sha(Buffer.concat(parts.flatMap((p) => { const b = Buffer.from(String(p ?? ""), "utf8"); return [Buffer.from(`${b.length}:`), b, Buffer.from("\n")]; })));
 }
 

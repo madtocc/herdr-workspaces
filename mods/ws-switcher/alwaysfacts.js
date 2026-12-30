@@ -1417,7 +1417,7 @@ export const blockerOf = (text) => (/log ?in|sign ?in|authenticat|api key|\/logi
 // ======================================================================================================
 // S3: one continuing conversation per agent, drafts, and what the person does with a finding.
 //
-// ~/.herdr/always-on/<ws>/<agent>/chat.json { v, gen, turns: [turn], pending: [request id], running: { id, at } | null }
+// ~/.herdr/always-on/<ws>/<agent>/chat.json { v, gen, turns: [turn], pending: [request id], running: { id, at, by? } | null }
 //   turn: { id, role: "me" | "agent", kind: "ask" | "draft" | "discuss" | "setup" | "summary", text, finding?, at,
 //           draft?: { text, edited, at }, error? }
 //   a setup's turns (kind "setup": the chat that drafts its setup, setupfacts.js) also have, the person's: asked? (the open
@@ -1425,6 +1425,10 @@ export const blockerOf = (text) => (/log ?in|sign ?in|authenticat|api key|\/logi
 // The screen never writes it: it drops a request in .chat-in/ (one small file each) and the switcher's store takes it
 // in under the agent's chat lock, answers it with one tool-free turn, and writes the answer. Nothing of it goes
 // through shared state. A scheduled check never touches it, and it never waits for one.
+//   Later fields, which a window from before leaves as they are: a message from a phone has from: "phone", without (the workspaces that
+//   were off for phones when it was written) and booked (the day it counted for); running.by is whoever answers, a word of its
+//   own for each answer; an answer has about (the workspaces it was made from, "?" one that isn't known), never sent to a phone,
+//   and why ("limit") when that's what it ended by.
 
 export const CHAT_KEEP = 200;            // turns kept
 export const CHAT_CONTEXT_TURNS = 24;    // turns a reply sees
@@ -1455,7 +1459,9 @@ export function chatRequest(x) {
   const r = obj(x);
   if (!r || !plainId(r.id)) return { ok: false, error: "no id" };
   const at = Number(r.at) || Date.now();
-  if (r.kind === "cancel" || r.kind === "retry") return plainId(r.turn) ? { ok: true, req: { id: r.id, kind: r.kind, turn: r.turn, at } } : { ok: false, error: "no message" };
+  const phone = r.from === "phone" ? { from: "phone", without: arr(r.without).filter((x) => typeof x === "string").slice(0, 500) } : {};
+  if (r.kind === "cancel" || r.kind === "retry") return plainId(r.turn) ? { ok: true, req: { id: r.id, kind: r.kind, turn: r.turn, at, ...phone } } : { ok: false, error: "no message" };
+  if (phone.from && r.kind !== "ask") return { ok: false, error: "not a kind of request" }; // an agent's setup is changed on the Mac
   if (r.kind === "setup") {
     const text = String(r.text ?? "").replace(/\u0000/g, "").trim(), pick = obj(r.pick);
     if (!text) return { ok: false, error: "empty" };
@@ -1468,46 +1474,60 @@ export function chatRequest(x) {
   if ((r.kind === "ask" || r.kind === "edit") && !text.trim()) return { ok: false, error: "empty" };
   if ((r.kind === "draft" || r.kind === "discuss") && !plainId(r.finding)) return { ok: false, error: "no finding" };
   if (r.kind === "edit" && !plainId(r.draft)) return { ok: false, error: "no draft" };
-  return { ok: true, req: { id: r.id, kind: r.kind, text, finding: plainId(r.finding) ? r.finding : null, draft: r.draft ?? null, at } };
+  return { ok: true, req: { id: r.id, kind: r.kind, text, finding: plainId(r.finding) ? r.finding : null, draft: r.draft ?? null, at, ...phone } };
 }
 // A request taken in: an edit changes its draft at once; anything else is the person's turn, waiting for an answer.
 // Taken twice (two windows, a retry), it's there once.
 export function takeRequest(c, req, now = Date.now()) {
+  // Two programs may take one Cancel or Try again, one of them late: each counts once (took, on the message), or an old Cancel would
+  // also stop what was tried again since.
+  const about = req.kind === "cancel" || req.kind === "retry" ? c.turns.find((x) => x.id === req.turn && x.role === "me") : null;
+  if (about?.took?.includes(req.id)) return c;
+  const took = about ? { took: [...arr(about.took), req.id].slice(-20) } : {};
   // Cancelled: out of the queue whether it waits or is being answered, so a late answer finds nothing to answer. The
   // message stays, with Try again.
   if (req.kind === "cancel") {
     if (!c.pending.includes(req.turn)) return c;
-    return { ...c, turns: c.turns.map((t) => (t.id === req.turn ? { ...t, cancelled: true } : t)), pending: c.pending.filter((x) => x !== req.turn), running: c.running?.id === req.turn ? null : c.running };
+    return { ...c, turns: c.turns.map((t) => (t.id === req.turn ? { ...t, cancelled: true, ...took } : t)), pending: c.pending.filter((x) => x !== req.turn), running: c.running?.id === req.turn ? null : c.running };
   }
   // Tried again: the same message, after whatever came since, its failed answer gone.
   if (req.kind === "retry") {
     const t = c.turns.find((x) => x.id === req.turn && x.role === "me"), failed = c.turns.some((x) => x.id === `${req.turn}-a` && x.error);
     if (!t || c.pending.includes(t.id) || !(t.cancelled || failed)) return c;
-    const { cancelled, ...me } = t;
-    return { ...c, turns: [...c.turns.filter((x) => x.id !== t.id && x.id !== `${t.id}-a`), me], pending: [...c.pending, t.id] };
+    // It counts as from where it's tried again. From a phone it's a question, whatever it was: that never changes a setup.
+    const { cancelled, from, without, booked, ...me } = { ...t, ...took }, { asked, pick, on, ...plain } = me;
+    const again = req.from === "phone" ? { ...plain, kind: "ask", from: "phone", without: req.without } : me;
+    return { ...c, turns: [...c.turns.filter((x) => x.id !== t.id && x.id !== `${t.id}-a`), again], pending: [...c.pending, t.id] };
   }
   if (c.turns.some((t) => t.id === req.id) || (req.kind === "edit" && c.turns.some((t) => t.editedBy === req.id))) return c;
   if (req.kind === "edit") {
     return { ...c, turns: c.turns.map((t) => (t.id === req.draft && t.draft ? { ...t, draft: { text: req.text, edited: true, at: now }, editedBy: req.id } : t)) };
   }
   const words = req.kind === "draft" ? (req.text || "Draft a reply for this.") : req.kind === "discuss" ? (req.text || "Let's talk about this.") : req.text;
-  return { ...c, turns: [...c.turns, { id: req.id, role: "me", kind: req.kind, text: words, finding: req.finding, at: req.at, ...(req.asked ? { asked: req.asked } : {}), ...(req.pick ? { pick: req.pick } : {}), ...(req.on ? { on: req.on } : {}) }].slice(-CHAT_KEEP), pending: [...c.pending, req.id] };
+  return { ...c, turns: [...c.turns, { id: req.id, role: "me", kind: req.kind, text: words, finding: req.finding, at: req.at, ...(req.asked ? { asked: req.asked } : {}), ...(req.pick ? { pick: req.pick } : {}), ...(req.on ? { on: req.on } : {}), ...(req.from ? { from: req.from, without: req.without } : {}) }].slice(-CHAT_KEEP), pending: [...c.pending, req.id] };
 }
 // The next request to answer, when none is running (or the one running went stale: its window closed mid-answer).
-export function nextRequest(c, now = Date.now()) {
+// skip(turn): one that somebody else has to answer; what's behind it goes on.
+export function nextRequest(c, now = Date.now(), { skip = () => false } = {}) {
   if (!c || c.corrupt || !c.pending.length) return null;
   if (c.running && now - (c.running.at ?? 0) < CHAT_RUNNING_STALE_MS) return null;
-  return c.turns.find((t) => t.id === c.pending[0]) ?? null;
+  for (const id of c.pending) { const t = c.turns.find((x) => x.id === id); if (t && !skip(t)) return t; }
+  return null;
 }
-export const startAnswer = (c, id, now = Date.now()) => ({ ...c, running: { id, at: now } });
-export function giveAnswer(c, id, { reply, draft = null, error = null, refs = [], gaps = [], note = null, link = null }, now = Date.now()) {
+export const startAnswer = (c, id, now = Date.now(), by = null) => ({ ...c, running: { id, at: now, ...(by ? { by } : {}) } });
+// Whether the answer to req still counts: nobody cancelled it, and nobody else began it anew since (req.by, as startAnswer had it).
+export const mayAnswer = (c, req) => c.pending.includes(req.id) && (req.by ? c.running?.id === req.id && c.running.by === req.by : !c.running || c.running.id === req.id);
+export function giveAnswer(c, id, { reply, draft = null, error = null, refs = [], gaps = [], note = null, link = null, about = null, why = null }, now = Date.now()) {
   const me = c.turns.find((t) => t.id === id);
   const turn = { id: `${id}-a`, role: "agent", kind: me?.kind ?? "ask", text: clip(error ?? reply ?? "", CHAT_TEXT_MAX), finding: me?.finding ?? null, at: now,
     ...(error ? { error: true } : {}), ...(!error && draft ? { draft: { text: String(draft).slice(0, CHAT_TEXT_MAX), edited: false, at: now } } : {}),
     ...(!error && arr(refs).length ? { refs: arr(refs).slice(0, 12) } : {}), ...(!error && arr(gaps).length ? { gaps: arr(gaps).slice(0, 8) } : {}),
-    ...(note ? { note: clip(note, 300) } : {}), ...(link ? { link } : {}) };
+    ...(note ? { note: clip(note, 300) } : {}), ...(link ? { link } : {}), ...(about ? { about } : {}), ...(why ? { why } : {}) };
   return { ...c, turns: [...c.turns.filter((t) => t.id !== turn.id), turn].slice(-CHAT_KEEP), pending: c.pending.filter((x) => x !== id), running: null };
 }
+
+// The turns before a request that its prompt may hold.
+export const turnsTold = (turns, request) => arr(turns).filter((t) => t.id !== request.id).slice(-CHAT_CONTEXT_TURNS);
 
 export const CHAT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["reply"],
@@ -1521,7 +1541,7 @@ export function chatPrompt({ agent, watch, findings = {}, turns = [], request, n
     key: f.id, kind: f.kind, title: f.title, who: f.who, status: f.status, due: f.due ?? null, handled: Boolean(f.handled), snoozedUntil: f.snoozed?.until ?? null,
     reason: f.reason, evidence: arr(f.evidence).slice(-4).map((e) => ({ id: `${e.source}:${e.id}`, at: e.at, author: e.author, text: e.text })),
   }));
-  let past = arr(turns).filter((t) => t.id !== request.id).slice(-CHAT_CONTEXT_TURNS).map((t) => ({ who: t.role, text: t.text, ...(t.draft ? { draft: t.draft.text } : {}) }));
+  let past = turnsTold(turns, request).map((t) => ({ who: t.role, text: t.text, ...(t.draft ? { draft: t.draft.text } : {}) }));
   while (past.length && JSON.stringify(past).length > CHAT_CONTEXT_BYTES) past = past.slice(1);
   const about = request.finding ? rep.find((f) => f.key === request.finding) ?? null : null;
   return [
@@ -1558,21 +1578,24 @@ export function parseChatOutput(stdout, provider = "claude", lastMessage = null)
 
 // Snooze until a time: out of the active count till then, back once (at the next active window when that's outside
 // the watch's hours). Refused when the finding changed since it was shown (rev: its `updated`), was handled or resolved.
+const CHANGED = { ok: false, stale: true, error: "It changed since it was shown: look again" };
 export function snoozeFinding(st, id, { until, now = Date.now(), rev = null, hours = null } = {}) {
   const f = st?.findings?.[id];
-  if (!f) return { ok: false, error: "That finding isn't there any more" };
+  if (!f) return { ok: false, gone: true, error: "That finding isn't there any more" };
   if (f.handled) return { ok: false, error: "It was handled meanwhile: nothing was snoozed" };
   if (f.status !== "open") return { ok: false, error: "It was resolved meanwhile: nothing was snoozed" };
-  if (rev != null && f.updated !== rev) return { ok: false, error: "It changed since it was shown: look again" };
+  if (rev != null && f.updated !== rev) return CHANGED;
   const t = typeof until === "number" ? until : Date.parse(until);
   if (!(t > now)) return { ok: false, error: "Snooze until a time to come" };
   const back = hours ? nextWindow(hours, t) ?? t : t;
   return { ok: true, state: { ...st, findings: { ...st.findings, [id]: { ...f, snoozed: { until: localIso(back), at: now } } } } };
 }
 // Handled: out of Needs you for good; more evidence for the same commitment stays quiet. A new request is a new finding.
-export function handleFinding(st, id, { now = Date.now() } = {}) {
+// rev, when it's given (a phone's press): as snoozeFinding's.
+export function handleFinding(st, id, { now = Date.now(), rev = null } = {}) {
   const f = st?.findings?.[id];
-  if (!f) return { ok: false, error: "That finding isn't there any more" };
+  if (!f) return { ok: false, gone: true, error: "That finding isn't there any more" };
+  if (rev != null && f.updated !== rev) return CHANGED;
   if (f.handled) return { ok: true, state: st };
   const g = { ...f, handled: { at: now } };
   delete g.snoozed;
@@ -1670,6 +1693,17 @@ export function markDelivered(st, keys, now = Date.now()) {
   const kept = Object.entries(d).sort((x, y) => y[1] - x[1]).slice(0, DELIVERED_KEEP);
   return { ...st, delivered: Object.fromEntries(kept) };
 }
+// The same for what was there from the start (a first reading, a trial, tasks that became findings again): quiet keeps apart what
+// nobody was told of, or a phone that has alerts of its own couldn't tell it from what the Mac did tell.
+export function markQuiet(st, keys, now = Date.now()) {
+  if (!arr(keys).length) return st;
+  const { delivered } = markDelivered({ delivered: st.quiet }, keys, now);
+  return { ...markDelivered(st, keys, now), quiet: delivered };
+}
+// Whether what a source brought may be told now: a watch on it is active, and in its hours (each watch's own).
+export const liveNow = (a, sid, now) => arr(a?.watches).some((w) => arr(w.sources).includes(sid) && watchState(w, now) === "active" && inHours(w.hours, now));
+// Whether the assistant's tasks may be told now: in the hours of any of its watches, its last ones' when none is on.
+export const tasksNow = (a, now) => { const l = arr(a?.watches), on = l.filter((w) => watchState(w, now) === "active"), of = on.length ? on : l; return !of.length || of.some((w) => inHours(w.hours, now)); };
 // One notice for an agent's events (and a summary due with them). The desktop sees no message text unless the person
 // turned previews on: only the agent's name and how many things.
 export function noticeOf(a, events, { preview = false, summary = null } = {}) {
@@ -1773,12 +1807,16 @@ export function daySummary(a, st, kind, now = Date.now()) {
     ...cover].filter(Boolean);
   return { kind, dueLine, cover, gap: newGap || passed.length > 0, text: lines.join("\n"), changed: moved.length > 0 || newGap || passed.length > 0, label: `${kind === "morning" ? "Morning" : "Evening"} summary` };
 }
+// What of the report daySummary may name: what's open, and what moved since the last one.
+export const summaryOf = (st) => Object.values(st?.findings ?? {}).filter((f) => f.status === "open" || Number(f.updated ?? 0) > Number(st?.summaries?.lastAt ?? 0));
 export const noteSummary = (st, kind, now = Date.now()) => ({ ...st, summaries: { ...(obj(st.summaries) ?? {}), [kind]: dayKey(now), lastAt: now } });
 
+// What was found that has evidence of that day: what dayEvidence tells of.
+export const findingsOn = (st, day) => Object.values(st?.findings ?? {}).filter((f) => arr(f.evidence).some((e) => dayKey(Date.parse(e.at)) === day));
 // The day's saved evidence for a question about a person or a day (author and mentions kept apart), with coverage.
 export function dayEvidence(a, st, day, { max = 80 } = {}) {
   const ev = [];
-  for (const f of Object.values(st?.findings ?? {})) for (const e of arr(f.evidence)) if (dayKey(Date.parse(e.at)) === day) ev.push({ id: `${e.source}:${e.id}`, at: e.at, author: e.author, text: e.text, finding: f.title, status: f.status });
+  for (const f of findingsOn(st, day)) for (const e of arr(f.evidence)) if (dayKey(Date.parse(e.at)) === day) ev.push({ id: `${e.source}:${e.id}`, at: e.at, author: e.author, text: e.text, finding: f.title, status: f.status });
   ev.sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   const coverage = coverageGaps(a, st, Date.now(), { all: true });
   return { day, evidence: ev.slice(-max), coverage };

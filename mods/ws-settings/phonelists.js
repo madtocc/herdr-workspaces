@@ -8,7 +8,7 @@
 import { FRESH, clock, dateWords, daysAgo, whenWords } from "./phonefacts.js";
 
 export const DID = "What phones did";
-export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. Of what was read or written, only a card's title or a note's first line is ever in it. A workspace stands there by its name.";
+export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. Of what was read or written, only a card's or a task's title, a note's first line or what a one-time read asked for is ever in it. A workspace stands there by its name.";
 export const DID_STEP = 20; // lines at first, and with each "Show 20 more"
 export const DID_MOST = 100; // lines at once; after that "Older" puts the next ones in their place, because a render has 50 ms
 export const LOOKED = "What phones looked at";
@@ -190,7 +190,29 @@ const STARTED = {
 };
 // A workspace that was made. how: its folder's name; the workspace's own isn't there.
 const madeWords = ({ how }) => (text(how) ? `Made a workspace, in ${how}` : null);
-const otherWords = ({ what, on, how }) => (what === "workspace" ? madeWords({ how }) : text(on) ? of(STARTED, what)?.(on, how) ?? null : null);
+// An agent's one-time read that was allowed or refused. on: the read in words, with the limit it was allowed with; item: the account's name.
+const readWords = ({ on, item, how }) => (text(on) ? `${how === "deny" ? "Said no to reading" : "Allowed reading"} ${on}${how !== "deny" && text(item) ? `, with ${item}` : ""}` : null);
+// A press on one of the assistant's tasks (on: its title), and on an always-on agent or on what it found (on: the agent's name).
+const ALWAYS = {
+  "task-done": (on) => `Marked a task done: ${on}`,
+  "task-away": (on) => `Put a task away: ${on}`,
+  "task-back": (on) => `Put a done task back: ${on}`,
+  "task-undo": (on) => `Brought a task back: ${on}`,
+  "task-place": (on, how) => `Put a task in ${text(how) || "another workspace"}: ${on}`,
+  "task-reply": (on) => `Changed a draft: ${on}`,
+  "task-start": (on, how) => `Started ${text(how) || "an agent"} on a task: ${on}`,
+  "task-answer": (on) => `Answered the agent on a task: ${on}`,
+  "task-stop": (on) => `Stopped the agent on a task: ${on}`,
+  "found-handled": (on) => `Marked something ${on} found as handled`,
+  "found-snooze": (on) => `Snoozed something ${on} found`,
+  "agent-check": (on) => `Asked ${on} to check now`,
+  "chat-say": (on) => `Wrote to ${on}`,
+  "chat-cancel": (on) => `Cancelled a message to ${on}`,
+  "chat-again": (on) => `Asked ${on} again`,
+  "agent-pause": (on) => `Paused ${on}`,
+  "agent-resume": (on) => `Resumed ${on}`,
+};
+const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what))?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };
@@ -201,15 +223,36 @@ function buildWords({ on, item, slices }, whole) {
   const { some, names } = sliceWords(slices);
   return `Started ${some} of ${cardNamed(item, whole)}: ${on}${names ? `, ${names}` : ""}`;
 }
+// An automation: what was done with it.
+const AUTO = {
+  run: (n) => `Ran ${n}`, "run-text": (n) => `Ran ${n} with words of their own`, on: (n) => `Turned ${n} on`, off: (n) => `Turned ${n} off`,
+  cancel: (n) => `Cancelled a run of ${n}`, stop: (n) => `Stopped a run of ${n}`,
+  "allow-check": (n) => `Allowed ${n}'s check`, "allow-script": (n) => `Allowed ${n}'s script`, "allow-both": (n) => `Allowed ${n}'s check and script`,
+};
+const autoWords = ({ on, how }) => (text(on) ? of(AUTO, how)?.(on) ?? null : null);
+// The texts that such a line allowed: [{ title, sum }], or null. Each lies whole in ~/.herdr/phone/allowed/<sum>.txt.
+export const ALLOWED = { show: "Show what was allowed", hide: "Hide what was allowed", gone: "This text isn't there any more." };
+const PARTS = { "allow-check": ["Check"], "allow-script": ["Script"], "allow-both": ["Check", "Script"] };
+function allowedOf({ what, how, kept: sums }) {
+  const titles = what === "auto" ? of(PARTS, how) : null;
+  return titles && Array.isArray(sums) && sums.length === titles.length && sums.every((s) => /^[0-9a-f]{64}$/.test(s)) ? sums.map((sum, i) => ({ title: titles[i], sum })) : null;
+}
+// Such a text as it's drawn: a sign that can't be seen, or that turns the direction of writing, stands there as its number, and a very long one is cut.
+const DRAWN = 12000;
+const ODD = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+export function allowedText(raw, sum) {
+  const all = String(raw), some = all.length > DRAWN ? all.slice(0, DRAWN).replace(/[\ud800-\udbff]$/, "") : all;
+  return { text: some.replace(ODD, (c) => `⟨${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`), more: some.length < all.length ? `It goes on: the whole text is in ~/.herdr/phone/allowed/${sum}.txt` : null };
+}
 // What one thing of looked.json says, or null for a kind this version doesn't know. face: how its phone asks. unsure: nobody
 // can tell any more whether it was written, so it only "may have" been.
 export function thingWords(e, face, whole = false) {
   const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e)
-    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : otherWords(e);
-  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone" })[w])}` : s;
+    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : e.what === "auto" ? autoWords(e) : otherWords(e);
+  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went|ran|wrote)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone", ran: "run", wrote: "written" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.
-const forAll = (e) => e.what === "setting" && (e.for === "all" || e.on === "face" || (e.on === "back" && e.how === "guide"));
+const forAll = (e) => (e.what === "auto" && e.for === "all") || e.what === "setting" && (e.for === "all" || e.on === "face" || (e.on === "back" && e.how === "guide"));
 
 // --- the lines ---
 
@@ -265,7 +308,7 @@ export function didView(list, { things = [], phones = null, now, most = DID_STEP
   };
 }
 const didRow = (e) => (e.what === "connected" ? { without: null, ws: null, place: "This Mac", phone: String(e.name ?? "") } : { without: null, ws: e.ws ?? null, place: String(e.place ?? ""), phone: String(e.name ?? "") });
-const thingRow = (e, face) => ({ without: e.face === false ? `· without ${face(e.phone)}` : null, ...(forAll(e) ? { ws: null, place: EVERY } : placeOf(e)), phone: named(e) });
+const thingRow = (e, face) => ({ without: e.face === false ? `· without ${face(e.phone)}` : null, ...(forAll(e) ? { ws: null, place: EVERY } : placeOf(e)), phone: named(e), ...(allowedOf(e) && { allowed: allowedOf(e) }) });
 const placeOf = (e) => (text(e.ws) ? { ws: e.ws, place: text(e.place) || e.ws } : { ws: null, place: NONE });
 // How many of these, newest first, are newer than t; how many of these, smallest first, are smaller than i.
 const newerThan = (list, t) => half(list.length, (m) => list[m].at > t);

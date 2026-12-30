@@ -44,6 +44,7 @@ import { LIST_AT } from "../putawayfacts.js";
 import { GhWatcher } from "../ghboard.js";
 import { SpecsTell } from "../specstell.js";
 import { AlwaysRunner } from "../alwaysrun.js";
+import { AlwaysStore } from "../always.js";
 import { PutAway } from "../putawaywatch.js";
 import { dir, loadDefs, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "../defs.js";
 import { SETTINGS_FILE, parseSettings, automationSetting } from "../settingsfacts.js";
@@ -193,7 +194,7 @@ async function alone() {
   try { process.kill(a.pid, 0); return false; } catch { return true; }
 }
 
-let prs = null, gh = null, tell = null, always = null, work = null;
+let prs = null, gh = null, tell = null, always = null, work = null, store = null;
 async function main() {
   await nfs.mkdir(runnerDir(), { recursive: true });
   await nfs.mkdir(`${dir()}/.inbox`, { recursive: true });
@@ -203,7 +204,7 @@ async function main() {
   await refresh(true).catch((e) => log("herdr-core:", said(e)));
   await readFeatures();
   runner = new Runner({
-    presetsFor, presetLaunch, withTask, claim() {}, open, tidy, close, idleSpaces, idleRead: docAt, closeSpace, windowOpen, away: "while Herdr's runner wasn't running",
+    by: () => ({ pid: process.pid }), presetsFor, presetLaunch, withTask, claim() {}, open, tidy, close, idleSpaces, idleRead: docAt, closeSpace, windowOpen, away: "while Herdr's runner wasn't running",
     featureOn: (k) => features.on(k), automationSetting: (k) => automationSetting(settings, k), startWhy: "Herdr's background runner started",
     pullEnded: (key) => prs?.soon(key), // Merge… in the window saw it merged or closed: its cards are read now
     // Vault's folder as herdr-ws-secret finds it (HERDR_VAULT_DIR, else ~/.herdr/vault): meta.json, for secret_env.
@@ -220,9 +221,13 @@ async function main() {
     // Herdr may be closed: the desktop notification itself (herdr-ws-notify), its click opens the agent.
     post: (n) => exec(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-notify"),
       ["--group", `always-${n.action.name.split("/").slice(2, 4).join("-")}`, "--do", n.action.name, "{}", n.title, n.body], { timeout: 15000 }) });
-  // The agents of the assistant's tasks (../assistwork.js), followed here while the runner is on; a press starts one in a window.
-  work = new AssistWork({ home, exec, files: always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, log: (m) => log(m), always: () => always, accountLook: (p, id) => always.accountLook(p, id),
+  // The agents of the assistant's tasks (../assistwork.js), followed here while the runner is on. A window's press starts one in that
+  // window, a phone's here.
+  const appHome = () => path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  work = new AssistWork({ appHome, launcher: () => shared("workspaces.launcher") === true, boardOn: () => features.on("board"), home, exec, files: always.files, agents, terminals, defs: () => shared("workspaces.defs") ?? [], presetsFor, log: (m) => log(m), always: () => always, accountLook: (p, id) => always.accountLook(p, id),
     conversation: (t, app) => runner.conversation(t, app), shell: () => process.env.SHELL || null, platform: () => (process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux") });
+  // For what a phone asks (always.js phoneLook()), and the agents' conversations while no window answers them (chatLook()): it isn't started, so it publishes nothing and takes no window's ask.
+  store = new AlwaysStore({ list: (d) => nfs.readdir(d), by: () => ({ pid: process.pid }), featureOn: (k) => features.on(k), home, exec, readTextFile, writeTextFile, watchFolder, shared, setShared, notify() {}, openFile() {}, runner: () => always, appHome, work: () => work });
   dirty = true;
   // The lists' times go on from the last ones written (../putawayfacts.js nextListTime): this process starts with none.
   let last = null;
@@ -271,7 +276,7 @@ async function main() {
     if (busy) return;
     busy = true;
     try { await refresh(); } catch {} // herdr-core is away: the schedules still tick
-    try { runner.tick(cx); always?.tick(cx); work?.tick(cx); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); away.tick(); } catch (e) { log("tick failed:", said(e)); }
+    try { runner.tick(cx); always?.tick(cx); work?.tick(cx); store?.phoneLook(); store?.chatLook(windowOpen()); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); away.tick(); } catch (e) { log("tick failed:", said(e)); }
     busy = false;
     if (dirty || noted) beat().catch(() => {});
   }, 500);

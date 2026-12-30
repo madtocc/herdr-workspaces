@@ -2,19 +2,24 @@
 // agent made with herdr-ws-connector request (connectors/request.js). Node only; run by the switcher through cli.js
 // (sweep, preview, answer), never by the requester: cli.js refuses to run under an agent.
 //
-//   sweep   --ws W --boot B [--elsewhere rq-…=W2,…]   stamps new requests with the Herdr window that shows them, and
-//                                           ends those whose requester went away (closed), whose time ran out, whose
-//                                           window is gone (Herdr restarted: expired), or that aren't tied to their terminal
+//   sweep   --ws W --boot B [--elsewhere rq-…=W2,…] [--roots rq-…=<pid>,…]   stamps new requests with whoever shows them (B: a
+//                                           Herdr window, or with none open the part for phones), takes over those whose window
+//                                           or part for phones is gone (their time never begins anew), and ends those whose
+//                                           requester went away (closed), whose time ran out, or that aren't tied to their terminal
 //                                           (refused: its pane is in another workspace than W or in no space, as the window
 //                                           names them from its panes, or the requester doesn't run inside it, by its
 //                                           processes: preview and answer check that again). Nothing is read, and a result
-//                                           nobody can collect is dropped.
+//                                           nobody can collect is dropped. --roots: each terminal's own process, from who has
+//                                           Herdr's list of them; one that isn't in it is left for the next sweep. Else hc says it.
 //   preview --ws W --request rq-… --connection c-…   the account the person picked: checked (this workspace's, connected,
 //                                           not held by a plan or rate limit) and the asked resource found by name in its
 //                                           lists, as Setup lists them: one read run of the service's browse tools (names
 //                                           and ids, the identity first: the same verified one), or for GitHub GET user and
-//                                           GET repos/<owner>/<name> through gh. No content is read.
-//   answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N] [--shown S]   the person's answer. Allow (S: what
+//                                           GET repos/<owner>/<name> through gh. No content is read. [--root <pid>] as --roots.
+//                                           [--resource <id>]: one of the several that the last look on this account found by
+//                                           that name (found). Nothing is asked of the provider for it.
+//   answer  --ws W --request rq-… --decision allow|deny|dismiss|narrow [--limit N] [--shown S] [--by <phone>-<act> --until <ms>] [--root <pid>]   the person's answer,
+//                                           given on the Mac, or by that press on that phone. Allow (S: what
 //                                           the prompt rendered, sent back by the prompt; it reads only if the file says the same) claims
 //                                           the request once (two windows can't both run it), records it, reads once
 //                                           within the bounds and hands the result to the waiting requester only.
@@ -82,8 +87,9 @@ export function descendsFrom(pid, root) {
 // The result goes to the process that asked, and the prompt names the terminal it asked from: the request's own words (its
 // terminal id comes from the requester's environment, which it can set to any terminal's) prove neither. The requester has to
 // run inside that terminal, which Herdr found and started. { ok } or { ok: false, why }.
-export function bound(r) {
-  const root = hooks.rootOf(r.terminal);
+// known: the terminal's own process, when whoever runs this has it from Herdr's own list; null: that list has no such terminal.
+export function bound(r, known = undefined) {
+  const root = known === undefined ? hooks.rootOf(r.terminal) : known;
   if (!root) return { ok: false, why: `Terminal ${label(r.terminal, 40)} couldn't be found, so Herdr can't tell where this request comes from` };
   if (!descendsFrom(r.pid, root)) return { ok: false, why: `This request doesn't come from terminal ${label(r.terminal, 40)}: the process that asked isn't running inside it, so the result can't be tied to that terminal` };
   return { ok: true };
@@ -92,7 +98,8 @@ export function bound(r) {
 const bootAlive = (boot) => { const m = /^(\d+)@(.+)$/.exec(String(boot ?? "")); return Boolean(m) && alive(Number(m[1]), m[2]); };
 
 const usageBase = (r) => ({ kind: "lookup", id: r.id, at: r.at, ws: r.ws, agent: label(r.agent, 40), ...(r.who ? { agentName: label(r.who, 60) } : {}), terminal: label(r.terminal, 40), service: r.service, op: r.op,
-  asked: label(r.in, 80), limit: r.limit, ...(r.connection ? { connection: r.connection, account: r.account } : {}), ...(r.resource ? { resource: { id: label(r.resource.id, 200), name: label(r.resource.name, 80) } } : {}) });
+  asked: label(r.in, 80), limit: r.limit, ...(r.connection ? { connection: r.connection, account: r.account } : {}), ...(r.resource ? { resource: { id: label(r.resource.id, 200), name: label(r.resource.name, 80) } } : {}),
+  ...(r.answeredBy?.act ? { by: r.answeredBy.by, act: r.answeredBy.act } : {}) });
 // The usage line, best effort (an end with no read: the request's own state is what counts).
 const note = (r, extra) => { try { appendUsage(r.ws, { ...usageBase(r), ...extra }); return true; } catch { return false; } };
 
@@ -117,12 +124,15 @@ async function change(ws, id, fn, now = Date.now()) {
 const ended = (r, state, now, why = null) => ({ ...r, state, endedAt: now, ...(why ? { why } : {}) });
 
 // --- sweep ---
-export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
+const pidOf = (v) => (/^[1-9]\d{0,9}$/.test(String(v ?? "")) && Number(v) > 1 ? Number(v) : null);
+export async function sweep({ ws, boot, elsewhere = "", roots = null, now = Date.now() }) {
   if (!plainWs(ws) || !/^\d+@.{4,80}$/.test(String(boot ?? ""))) throw new ConnectorError("usage", "sweep needs --ws and --boot");
   // request id -> the workspace its terminal is really in when that isn't this one, or "?" when no space holds the terminal
   // (the window knows its panes, spaces and assignments).
   const away = new Map(String(elsewhere ?? "").split(",").map((p) => p.split("=")).filter(([id, w]) => requestId(id) && (w === "?" || (plainWs(w) && w !== ws))));
+  const known = roots === null ? null : new Map(String(roots).split(",").map((p) => p.split("=")).filter(([id]) => requestId(id)).map(([id, pid]) => [id, pidOf(pid)]));
   const whys = new Map();
+  const gone = new Map(); // request id -> who showed it and isn't there any more
   // Who's alive is asked outside the lock (ps); the lock then only writes what was decided.
   const f0 = readRequests(ws);
   const verdict = new Map();
@@ -132,17 +142,17 @@ export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
     if (r.state !== "pending") continue;
     if (now >= r.expiresAt) verdict.set(r.id, "expired");
     else if (!alive(r.pid, r.pidStart)) verdict.set(r.id, "closed");
-    else if (r.shownBy && r.shownBy !== boot && !bootAlive(r.shownBy)) verdict.set(r.id, "expired");
     else if (away.has(r.id)) {
       const w = away.get(r.id);
       whys.set(r.id, w === "?" ? `Terminal ${label(r.terminal, 40)} isn't in any workspace's space, so Herdr can't tell which workspace this request is for: ask from a terminal in one of ${ws}'s spaces`
         // A request is for the workspace its terminal is in: one made from another workspace's folder is never shown or read.
         : `This terminal (${label(r.terminal, 40)}) is in workspace ${w}, not ${ws}: a request is for the workspace its terminal is in, so ask from one of ${ws}'s own terminals`);
       verdict.set(r.id, "refuse");
-    } else {
-      const b = bound(r);
+    } else if (!known || known.has(r.id)) {
+      const b = bound(r, known?.get(r.id));
       if (!b.ok) { whys.set(r.id, b.why); verdict.set(r.id, "refuse"); }
       else if (!r.shownBy) verdict.set(r.id, "show");
+      else if (r.shownBy !== boot && !bootAlive(r.shownBy)) { gone.set(r.id, r.shownBy); verdict.set(r.id, "show"); }
     }
   }
   const fresh = [], endedNow = [];
@@ -153,7 +163,7 @@ export async function sweep({ ws, boot, elsewhere = "", now = Date.now() }) {
       const v = verdict.get(r.id);
       if (!v || r.state !== "pending") return r;
       changed = true;
-      if (v === "show") { if (r.shownBy) return r; fresh.push(r.id); return { ...r, shownBy: boot }; }
+      if (v === "show") { if ((r.shownBy ?? null) !== (gone.get(r.id) ?? null)) return r; fresh.push(r.id); return { ...r, shownBy: boot }; }
       const e = v === "refuse" ? ended(r, "refused", now, whys.get(r.id)) : ended(r, v, now);
       endedNow.push(e);
       return e;
@@ -261,11 +271,12 @@ const outOfScope = () => new ConnectorError("scope", "The answer held something 
 // --- the resource, found by name in the account's own lists (names and ids only) ---
 
 const norm = (s) => String(s ?? "").trim().toLowerCase();
+const FOUND_MAX = 20; // of several with one name, how many can be picked from
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 function oneOf(c, hits, asked) {
   const L = LOOKUPS[c.service];
   return hits.length === 1 ? { resource: hits[0] }
-    : hits.length ? { error: "ambiguous", why: `${hits.length} ${L.what}s in ${c.name} match "${label(asked, 60)}": ask for a narrower request (${c.service === "slack" ? "a conversation with a name of its own" : "its id"})` }
+    : hits.length ? { error: "ambiguous", found: hits.slice(0, FOUND_MAX), why: `${hits.length} ${L.what}s in ${c.name} match "${label(asked, 60)}": ask for a narrower request (${c.service === "slack" ? "a conversation with a name of its own" : "its id"})` }
       : { error: "not_found", why: `${c.name} has no ${L.what} "${label(asked, 60)}" it can read` };
 }
 // { resource: { id, name } } or { error: not_found | ambiguous, why }; throws RunError, GhError or ConnectorError.
@@ -474,7 +485,7 @@ export async function readOnce(c, r, res, limit, t) {
 }
 
 // --- preview: the account the person picked, and the resource it holds by that name ---
-export async function preview({ ws, request, connection, who = null, fetchFn, now = Date.now() }) {
+export async function preview({ ws, request, connection, resource = null, root = undefined, who = null, fetchFn, now = Date.now() }) {
   if (!plainWs(ws) || !requestId(request) || !connId(connection)) throw new ConnectorError("usage", "preview needs --ws, --request rq-… and --connection c-…");
   const r0 = readRequests(ws).requests.find((x) => x.id === request);
   if (!r0) return { ok: false, outcome: "gone", error: "That request isn't waiting any more" };
@@ -482,11 +493,16 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
   if (r.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
   if (now >= r.expiresAt) return { ok: false, outcome: "expired", error: "That request expired" };
   if (!alive(r.pid, r.pidStart)) { await change(ws, r.id, (x) => (x.state === "pending" ? ended(x, "closed", now) : null)); note(r, { decision: "closed", outcome: "none", results: 0 }); return { ok: false, outcome: "closed", error: "The agent that asked isn't waiting any more" }; }
-  const tie = bound(r);
+  const tie = bound(r, root === undefined ? undefined : pidOf(root));
   if (!tie.ok) return refuseBound(ws, r, tie.why, now);
   const got = connectionFor(r, connection);
-  const pick = (x) => (x.state === "pending" ? { ...x, ...(r.who ? { who: r.who } : {}), connection, account: got.c?.name ?? null, resource: null, resolveError: null } : null);
-  if (got.error) { await change(ws, r.id, (x) => (x.state === "pending" ? { ...x, connection: null, resource: null, resolveError: got.why } : null)); return { ok: false, outcome: got.error, error: got.why }; }
+  // One of those already found, while the account and what's asked are as they were then. Anything else changes nothing.
+  if (resource !== null) {
+    const hit = r.connection === connection && !got.error && r.print === printOf(got.c) ? (Array.isArray(r.found) ? r.found : []).find((x) => x?.id === resource) : null;
+    return hit ? pinResource(ws, r, connection, { ...got.c, ws }, { resource: hit, found: r.found }, tally()) : { ok: false, outcome: "changed", error: "That isn't one of those that were found" };
+  }
+  const pick = (x) => (x.state === "pending" ? { ...x, ...(r.who ? { who: r.who } : {}), connection, account: got.c?.name ?? null, resource: null, resolveError: null, resolveKind: null, found: null, finding: `${process.pid}@${startOf(process.pid)}` } : null);
+  if (got.error) { await change(ws, r.id, (x) => (x.state === "pending" ? { ...x, connection: null, resource: null, resolveError: got.why, resolveKind: got.error, found: null } : null)); return { ok: false, outcome: got.error, error: got.why }; }
   const c = { ...got.c, ws };
   // The usage record first: names are asked of the provider only once it's written.
   if (!note({ ...r, connection, account: c.name }, { decision: "waiting", outcome: "none", ...useOf(r.nameUse), results: 0 })) {
@@ -498,7 +514,7 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
   const hold = holdFor(readHolds(), ws, c.id, now, c.via);
   if (hold) {
     const why = holdWords(hold, c.name, viaLabel(c.via));
-    await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why } : null));
+    await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why, resolveKind: hold.kind } : null));
     return { ok: false, outcome: hold.kind, error: why };
   }
   const t = tally();
@@ -508,7 +524,7 @@ export async function preview({ ws, request, connection, who = null, fetchFn, no
     if (e instanceof RunError) took(t, e);
     await noteTrouble(c, e);
     const why = refusalOf(e, c);
-    const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why, nameUse: plusNames(x.nameUse, t) } : null));
+    const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection ? { ...x, resolveError: why, resolveKind: "failed", nameUse: plusNames(x.nameUse, t) } : null));
     note({ ...r, connection, account: c.name }, { decision: "waiting", outcome: "none", ...useOf(after?.nameUse ?? plusNames(r.nameUse, t)) });
     return { ok: false, outcome: e.kind ?? "failed", error: why };
   }
@@ -519,23 +535,34 @@ async function pinResource(ws, r, connection, c, res, t) {
   // The resource was found for this very ask, so the file must still say it when the result is written back.
   const want = res.resource ? JSON.stringify(shownOf({ ...r, connection, resource: res.resource })) : null;
   const { after } = await change(ws, r.id, (x) => (x.state === "pending" && x.connection === connection && (!want || JSON.stringify(shownOf({ ...x, resource: res.resource })) === want)
-    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, nameUse: plusNames(x.nameUse, t), print: printOf(c) } : null));
+    ? { ...x, resource: res.resource ?? null, resolveError: res.error ? res.why : null, resolveKind: res.error ?? null, found: res.found ?? null, nameUse: plusNames(x.nameUse, t), print: printOf(c) } : null));
   note({ ...r, connection, account: c.name, ...(res.resource ? { resource: res.resource } : {}) }, { decision: "waiting", outcome: "none", ...useOf(after?.nameUse ?? plusNames(r.nameUse, t)) });
   if (after?.connection !== connection || (want && JSON.stringify(shownOf(after)) !== want)) return { ok: false, outcome: "answered", error: "That request changed meanwhile" };
   return res.error ? { ok: false, outcome: res.error, error: res.why } : { ok: true, resource: { name: res.resource.name } };
 }
 
 // --- answer ---
-export async function answer({ ws, request, decision, limit = null, shown = null, who = null, fetchFn, now = Date.now() }) {
+// Who gave it, as it's kept with the request: the Mac, or a press on a phone (its id, and the press's number).
+function byOf(by) {
+  if (by === null) return { by: "mac", act: null };
+  const m = /^([A-Za-z0-9]{1,40})-([0-9a-f]{16})$/.exec(String(by));
+  if (!m) throw new ConnectorError("usage", "--by names a phone and its press");
+  return { by: m[1], act: m[2] };
+}
+export async function answer({ ws, request, decision, limit = null, shown = null, by = null, until = null, root = undefined, who = null, fetchFn, now = Date.now() }) {
+  const answeredBy = byOf(by);
+  // A press on a phone counts only for so long: whoever made it may have been told by then that it never did.
+  const late = () => until !== null && !(Date.now() < Number(until));
   if (!plainWs(ws) || !requestId(request) || !["allow", "deny", "dismiss", "narrow"].includes(decision)) throw new ConnectorError("usage", "answer needs --ws, --request rq-… and --decision allow|deny|dismiss|narrow");
   if (decision !== "allow") {
     const state = decision === "deny" ? "denied" : decision === "dismiss" ? "dismissed" : "refused";
     // Slack's conversations are named, never asked for by id.
     const whyOf = (x) => (decision === "narrow" ? `The person asks for a narrower request: name the resource exactly${x.service === "slack" ? "" : " (its id)"}` : null);
-    const { before, after } = await change(ws, request, (x) => (x.state === "pending" ? ended({ ...x, ...(who ? { who: label(who, 60) } : {}) }, state, now, whyOf(x)) : null));
+    const { before, after } = await change(ws, request, (x) => (x.state === "pending" && !late() ? ended({ ...x, ...(who ? { who: label(who, 60) } : {}), answeredBy }, state, now, whyOf(x)) : null));
     const why = before ? whyOf(before) : null;
     if (!before) return { ok: false, outcome: "gone", error: "That request isn't waiting any more" };
     if (before.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
+    if (after.state === "pending") return { ok: false, outcome: "late", error: "That answer came too late" };
     note(after, { decision: state, outcome: "none", ...useOf(after.nameUse), results: 0, ...(why ? { why } : {}) });
     return { ok: true, state };
   }
@@ -544,17 +571,19 @@ export async function answer({ ws, request, decision, limit = null, shown = null
   const n = limit == null ? r0.limit : Number(limit);
   if (!Number.isInteger(n) || n < 1 || n > r0.limit) return { ok: false, outcome: "usage", error: `The limit can only go down from ${r0.limit}` };
   const live = alive(r0.pid, r0.pidStart);
-  if (r0.state === "pending" && live) { const tie = bound(r0); if (!tie.ok) return refuseBound(ws, r0, tie.why, now); }
+  if (r0.state === "pending" && live) { const tie = bound(r0, root === undefined ? undefined : pidOf(root)); if (!tie.ok) return refuseBound(ws, r0, tie.why, now); }
   // The one claim: pending -> reading, under the lock. A second answer (another window) finds it taken.
   const { before, after: r } = await change(ws, request, (x) => {
-    if (x.state !== "pending") return null;
+    if (x.state !== "pending" || late()) return null;
     if (now >= x.expiresAt) return ended(x, "expired", now);
     if (!live) return ended(x, "closed", now);
     if (!x.connection || !x.resource || x.resolveError) return null;
+    // Whether it still waits, and where, was looked at before this: it has to be the same process that asks.
+    if (x.pid !== r0.pid || x.pidStart !== r0.pidStart || x.terminal !== r0.terminal) return ended(x, "refused", now, "The request changed after it was shown to you: nothing was read");
     // Only what the prompt rendered is read, as it sent it back with this answer (the request file can't vouch for itself).
     if (typeof shown !== "string") return ended(x, "refused", now, "The prompt didn't say what it showed: nothing was read");
     if (shown !== JSON.stringify(shownOf(x))) return ended(x, "refused", now, "The request changed after it was shown to you: nothing was read");
-    return { ...x, ...(who ? { who: label(who, 60) } : {}), state: "reading", approvedLimit: n, answeredAt: now };
+    return { ...x, ...(who ? { who: label(who, 60) } : {}), state: "reading", approvedLimit: n, answeredAt: now, answeredBy };
   });
   if (!before || before.state !== "pending") return { ok: false, outcome: "answered", error: "That request was already answered" };
   if (ENDED.includes(r.state)) { note(r, { decision: r.state, outcome: "none", results: 0 }); return { ok: false, outcome: r.state, error: r.why ?? END_WORDS[r.state] }; }

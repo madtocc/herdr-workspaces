@@ -13,7 +13,7 @@
 //   commit   the one press: every read built and pinned again and compared with what was shown; then the watch, the
 //            sources, their approvals and trial in one write of agents.json, or nothing and what changed. An agent that
 //            runs already goes on with its saved setup until this, and keeps its mode, its pause and every read nobody changed
-import { newAgent, newWatch, addAgent, takenIds, parseAgentsFile, agentsPath, DAILY_TURNS, chatInDir, chatPath, parseChat, chatBelongs, giveAnswer, parseEngineOutput, blockerOf, CHAT_TEXT_MAX,
+import { newAgent, newWatch, addAgent, takenIds, parseAgentsFile, agentsPath, DAILY_TURNS, chatInDir, chatPath, parseChat, chatBelongs, giveAnswer, mayAnswer, parseEngineOutput, blockerOf, CHAT_TEXT_MAX,
   pinSource, pinUsable, sourceIdentity, approveSource, toApprove, isApproved, runsChecks, plainId, configName, withConfigVersion, freeSourceId, localIso } from "./alwaysfacts.js";
 import { DIR as CONNECTORS_DIR, parseConnections, REGRANT } from "./connfacts.js";
 import * as SF from "./setupfacts.js";
@@ -40,7 +40,7 @@ export class AlwaysSetup {
   attach(run) {
     if (run.onSetup) return;
     run.onSetup = (a, req, opts) => this.answer(a, req, opts);
-    run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`)?.();
+    run.onCancel = (a, id) => this.offs.get(`${a.ws}/${a.id}/${id}`);
   }
   // The ids its drafted rows hold, and the ones Undo would bring back: taken, wherever a source gets one.
   async drafted(a) { const { file } = await this.load(a, []); return SF.setupBelongs(a, file) ? [...file.reads, ...(file.undo?.reads ?? [])].map((r) => r.sid).filter(Boolean) : []; }
@@ -402,7 +402,7 @@ export class AlwaysSetup {
     const conns = await this.conns(a.ws);
     let day = false;
     await this.store.runner().editChat(a, async (c) => {
-      if (!c.pending.includes(req.id) || (c.running && c.running.id !== req.id)) return c;
+      if (!mayAnswer(c, req)) return c;
       if (fn) {
         try {
           await this.edit(a.ws, a.id, (s, agent) => {

@@ -516,7 +516,7 @@ function cardOf(file, e) {
 //   | { kind: "board", ws, taskId } | { kind: "automation", ws, name } | { kind: "vault", ws } | { kind: "action", name, args }
 //   | null. goneNote: what's no longer there ("Tab closed"); with a fallbackLabel a click does that
 // ("Open in History"), else the row is gone (gone: true) and a click does nothing.
-export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, hands = null, store = null, restores = null, features = {}, always = null, now = Date.now() } = {}) {
+export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, hands = null, store = null, restores = null, features = {}, always = null, looked = null, now = Date.now() } = {}) {
   const on = (k) => obj(features)[k] !== false;
   if (!on("notifications")) return [];
   const s = store ?? emptyStore();
@@ -528,7 +528,10 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
   const liveTerms = new Map((terminals ?? []).filter((x) => x.state === "live").map((x) => [String(x.address), x]));
   const seen = (id, fallback) => (typeof live[id] === "number" ? live[id] : fallback ?? now);
   const items = [];
-  const add = (it) => { if (!own(dismissed, it.id)) items.push({ gone: false, goneNote: null, fallbackLabel: null, pinned: it.group === "needs", unread: it.group === "needs" || !own(read, it.id), detail: "", place: "", ...it }); };
+  // looked: { workspace: when its runs were looked at last } (putawayfacts.js seen), on the Automations screen or a phone: an update
+  // about a run that ended before is read. What needs the person stays.
+  const lookedAt = (it) => it.id.startsWith("run:") && it.at <= (own(obj(looked), it.ws) ? looked[it.ws] : -1);
+  const add = (it) => { if (!own(dismissed, it.id)) items.push({ gone: false, goneNote: null, fallbackLabel: null, pinned: it.group === "needs", unread: it.group === "needs" || !(own(read, it.id) || lookedAt(it)), detail: "", place: "", ...it }); };
 
   // Automation runs: the ones still going whose agent is in the list are shown as the run. A finished
   // run is one row, run:<id>, from its open stage to its closed one, so a read or a dismissal carries

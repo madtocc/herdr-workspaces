@@ -8,9 +8,8 @@
 // assistant.json's `learned` only says which lines came from here; the instructions are what counts. Its entry is written first,
 // so a stop in between leaves one that names no line there, which Setup doesn't list and the next save takes out.
 import { plainId, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, parseEngineOutput, INSTRUCTION_MAX } from "./alwaysfacts.js";
-import { CHAT, LINE_MAX, LEARNED_MAX, handPath, pressed, change, putRow, refKey, line, long, logged, offerPair, OFFER_ASK, isAssistant } from "./assistfacts.js";
+import { CHAT, LINE_MAX, LEARNED_MAX, putAside, handPath, pressed, change, putRow, refKey, line, long, logged, offerPair, OFFER_ASK, isAssistant } from "./assistfacts.js";
 import { bareLine, isHeading, isIgnored, withIgnored, swapIgnored, taught, parseSetup, setupPath, setupOf } from "./setupfacts.js";
-import { TASK_DOES } from "./assistant.js";
 
 const STALE = { ok: false, stale: true, error: "Already done in another window" }, CHANGED = { ...STALE, error: "Changed in another window: here it is as it is now" };
 const FULL = "Its instructions would be over 4,000 characters with it, so nothing was saved. Shorten them in Setup first.";
@@ -42,12 +41,7 @@ export function offered(v) {
   return text ? { text, ask: ask && /[?？؟]$/.test(ask) ? ask : OFFER_ASK } : null;
 }
 
-// Put away, by the press or in the chat: { file, bodies?, seen? }, seen being what the better line is written from.
-export function putAside(file, row, body, now) {
-  const next = TASK_DOES["task-away"](file, row, now), pair = offerPair(row);
-  if (!body || !pair) return { file: next };
-  return { file: putRow(next, { ...next.tasks[row.id], body: row.body + 1 }), bodies: { [row.id]: logged({ ...body, offer: { text: pair.line, ask: pair.ask, made: false } }, "Put away", now) }, seen: { row, body } };
-}
+export { putAside };
 export async function away(as, a, ask) {
   let seen = null;
   const out = await as.press(a, ask, async (file, row) => { const x = putAside(file, row, (await as.files.bodies(a, [row]))[row.id] ?? null, Date.now()); seen = x.seen ?? null; return x; });

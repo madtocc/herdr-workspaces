@@ -80,9 +80,11 @@ test("its agent has ended, and the shell under it stays: the card names the new 
 
 test("one that ended at once is taken off the card, and the steps are on offer again", async () => {
   const w = await withSteps(), act = number(), { task } = await w.send({ act });
-  w.e.plays = (t) => { t.pid = process.pid; setTimeout(() => w.e.ends(t, 1, "not signed in"), 500); };
+  w.m.start.times.looks = 60000; // it's looked at until it ended here, however late that is
+  w.e.plays = (t) => { t.pid = process.pid; };
   const r = await starts(w, task);
   assert.equal(r.is, "in");
+  w.e.ends(w.e.terminals.get(r.session), 1, "not signed in");
   await settled(w);
   assert.equal((await w.did1(act)).is, "nobody");
   assert.notEqual(w.field("terminal"), r.session);
@@ -166,7 +168,7 @@ describe("while a script runs", { concurrency: 2 }, () => {
     await w.begin();
     const now = await w.did(a.n);
     assert.deepEqual([now.is, now.step], ["running", "setup"]);
-    const other = await w.send(await w.asks({ way: "folder" }));
+    const other = await w.pressed({ way: "folder" });
     assert.deepEqual([other.why, other.held?.starting?.step], ["held", "setup"]);
     await until(() => w.ran().length === 1 && w.who() === null, 9000);
     assert.deepEqual([w.text(), w.e.runs.length, w.owed().length], [was, 0, 0]);
