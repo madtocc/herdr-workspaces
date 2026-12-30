@@ -132,8 +132,11 @@ test("nothing of a workspace that's off is in the prompt or in what's sent", () 
   const u = answers(), r = await m.say("And for me?");
   const its = await answered(m, r.turn);
   assert.equal(its.is, "said", its.text);
-  assert.ok(u.prompts[0].includes("Invoice"));
-  assert.doesNotMatch(u.prompts[0], /Zeppelin|blog|What is open/i);
+  // The first one may be in the middle of a look when it's ended, and answer this one, too: whoever did was told the same.
+  const told = [...t.prompts.slice(1), ...u.prompts];
+  assert.equal(told.length, 1);
+  assert.ok(told[0].includes("Invoice"));
+  assert.doesNotMatch(told[0], /Zeppelin|blog|What is open/i);
 }));
 
 test("the rows of What needs me? go with the answer, and nothing dark in them, asked again each time", () => on({ rows: [row("t-1", { title: "Invoice", state: "needs", why: "result" }), row("t-2", { ws: "blog", title: "Zeppelin launch" })], findings: [finding("f-1", { title: "Red build" }), finding("f-2", { title: "Zeppelin down", source: "site", evidence: [] })] }, async (w, m, answers) => {

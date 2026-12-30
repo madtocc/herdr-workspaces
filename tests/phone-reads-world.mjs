@@ -32,7 +32,15 @@ esac
 export const connection = (more = {}) => ({ id: ACCOUNT, service: "github", name: "Acme", via: { kind: "gh", login: "ann" }, identity: { user: "101", userName: "ann" }, status: "connected", connectedAt: 1, verifiedAt: 1, ...more });
 export const file = (h, ws, name = "requests.json") => `${h}/.herdr/connectors/${ws}/${name}`;
 export const requests = (h, ws = "acme") => { try { return JSON.parse(fs.readFileSync(file(h, ws), "utf8")).requests; } catch { return []; } };
-export const change = (h, id, fn, ws = "acme") => put(file(h, ws), { v: 1, requests: requests(h, ws).map((r) => (r.id === id ? { ...r, ...fn(r) } : r)) });
+// The connectors' own lock (store.js withLock), taken without waiting in between: a read that still ends in a process of its own writes the same file,
+// and without it one of the two would be lost.
+const locked = (h, fn) => {
+  const lock = `${h}/.herdr/connectors/.lock`, until = Date.now() + 10000;
+  fs.mkdirSync(`${h}/.herdr/connectors`, { recursive: true, mode: 0o700 });
+  for (;;) try { fs.mkdirSync(lock); break; } catch (e) { if (e.code !== "EEXIST" || Date.now() > until) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); }
+  try { return fn(); } finally { fs.rmdirSync(lock); }
+};
+export const change = (h, id, fn, ws = "acme") => locked(h, () => put(file(h, ws), { v: 1, requests: requests(h, ws).map((r) => (r.id === id ? { ...r, ...fn(r) } : r)) }));
 export const reads = (h) => { try { return fs.readFileSync(`${h}/gh.log`, "utf8").split("\n").filter((l) => l.includes("/pulls")).length; } catch { return 0; } };
 
 export async function world({ alerts = false } = {}) {
@@ -119,7 +127,7 @@ export async function pressing(opts) {
   Object.assign(w, {
     start, K, shut, whys, t, kid,
     // One that was looked at, with one repository found on the account.
-    waits: (more = {}) => { const now = Date.now(), r = { id: `rq-made${String(++n).padStart(6, "0")}`, ws: "acme", agent: "claude", terminal: t.address, pid: kid.pid, pidStart: startOf(kid.pid), service: "github", op: "reviews", in: "acme/store", limit: 5, at: now, expiresAt: now + 600000, state: "pending", shownBy: `${process.pid}@${startOf(process.pid)}`, connection: ACCOUNT, account: "Acme", resource: { id: "55", name: "acme/store" }, print: printOf(connection()), ...more }; put(file(h, "acme"), { v: 1, requests: [...requests(h), r] }); return r.id; },
+    waits: (more = {}) => { const now = Date.now(), r = { id: `rq-made${String(++n).padStart(6, "0")}`, ws: "acme", agent: "claude", terminal: t.address, pid: kid.pid, pidStart: startOf(kid.pid), service: "github", op: "reviews", in: "acme/store", limit: 5, at: now, expiresAt: now + 600000, state: "pending", shownBy: `${process.pid}@${startOf(process.pid)}`, connection: ACCOUNT, account: "Acme", resource: { id: "55", name: "acme/store" }, print: printOf(connection()), ...more }; locked(h, () => put(file(h, "acme"), { v: 1, requests: [...requests(h), r] })); return r.id; },
     page: (id, phone = ANN) => m.ask(w.p.line, "read_one", { read: id }, phone),
     signs: (page, id, { phone = ANN, by = phone, limit = page.limit, n: act = crypto.randomBytes(8).toString("hex"), at = Date.now(), ...more } = {}) => {
       const b = messageOf({ do: "read", ws: "acme", item: id, seen: page.seen ?? "0".repeat(64), account: page.pick?.account ?? ACCOUNT, limit, mac: MAC, phone: phone.id, at, n: act, ...more });
