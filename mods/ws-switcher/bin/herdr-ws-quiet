@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// herdr-ws-quiet: tells an agent when a helper it started has done nothing for 20 minutes. macOS and Linux.
+// herdr-ws-quiet: tells an agent when a helper it started has done nothing for 20 minutes, then whoever started that one, and
+// at last the person, in Needs you. macOS and Linux.
 //
 //   herdr-ws-quiet expected <terminal> [--for 1h]   that helper's wait is expected: nothing is said of it until then
 //                                                   (30m, 2h, 1h30m; up to 24h; 1h when left out)
@@ -226,7 +227,9 @@ async function sample(d, t, all, programs, was) {
 
 const nameOf = (t) => t.name || t.labels?.["hc.name"] || "";
 // The helpers to look at, as quietfacts.js takes them.
-const watchedIn = (all, programs) => Q.watched(all, { isAgent, commands: (t) => programs.of(t).shells.length > 0 || started(t, all).length > 0 }).filter(({ t }) => !atShell(t));
+const watchedIn = (all, programs, s) => Q.watched(all, { isAgent: (p, t) => isAgent(p) || Boolean(s.helpers[Q.keyOf(t)]?.up.some((x) => x.a === p.address && x.c === p.created_ms)), commands: (t) => programs.of(t).shells.length > 0 || started(t, all).length > 0 }).filter(({ t }) => !atShell(t));
+
+const quietNow = (s, key) => s.helpers[key]?.due != null;
 
 // --- a look ---
 
@@ -239,14 +242,16 @@ async function look() {
   const d = await desk();
   if (!d) return;
   try {
-    const all = await d.all(), programs = new Programs(), list = watchedIn(all, programs), seen = [];
+    const all = await d.all(), programs = new Programs(), list = watchedIn(all, programs, was), seen = [];
     const isWatched = (c) => list.some(({ t }) => t === c), isExpected = (c) => { const h = was.helpers[Q.keyOf(c)]; return Boolean(h?.expected && now < h.expected.until); };
-    for (const { t, parent } of list) {
+    for (const { t } of list) {
       const key = Q.keyOf(t), had = was.helpers[key];
-      seen.push({ key, a: t.address, name: nameOf(t), parent: parent ? { a: parent.address, c: parent.created_ms } : had?.parent ?? { a: t.parent, c: 0 },
+      seen.push({ key, a: t.address, name: nameOf(t), up: Q.chainOf(t, all, isAgent, had?.up),
         held: Boolean(Q.heldBy(t, all, { isWatched, isExpected })), ev: await sample(d, t, all, programs, had?.ev) });
     }
     const s = Q.next(was, seen, now, { ...TIMES, alive: new Set(all.filter((t) => t.state === "live").map(Q.keyOf)) });
+    // Nothing is typed into one that's quiet itself (tell()), so that one is stepped over too.
+    Q.climb(s, now, { ...TIMES, can: (key) => { const t = all.find((x) => Q.keyOf(x) === key); return Q.whyNot(t, { shell: atShell(t) }) ?? (quietNow(s, key) ? { why: "it's quiet itself", gone: false } : null); } });
     save(s);
     for (const [to, keys] of Q.dueNow(s, TIMES)) await tell(d, s, to, keys);
   } finally { d.close(); }
@@ -254,20 +259,19 @@ async function look() {
 
 // Tells one coordinator of its helpers, or leaves it for the next look.
 async function tell(d, s, to, keys) {
-  const all = await d.all(), programs = new Programs(), now = Date.now(), watching = watchedIn(all, programs), list = [];
+  const all = await d.all(), programs = new Programs(), now = Date.now(), watching = watchedIn(all, programs, s), list = [];
   // Each once more, right before: one that went on is no news.
   for (const key of keys) {
     const h = s.helpers[key], t = watching.find((x) => Q.keyOf(x.t) === key)?.t;
     if (!t) { delete s.helpers[key]; continue; }
     const ev = await sample(d, t, all, programs, h.ev);
-    if (Q.moved(h.ev, ev, now - s.at)) { Object.assign(h, { ev, since: now, quiet: 0, due: null, over: null }); continue; }
+    if (Q.moved(h.ev, ev, now - s.at)) { Object.assign(h, Q.FRESH, { ev, since: now, quiet: 0, over: null }); continue; }
     list.push({ h, waits: Q.waitsFor(t, Q.commandOf(programs.of(t).shells[0]?.args) || null) });
   }
   save(s);
   const p = all.find((t) => Q.keyOf(t) === to);
   if (!list.length || !p || !await free(d, to, programs)) return;
-  // Never into one that's quiet itself.
-  if (s.helpers[to] && (s.helpers[to].due !== null || s.helpers[to].told !== null)) return;
+  if (quietNow(s, to)) return; // never into one that's quiet itself
   for (const { h } of list) h.told = now;
   save(s);
   const is = await d.type(p.address, Q.messageOf(list, now), Q.wordOf(p) === "idle" ? "idle" : null);
@@ -302,9 +306,9 @@ async function expected(args) {
   if (t.state !== "live") fail(`${id} has ended`);
   if (!t.parent) fail(`${id} isn't a helper: no agent started it`);
   if (!await lock(LONGEST)) fail("another look is still going on: try again in a moment");
-  const s = state(), key = Q.keyOf(t), now = Date.now(), p = all.find((x) => x.address === t.parent);
-  const h = s.helpers[key] ?? { a: t.address, name: nameOf(t), parent: { a: t.parent, c: p?.created_ms ?? 0 }, since: now, quiet: 0, ev: null };
-  s.helpers[key] = { ...h, due: null, told: null, over: null, expected: { from: now, until: now + ms } };
+  const s = state(), key = Q.keyOf(t), now = Date.now();
+  const h = s.helpers[key] ?? { a: t.address, name: nameOf(t), up: Q.chainOf(t, all, isAgent), since: now, quiet: 0, ev: null };
+  s.helpers[key] = { ...h, ...Q.FRESH, over: null, expected: { from: now, until: now + ms } };
   save(s);
   process.stdout.write(`Nothing more is said about ${h.name && h.name !== h.a ? `${h.name} (${h.a})` : h.a} until ${Q.clock(now + ms, now)}.\n`);
 }
@@ -312,10 +316,10 @@ async function expected(args) {
 function list(args) {
   if (args.some((a) => a !== "--json")) fail(`${args.find((a) => a !== "--json")}? ${USAGE}`, 2);
   const now = Date.now(), all = isOn() ? Object.values(state().helpers) : [];
-  const out = all.filter((h) => h.due != null || h.expected).map((h) => ({ terminal: h.a, name: h.name || null, coordinator: h.parent?.a ?? null, since: h.since, quietMs: h.quiet, told: h.told ?? null, expectedUntil: h.expected?.until ?? null }));
+  const out = all.filter((h) => h.due != null || h.expected).map((h) => ({ terminal: h.a, name: h.name || null, coordinator: h.up[0]?.a ?? null, since: h.since, quietMs: h.quiet, told: h.told ?? h.before?.findLast((x) => x.told)?.told ?? null, needsYou: h.row != null, expectedUntil: h.expected?.until ?? null }));
   if (args.length) { process.stdout.write(`${JSON.stringify({ on: isOn(), quiet: out.filter((h) => !h.expectedUntil), expected: out.filter((h) => h.expectedUntil) }, null, 2)}\n`); return; }
   if (!isOn()) { process.stdout.write("Quiet helpers is off in Settings > Agents.\n"); return; }
-  for (const h of out) process.stdout.write(`${h.name ? `${h.name} (${h.terminal})` : h.terminal}, a helper of ${h.coordinator}: ${h.expectedUntil ? `its wait is expected until ${Q.clock(h.expectedUntil, now)}` : `quiet since ${Q.clock(h.since, now)}${h.told ? `, told at ${Q.clock(h.told, now)}` : ", not told yet"}`}\n`);
+  for (const h of out) process.stdout.write(`${h.name ? `${h.name} (${h.terminal})` : h.terminal}, a helper of ${h.coordinator}: ${h.expectedUntil ? `its wait is expected until ${Q.clock(h.expectedUntil, now)}` : `quiet since ${Q.clock(h.since, now)}${h.told ? `, told at ${Q.clock(h.told, now)}` : ", not told yet"}${h.needsYou ? ", in Needs you" : ""}`}\n`);
   if (!out.length) process.stdout.write("No helper is quiet.\n");
 }
 

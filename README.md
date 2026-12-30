@@ -252,7 +252,11 @@ needs you and blue for unread updates only.
 - **Needs you** stays at the top until it's resolved: an agent or a helper
   waiting on you, an automation run stuck at a question, a check you haven't
   allowed or that fails, a card's pull request failing, with changes asked for
-  or conflicting while no agent works on it.
+  or conflicting while no agent works on it, or a helper that has gone quiet
+  and nobody is left to tell. (A helper that has done nothing for 20 minutes is
+  first told of to the agent that started it, then to whoever started that one:
+  Settings > Agents, Quiet helpers. `herdr-ws-quiet expected <terminal> --for 1h`
+  answers that the wait is expected.)
 - **Updates**: an agent or an automation run that finished (not one with
   nothing to do), an automation that didn't start or was missed while Herdr was
   closed, a card's pull request ready to merge, merged or closed, and what only

@@ -34,6 +34,7 @@ export const EXPIRE_MS = 7 * 86400e3;
 export const ACT_KEY = "workspaces.notifications.act";
 export const PUSH_KEY = "workspaces.notifications.push";
 export const STORE_KEY = "workspaces.notifications.store";
+export const QUIET_KEY = "workspaces.quiet"; // the quiet helpers' rows (quietfacts.js quietRows), read by notiflog.js
 export const BADGE_KEY = "workspaces.notifications.badge";
 // What an undo became, by its key (ws-agents writes it: { [key]: { state, why, title, at } }, state
 // "running" | "waiting" | "done" | "failed"), and whether ws-agents is there to take a press ({ at },
@@ -517,7 +518,7 @@ function cardOf(file, e) {
 //   | { kind: "board", ws, taskId } | { kind: "automation", ws, name } | { kind: "vault", ws } | { kind: "action", name, args }
 //   | null. goneNote: what's no longer there ("Tab closed"); with a fallbackLabel a click does that
 // ("Open in History"), else the row is gone (gone: true) and a click does nothing.
-export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, hands = null, store = null, restores = null, features = {}, always = null, looked = null, now = Date.now() } = {}) {
+export function buildItems({ agents = [], terminals = [], spaces = [], defs = [], assigned = {}, runs = [], automations = {}, prs = null, hands = null, store = null, restores = null, features = {}, always = null, quiet = [], looked = null, now = Date.now() } = {}) {
   const on = (k) => obj(features)[k] !== false;
   if (!on("notifications")) return [];
   const s = store ?? emptyStore();
@@ -712,6 +713,24 @@ export function buildItems({ agents = [], terminals = [], spaces = [], defs = []
       detail: ra ? `A helper of ${ra.program?.name ?? "an agent"}` : "A helper agent", ...wsInfo(ra ? assigned?.[ra.space] : null),
       place: ra?.space_name ?? "", at: seen(id), target: { kind: "agent", terminal: String(k.address) },
       reply: k.status === "blocked" ? replyOf(k.address, who) : null,
+    });
+  }
+
+  // Helpers that have done nothing for a while, and nobody above them is left to tell (quietfacts.js quietRows). An answer
+  // isn't offered: Herdr types nothing into one. Each time it goes quiet is a row of its own. One that has ended, or asks
+  // since, leaves at once.
+  for (const q of quiet ?? []) {
+    const k = liveTerms.get(String(q?.terminal));
+    if (!k || k.status === "blocked" || k.status === "error" || !k.status) continue;
+    let root = k, guard = 0;
+    while (root.parent && liveTerms.has(String(root.parent)) && guard++ < 20) root = liveTerms.get(String(root.parent));
+    // Its own place, or that of whoever is above it when it has none, or none in a workspace.
+    const [own, top] = [k, root].map((t) => (agents ?? []).find((x) => String(x.address) === String(t.address)) ?? null), ra = own && (assigned?.[own.space] || !top) ? own : top;
+    const nameOf = (t) => t?.labels?.["hc.name"] ?? t?.program?.name, d = new Date(q.since), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    add({
+      id: `quiet:${k.address}:${q.since}`, group: "needs", tone: "blocked", title: `${q.name || nameOf(k) || "A helper"} has gone quiet`,
+      detail: `Quiet since ${hm} · ${q.ofName || nameOf(liveTerms.get(String(q.of))) ? `A helper of ${q.ofName || nameOf(liveTerms.get(String(q.of)))}` : "A helper agent"}`, ...wsInfo(ra ? assigned?.[ra.space] : null),
+      place: ra?.space_name ?? "", at: q.at, target: { kind: "agent", terminal: String(k.address) }, reply: null,
     });
   }
 

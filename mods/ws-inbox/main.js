@@ -57,7 +57,7 @@ import {
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
   ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, replyOff,
   quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT, SIDEBAR_NOTE,
-  HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail,
+  HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail, QUIET_KEY,
 } from "./notif.js";
 import { SECTIONS, EMPTY_WORDS, bellSections, specItems, reviewItem, cardNow, cardKey, cardFiles, CARDS_SH, finishOf, withToTry, scoped, totalOf, emptySections, alwaysSection, macSection, headed, picsOf, picsLeft } from "./inboxfacts.js";
 import { tryStep, tryCount } from "./trylook.js";
@@ -368,7 +368,7 @@ export default class Inbox extends View {
       agents: agents(), terminals: terminals(), spaces: spaces(),
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs, automations: shared("workspaces.automations") ?? {}, prs, hands: shared(HANDS_KEY) ?? null, store: shared(STORE_KEY) ?? null,
-      restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), notifications: true, specs: specsOn() }, always: shared("workspaces.always") ?? null, now: Date.now(),
+      restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), notifications: true, specs: specsOn() }, always: shared("workspaces.always") ?? null, quiet: shared(QUIET_KEY) ?? [], now: Date.now(),
     });
     return bellSections(items, { runs, prs: prs ?? {} });
   }
@@ -943,7 +943,7 @@ export default class Inbox extends View {
       const option = (oid, words, sub, go) => v_flex().id(oid).px(9).py(6).flex_none().rounded(6).cursor_pointer().hover((st) => st.bg(t.hover))
         .on_click((e, cx) => { cx.stop_propagation(); if (!(e?.click_count > 1)) go(cx); })
         .child(div().text_size(13).child(words)).child(div().text_size(11.5).text_color(t.muted).child(sub));
-      const later = sec !== "blocked" ? "Shows again when something about it changes" : it.kind === "run" ? "Shows again when another run fails" : "Shows again when it asks something new";
+      const later = sec !== "blocked" ? "Shows again when something about it changes" : it.kind === "run" ? "Shows again when another run fails" : it.status === "quiet" ? "Shows again when it goes quiet another time" : "Shows again when it asks something new";
       const box = v_flex().id("inbox-away-menu").w(MENU_W).mt(4).p(5).rounded(9).shadow_md().border_1().border_color(t.input).bg(t.popover).text_color(t.foreground).cursor_default()
         .on_mouse_down_out((_e, cx) => { this.menuShut = { key: m.key, at: Date.now() }; this.closeMenu(cx); })
         .on_mouse_down("left", stop).on_mouse_down("right", stop).on_click(stop)

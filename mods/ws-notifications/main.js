@@ -60,7 +60,7 @@ import {
   ANSWERS_KEY, askState, tooSoon, screenLines, sameScreen, hcWhy, codeBoxHeight, peekBoxHeight, CODE_LINE, PEEK_LINE, PEEK_EVERY,
   ALLOW_WAIT_MS, REPLY_WAIT_MS, isMenuScreen, MENU_NOTE, allowPress, replyPress, replyOff,
   quickReplies, quickTip, quickCuts, quickShrink, withQuick, QUICK_H, QUICK_GAP, QUICK_PAD, QUICK_TEXT,
-  HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail, SIDEBAR_NOTE,
+  HANDS_KEY, HAND_WAIT_MS, HAND_NOTE_MS, handPress, handDetail, SIDEBAR_NOTE, QUIET_KEY,
 } from "./notif.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { bellDraw, childAt, MORE_H } from "./notiflistfacts.js";
@@ -151,7 +151,7 @@ export default class Notifications extends View {
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
       prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store, restores: shared(RESTORES_KEY) ?? null, features: { ...(settings()?.features ?? {}), specs: !settings() || settings().experimental?.specs === true },
-      always: shared("workspaces.always") ?? null, looked: this.away?.seen ?? null, now: Date.now(),
+      always: shared("workspaces.always") ?? null, quiet: shared(QUIET_KEY) ?? [], looked: this.away?.seen ?? null, now: Date.now(),
     });
     return bellShown(items, this.away).filter((x) => !this.dismissed.has(x.id)).map((x) => (this.read.has(x.id) && x.group === "updates" ? { ...x, unread: false } : x));
   }

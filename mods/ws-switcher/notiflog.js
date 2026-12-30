@@ -42,7 +42,7 @@ import { exec } from "./posix.js";
 import {
   NOTIF_FILE, ACT_KEY, PUSH_KEY, STORE_KEY, BADGE_KEY, emptyStore, parseStore, pruneStore, mergeStore, markRead, markAllRead,
   dismissItem, clearRead, takeCloses, appendEvent, forgetEpisodes, classifyToast, buildItems, badgeOf, hasMultiWs, panelHeight, drainQueue,
-  newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY, HANDS_KEY,
+  newUsage, usageEvent, appendUsage, markRestored, RESTORES_KEY, HANDS_KEY, QUIET_KEY,
 } from "./notif.js";
 import { parseUsage, usageNote } from "./vaultfacts.js";
 import { liveLines } from "./withdrawfacts.js";
@@ -52,6 +52,7 @@ import {
 } from "./tellfacts.js";
 import { PutAway } from "./putawaywatch.js";
 import { bellShown, closes } from "./putawayfacts.js";
+import { quietRows } from "./quietfacts.js";
 
 // A workspace whose specs couldn't be read (herdr-ws-spec failed) is asked again after this long.
 export const QUOTE_FAIL_MS = 3 * 60e3;
@@ -283,8 +284,21 @@ export class NotifLog {
       defs: shared("workspaces.defs") ?? [], assigned: shared("workspaces.assigned") ?? {},
       runs: shared("workspaces.automation.runs") ?? [], automations: shared("workspaces.automations") ?? {},
       prs: shared("workspaces.prs") ?? null, hands: shared(HANDS_KEY) ?? null, store: { ...this.store, live: this.live }, restores: shared(RESTORES_KEY) ?? null,
-      features: { ...(shared("workspaces.settings")?.features ?? {}), specs: specsOn() }, always: shared("workspaces.always") ?? null, looked: this.away.state?.seen ?? null, now,
+      features: { ...(shared("workspaces.settings")?.features ?? {}), specs: specsOn() }, always: shared("workspaces.always") ?? null, quiet: shared(QUIET_KEY) ?? [], looked: this.away.state?.seen ?? null, now,
     }), this.away.state);
+  }
+
+  // The helpers that have gone quiet with nobody left to tell, as herdr-ws-quiet's last look left them: each window reads
+  // them, so a row goes a moment after its helper went on.
+  readQuiet(now) {
+    if (checking() || this.quietBusy || Math.abs(now - (this.quietAt ?? 0)) < 2000) return;
+    this.quietBusy = true;
+    this.quietAt = now;
+    readTextFile(`${home()}/.herdr/runner/quiet.json`).catch(() => null).then((text) => {
+      const rows = shared("workspaces.settings")?.quietHelpers === false ? [] : quietRows(text, now);
+      if (JSON.stringify(rows) !== JSON.stringify(shared(QUIET_KEY) ?? [])) setShared(QUIET_KEY, rows);
+      this.quietBusy = false;
+    });
   }
 
   // Every 100 ms: the list's asks and the toasts shown since.
@@ -331,6 +345,7 @@ export class NotifLog {
     }
     if (this.role().multi) this.reread(now);
     if (!checking()) this.away.tick(now, this.leads());
+    this.readQuiet(now);
     const off = !on();
     // What a phone closed (an agent's question, a run) is closed here as well while it's still asked. In every window:
     // one that doesn't lead keeps a mark of its own that was taken, which merging never takes away.
