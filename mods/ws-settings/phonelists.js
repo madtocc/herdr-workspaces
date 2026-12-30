@@ -192,7 +192,21 @@ const STARTED = {
 const madeWords = ({ how }) => (text(how) ? `Made a workspace, in ${how}` : null);
 // An agent's one-time read that was allowed or refused. on: the read in words, with the limit it was allowed with; item: the account's name.
 const readWords = ({ on, item, how }) => (text(on) ? `${how === "deny" ? "Said no to reading" : "Allowed reading"} ${on}${how !== "deny" && text(item) ? `, with ${item}` : ""}` : null);
-const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? of(STARTED, what)?.(on, how) ?? null : null);
+// A press on one of the assistant's tasks (on: its title), and on an always-on agent or on what it found (on: the agent's name).
+const ALWAYS = {
+  "task-done": (on) => `Marked a task done: ${on}`,
+  "task-away": (on) => `Put a task away: ${on}`,
+  "task-back": (on) => `Put a done task back: ${on}`,
+  "task-undo": (on) => `Brought a task back: ${on}`,
+  "task-place": (on, how) => `Put a task in ${text(how) || "another workspace"}: ${on}`,
+  "task-reply": (on) => `Changed a draft: ${on}`,
+  "found-handled": (on) => `Marked something ${on} found as handled`,
+  "found-snooze": (on) => `Snoozed something ${on} found`,
+  "agent-check": (on) => `Asked ${on} to check now`,
+  "agent-pause": (on) => `Paused ${on}`,
+  "agent-resume": (on) => `Resumed ${on}`,
+};
+const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what))?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };

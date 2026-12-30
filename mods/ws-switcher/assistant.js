@@ -44,8 +44,8 @@
 // Each answers { task, rev } (the task's new one), or { ok: false, stale: true, error } when the task, or who the assistant
 // is, changed since the screen drew it: of two windows pressing at once, one does it.
 import { plainId, DAILY_TURNS, agentsPath, parseAgentsFile, serializeAgentsFile, updateAgent, statePath, stateFor, parseState, serializeState, belongsTo, pendingEvents, markDelivered, summaryFits } from "./alwaysfacts.js";
-import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, move, moveBack, change,
-  place, putRow, putAway, undoAway, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, withMine, takeNewer, keepMine, morningAt } from "./assistfacts.js";
+import { MAKE_TURNS, START_MAX, QUESTION_MAX, REPLY_TEXT_MAX, ANSWER_MS, canAnswer, long, assistantPath, assistantAside, emptyAssistant, tasksPath, emptyTasks, emptyBody, handPath, pressed, TASK_DOES, TASK_BACK, move, change,
+  place, putRow, logged, lookLease, lookStopped, fromFindings, toFindings, finishPage, runName, isAssistant, offSpaces, leaveSpaces, LINE_MAX, PER_DAY_MAX, line, presetMark, HOW_MAX, HOW_FILES, seenRow, replyAs, morningAt } from "./assistfacts.js";
 
 import { cleanPicks, isOn, withUse, connectorsOf, listKey } from "./usesfacts.js";
 import { ASKS_NEW, WENT_ON } from "./askfacts.js";
@@ -61,17 +61,7 @@ const GONE = "That task isn't there any more";
 // What Setup's By itself and the Make dialog can set, one at a time or together, and what each takes.
 const onOff = (v) => typeof v === "boolean", BY = { replies: onOff, research: onOff, morning: onOff, perDay: (v) => Number.isInteger(v) && v >= 0 && v <= PER_DAY_MAX };
 
-// What a press does to its task and the chat does too, when it's asked there (assistchat.js).
-export const TASK_DOES = {
-  "task-done": (file, row, now) => {
-    if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
-    return putRow(file, move(row, "done", null, { now }));
-  },
-  "task-away": (file, row, now) => {
-    if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
-    return putAway(file, row, now);
-  },
-};
+export { TASK_DOES };
 
 export class Assistant {
   // store: the AlwaysStore (agentOf, handed, shared). files: its AssistFiles.
@@ -111,9 +101,7 @@ export class Assistant {
     const now = Date.now(), to = ask.action === "task-place" ? await this.placeOf(ask) : null;
     const does = {
       "task-place": (file, row) => putRow(file, place(row, to, now)),
-      ...TASK_DOES,
-      "task-back": (file, row) => { if (row.state !== "done") throw new Error("It isn't done"); return putRow(file, moveBack(row, now)); },
-      "task-undo": (file, row) => { if (row.state !== "away") throw new Error("It's back already"); return undoAway(file, row, now); },
+      ...TASK_DOES, ...TASK_BACK,
     }[ask.action];
     if (!does) throw new Error(`Unknown ask ${ask.action}`);
     return this.press(a, ask, (file, row) => ({ file: does(file, row, now) }));
@@ -138,7 +126,8 @@ export class Assistant {
   async seen(a, ask) {
     await this.files.editTasks(a, async (file) => {
       const row = Object.hasOwn(file.tasks, String(ask.task)) ? file.tasks[ask.task] : null;
-      return row && !(row.seenAt >= row.updated) ? { file: putRow(file, { ...row, seenAt: Math.max(Date.now(), row.updated ?? 0) }) } : null;
+      const next = seenRow(row);
+      return next ? { file: putRow(file, next) } : null;
     });
     return { task: ask.task };
   }
@@ -159,7 +148,7 @@ export class Assistant {
       const r = Object.hasOwn(file.tasks, id) ? file.tasks[id] : null, body = r ? (await this.files.bodies(a, [r]))[id] : null;
       if (!r) return { gone: true };
       if (!body?.reply) throw new Error("Its reply isn't there any more");
-      const next = asked.take ? takeNewer(body.reply, asked.take) : asked.keep ? keepMine(body.reply, asked.keep, asked.text) : withMine(body.reply, asked);
+      const next = replyAs(body.reply, asked);
       return next ? { file: putRow(file, { ...r, body: r.body + 1 }), bodies: { [id]: { ...body, reply: next } } } : { stale: true };
     });
     if (out.gone) throw new Error(GONE);

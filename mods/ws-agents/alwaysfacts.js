@@ -1558,21 +1558,24 @@ export function parseChatOutput(stdout, provider = "claude", lastMessage = null)
 
 // Snooze until a time: out of the active count till then, back once (at the next active window when that's outside
 // the watch's hours). Refused when the finding changed since it was shown (rev: its `updated`), was handled or resolved.
+const CHANGED = { ok: false, stale: true, error: "It changed since it was shown: look again" };
 export function snoozeFinding(st, id, { until, now = Date.now(), rev = null, hours = null } = {}) {
   const f = st?.findings?.[id];
-  if (!f) return { ok: false, error: "That finding isn't there any more" };
+  if (!f) return { ok: false, gone: true, error: "That finding isn't there any more" };
   if (f.handled) return { ok: false, error: "It was handled meanwhile: nothing was snoozed" };
   if (f.status !== "open") return { ok: false, error: "It was resolved meanwhile: nothing was snoozed" };
-  if (rev != null && f.updated !== rev) return { ok: false, error: "It changed since it was shown: look again" };
+  if (rev != null && f.updated !== rev) return CHANGED;
   const t = typeof until === "number" ? until : Date.parse(until);
   if (!(t > now)) return { ok: false, error: "Snooze until a time to come" };
   const back = hours ? nextWindow(hours, t) ?? t : t;
   return { ok: true, state: { ...st, findings: { ...st.findings, [id]: { ...f, snoozed: { until: localIso(back), at: now } } } } };
 }
 // Handled: out of Needs you for good; more evidence for the same commitment stays quiet. A new request is a new finding.
-export function handleFinding(st, id, { now = Date.now() } = {}) {
+// rev, when it's given (a phone's press): as snoozeFinding's.
+export function handleFinding(st, id, { now = Date.now(), rev = null } = {}) {
   const f = st?.findings?.[id];
-  if (!f) return { ok: false, error: "That finding isn't there any more" };
+  if (!f) return { ok: false, gone: true, error: "That finding isn't there any more" };
+  if (rev != null && f.updated !== rev) return CHANGED;
   if (f.handled) return { ok: true, state: st };
   const g = { ...f, handled: { at: now } };
   delete g.snoozed;

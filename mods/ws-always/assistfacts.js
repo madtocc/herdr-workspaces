@@ -258,6 +258,33 @@ export function undoAway(file, row, now = Date.now()) {
   return { ...putRow(file, moveBack(row, now)), gone: file.gone.filter((g) => !keys.has(g.k)) };
 }
 
+// What a press does to its task, in the window and on a phone, and the chat too when it's asked there (assistchat.js).
+export const TASK_DOES = {
+  "task-done": (file, row, now) => {
+    if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
+    return putRow(file, move(row, "done", null, { now }));
+  },
+  "task-away": (file, row, now) => {
+    if (!["suggested", "needs"].includes(row.state)) throw new Error("It's being worked on: stop it first");
+    return putAway(file, row, now);
+  },
+};
+// Put away, by the press or in the chat: { file, bodies?, seen? }, seen being what the better line is written from.
+export function putAside(file, row, body, now) {
+  const next = TASK_DOES["task-away"](file, row, now), pair = offerPair(row);
+  if (!body || !pair) return { file: next };
+  return { file: putRow(next, { ...next.tasks[row.id], body: row.body + 1 }), bodies: { [row.id]: logged({ ...body, offer: { text: pair.line, ask: pair.ask, made: false } }, "Put away", now) }, seen: { row, body } };
+}
+// Looked at: the page's own mark, so it changes no rev. null when it was already.
+export const seenRow = (row, now = Date.now()) => (row && !(row.seenAt >= row.updated) ? { ...row, seenAt: Math.max(now, row.updated ?? 0) } : null);
+// The reply's box as the person left it: { take }, { keep, text } or { key, text, was }. null: it was changed elsewhere since.
+export const replyAs = (reply, asked) => (asked.take ? takeNewer(reply, asked.take) : asked.keep ? keepMine(reply, asked.keep, asked.text) : withMine(reply, asked));
+// And back again: only by a press.
+export const TASK_BACK = {
+  "task-back": (file, row, now) => { if (row.state !== "done") throw new Error("It isn't done"); return putRow(file, moveBack(row, now)); },
+  "task-undo": (file, row, now) => { if (row.state !== "away") throw new Error("It's back already"); return undoAway(file, row, now); },
+};
+
 // --- the workspaces it may name ---
 
 export const LINE_MAX = 200;

@@ -59,11 +59,12 @@
 //     removal { ws, agent }  -> { files }             what Remove would delete, for the confirmation
 //     remove { ws, agent, files }                     removed, only when files is still what it would delete
 import {
-  ROOT, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, serializeAgentsFile, agentsPath,
-  refOk, parseState, serializeState, statePath, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
-  projectAgent, LOCK_SH, lockPath, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, runsChecks, startGaps, isApproved, pinSource, snoozeFinding, handleFinding, markSeen, chatInDir, markVisit, summaryFits, DEFAULT_HOURS, watchState,
+  ROOT, newAgent, newWatch, renameAgent, addAgent, updateAgent, takenIds, configName, freeSourceId, parseAgentsFile, agentsPath,
+  refOk, parseState, statePath, plainId, belongsTo, STORE_KEY, ASK_KEY, ANSWER_KEY, drainAsks,
+  projectAgent, newSource, resolveUntil, DAILY_TURNS, removeAgent, RESERVED_IDS, runsChecks, startGaps, isApproved, pinSource, chatInDir, summaryFits, DEFAULT_HOURS, 
   strandedSummaries, withPick, retrySorting, slug, slackSource, markdownSource, connectorSlackSource, connectorGithubSource, connectorCalendarSource, connectorGmailSource, INSTRUCTION_MAX, INSTRUCTION_LONG,
 } from "./alwaysfacts.js";
+import * as acts from "./alwaysacts.js";
 import { DIR as CONNECTORS_DIR, STORE_KEY as CONNECTORS_KEY, parseConnections, serviceOf as connService, accessOf } from "./connfacts.js";
 import { AlwaysSetup } from "./alwayssetup.js";
 import * as SF from "./setupfacts.js";
@@ -242,13 +243,7 @@ export class AlwaysStore {
     return x;
   }
   // agents.json's agent changed by fn (one agent).
-  editAgent(ws, id, fn) {
-    return this.editAgents(ws, (file) => {
-      const a = file.agents.find((x) => x.id === id);
-      if (!a) throw new Error("That agent isn't there any more");
-      return { next: { ...file, agents: file.agents.map((x) => (x.id === id ? fn(x) : x)) }, out: { agent: id } };
-    });
-  }
+  editAgent(ws, id, fn) { return this.editAgents(ws, acts.inAgent(id, fn)); }
 
   // The agent's conversation: when its screen dropped a request (.chat-in) and this window isn't answering it already,
   // it's taken in and answered here (alwaysrun.js chatPump), in this window, never by the background runner.
@@ -269,31 +264,10 @@ export class AlwaysStore {
     });
   }
 
-  // The state a finding lives in: the agent's saved report.
-  async editFindings(a, fn) {
-    const path = statePath(this.home(), a);
-    const text = await this.read(path);
-    // No report yet: nothing to mark (a visit or a look never makes one).
-    if (text == null) return { agent: a.id };
-    const st = parseState(text);
-    if (st.corrupt) throw new Error("Its saved report is damaged: nothing was changed");
-    if (!belongsTo(a, st)) throw new Error("Its saved report belongs to an earlier agent of that name");
-    const r = fn(st);
-    if (!r.ok) throw new Error(r.error);
-    if (r.state !== st) await this.writeTextFile(path, serializeState(r.state), text);
-    return { agent: a.id };
-  }
-
-  // fn while holding the workspace's lock (made with its folder, the person's alone).
-  async locked(ws, fn) {
-    if (!plainId(ws)) throw new Error("No such workspace");
-    const dir = `${this.root()}/${ws}`, lock = lockPath(this.home(), ws);
-    await this.exec("mkdir", ["-p", "-m", "700", dir]).catch(() => {});
-    const r = await this.exec("sh", ["-c", LOCK_SH, "sh", lock, "50"]).catch(() => ({ code: 1 }));
-    if (r.code !== 0) throw new Error("Another window or the background runner is saving this workspace's agents: try again");
-    try { return await fn(); }
-    finally { await this.exec("rm", ["-rf", lock]).catch(() => {}); }
-  }
+  // The state a finding lives in, and the workspace's lock: as the part for phones has them (alwaysacts.js).
+  onDisk() { return { home: this.home, exec: (...x) => this.exec(...x), read: (p) => this.read(p), writeTextFile: (...x) => this.writeTextFile(...x) }; }
+  editFindings(a, fn) { return acts.editFindings(this.onDisk(), a, fn); }
+  locked(ws, fn) { return acts.locked(this.onDisk(), ws, fn); }
 
   // The screens' asks, one at a time (the 500 ms tick); the workspaces' list changed: read again.
   tick(cx) {
@@ -357,27 +331,14 @@ export class AlwaysStore {
     return ask.action === "remove" ? this.files.lockedAssistant(go) : go();
   }
 
-  // agents.json changed by fn, compare-and-swap, once more if another window wrote it meanwhile.
-  async editAgents(ws, fn) {
-    if (!(this.shared("workspaces.defs") ?? []).some((d) => d.id === ws)) throw new Error("No such workspace");
-    const path = agentsPath(this.home(), ws);
-    const text = await this.read(path);
-    const file = parseAgentsFile(text);
-    if (file.corrupt) throw new Error(`${ws}'s agents file is damaged (${file.corrupt}); it was left as it is`);
-    const { next, out } = fn(file);
-    await this.writeTextFile(path, serializeAgentsFile(next), text);
-    return out;
-  }
-  async agentOf(ws, id) {
-    const file = parseAgentsFile(await this.read(agentsPath(this.home(), ws)));
-    if (file.corrupt) throw new Error(`${ws}'s agents file is damaged (${file.corrupt})`);
-    const a = file.agents.find((x) => x.id === id);
-    if (!a) throw new Error("That agent isn't there any more");
-    return a;
-  }
+  known(ws) { if (!(this.shared("workspaces.defs") ?? []).some((d) => d.id === ws)) throw new Error("No such workspace"); }
+  // agents.json changed by fn, compare-and-swap.
+  async editAgents(ws, fn) { this.known(ws); return acts.editAgents(this.onDisk(), ws, fn); }
+  agentOf(ws, id) { return acts.agentOf(this.onDisk(), ws, id); }
 
   async act(ask) {
     if (ASSISTANT_ASKS.includes(ask.action)) return this.assistant.act(ask);
+    if (acts.ALWAYS_ACTS.includes(ask.action)) { if (ask.action === "pause") this.known(ask.ws); return acts.act(this.onDisk(), ask); }
     const ws = String(ask.ws ?? "");
     switch (ask.action) {
       case "create":
@@ -432,14 +393,6 @@ export class AlwaysStore {
         await this.setup.renamed(ws, ask.agent);
         return out;
       }
-      // Snooze, Handled and Seen: the agent's own record only (nothing is sent, no source or ledger changes).
-      case "snooze": {
-        const a = await this.agentOf(ws, ask.agent);
-        const w = (a.watches ?? [])[0];
-        return this.editFindings(a, (st) => snoozeFinding(st, ask.finding, { until: ask.until, now: Date.now(), rev: ask.rev ?? null, hours: w?.hours ?? null }));
-      }
-      case "handled": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => handleFinding(st, ask.finding, { now: Date.now() })); }
-      case "visit": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => ({ ok: true, state: markVisit(st, Date.now()) })); }
       // Notices: desktop alerts on or off (the report stays either way), message text in the preview (off unless asked).
       case "alerts": return this.editAgent(ws, ask.agent, (a) => ({ ...a, alerts: { desktop: ask.desktop !== false, preview: ask.preview === true } }));
       // Morning and evening summaries: "HH:MM" or empty for none.
@@ -455,7 +408,6 @@ export class AlwaysStore {
         }
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, summaries: { morning: ask.morning || null, evening: ask.evening || null } }));
       }
-      case "seen": { const a = await this.agentOf(ws, ask.agent); return this.editFindings(a, (st) => ({ ok: true, state: markSeen(st, ask.findings, Date.now()) })); }
       // A report's link: an https url on one of the agent's approved origins (the browser), or a path inside its source's
       // folder by its real path (Files' editor). Anything else is refused: a review never invents a destination.
       case "open-ref": {
@@ -522,9 +474,6 @@ export class AlwaysStore {
         if (ask.mode === "live" && !runsChecks(a0)) throw new Error("Start its trial first");
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, mode: ask.mode }));
       }
-      // Resume (paused: false) with a watch starts that one too: one press, whichever of the two held it.
-      case "pause": return this.editAgent(ws, ask.agent, (a) => ({ ...a, paused: Boolean(ask.paused),
-        watches: (a.watches ?? []).map((w) => (!ask.paused && w.id === ask.watch && ["paused", "stopped"].includes(w.state) ? { ...w, state: "active", stateAt: Date.now() } : w)) }));
       case "watch":
         if (!["active", "paused", "stopped"].includes(ask.state)) throw new Error("Not a watch state");
         // When it was paused or stopped is kept (stateAt): a snooze ending after it doesn't bring an item back.
@@ -565,14 +514,6 @@ export class AlwaysStore {
         const n = Math.round(Number(ask.dailyTurns));
         if (!(n >= 0 && n <= 500)) throw new Error("A daily limit is 0 to 500 turns");
         return this.editAgent(ws, ask.agent, (a) => ({ ...a, dailyTurns: n }));
-      }
-      case "check-now": {
-        const a = await this.agentOf(ws, ask.agent);
-        if (a.paused) throw new Error("It's paused: resume it, then Check now");
-        if (!runsChecks(a)) throw new Error("Start its trial first: nothing is checked in Setup");
-        if (!(a.watches ?? []).some((w) => watchState(w, Date.now()) === "active")) throw new Error("Its watch is paused, stopped or expired: resume it or edit its end first");
-        await this.writeTextFile(`${this.agentDir(a)}/.check-now`, String(Date.now()), await this.read(`${this.agentDir(a)}/.check-now`));
-        return { agent: a.id };
       }
       case "removal": { const a = await this.agentOf(ws, ask.agent); return { agent: a.id, files: await this.removal(a) }; }
       case "remove": {

@@ -26,7 +26,8 @@ export const HANDING = ["startwords.js"];
 // What the agents' own records say, from the Agents mod: agents/<name>. Came later still.
 export const AGENTS = ["statfacts.js"];
 // Automations, always-on agents and the assistant on a phone: all of them came with one version, so it's one list. Later still.
-export const AUTOS = ["actsigned.js", "phoneasks.js", "autoread.js", "when.js", "pinfacts.js", "runfacts.js", "pausefacts.js"];
+export const AUTOS = ["actsigned.js", "phoneasks.js", "autoread.js", "when.js", "pinfacts.js", "runfacts.js", "pausefacts.js",
+  "assistfacts.js", "assistfiles.js", "alwaysacts.js", "alwaysphone.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",

@@ -6,6 +6,7 @@
 //
 // what: show, share, setting, start (of an agent), continue (of a conversation), card or build (an agent on a card or on a spec's slices: item is the card's number and title, how new, own or folder, slices: those that are built), workspace (one was made: how is its folder's name, its own name isn't here); of a stretch files, changes or chats. ws: null for the conversations without a workspace,
 // and with all: true for a list over every workspace.
+// Of the assistant's tasks: task-… with the task's title (on), of what an always-on agent found: found-…, and agent-… with that agent's name.
 // name (the phone's) and place (the workspace's) are as they were then. on: a file with its path in the project, a
 // setting's name, the name of the agent or preset that was started, or an automation's. kept: which texts were allowed, by their sums (keptexts.js). item: the name of the project, the session or the spec it was about. from "chat": it was shared out of
 // a conversation, else it's the item's own text. how: what a setting was set to, in a word; of a start the folder's name,
@@ -23,7 +24,8 @@ export const KEEP = 30 * 24 * 3600000;
 const SAME = 5 * 60000;
 const LATER = 5000;              // ms until something without a number is written down
 const MINUTE = 60000, HOUR = 3600000;
-const THINGS = ["show", "share", "setting", "start", "continue", "card", "build", "spec", "hand", "second", "fork", "terminal", "space", "scratch", "workspace", "auto", "read"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
+const THINGS = ["show", "share", "setting", "start", "continue", "card", "build", "spec", "hand", "second", "fork", "terminal", "space", "scratch", "workspace", "auto", "read",
+  "task-done", "task-away", "task-back", "task-undo", "task-place", "task-reply", "found-handled", "found-snooze", "agent-check", "agent-pause", "agent-resume"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
 
 // What the file holds. None there: nothing yet. Throws when it isn't such a list.
 export function read(file) {
