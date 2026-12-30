@@ -46,6 +46,14 @@ export const EXPERIMENTS = [
     recipe: "Settings > Phone",
     only: "macos",
   },
+  {
+    key: "listen",
+    title: "Listen to a spec",
+    what: "Adds Listen to a proposed or accepted spec's page in Specs: a few minutes of two voices, one explaining the spec and one asking what a doubtful reviewer would. One agent writes the script, a second checks it against the spec, and Play opens the episode in your Mac's player. Nothing is made until you press Listen.",
+    why: "The voices are made on a web page, Google AI Studio, by an agent that drives your Brave with Claude in Chrome. Google can change that page at any time, and then making an episode fails until Workspaces follows.",
+    recipe: "Listen to a spec",
+    only: "macos",
+  },
 ];
 
 // Whether Specs is on: the "specs" experiment (it was an add-on in Settings > Features before it was
