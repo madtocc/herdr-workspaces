@@ -31,7 +31,10 @@ async function world() {
     a, bodies, rings: () => bodies().filter((b) => b.kind === "ring"),
     names: () => (bodies().at(-1)?.list ?? []).map((x) => x.name).sort(),
     // What the phones show: the last one's entries (the state they get after a change).
-    stands: (names) => until(() => { const have = w.names(); return JSON.stringify(have) === JSON.stringify([...names].sort()); }, 60000),
+    stands: async (names) => {
+      const want = JSON.stringify([...names].sort());
+      try { await until(() => JSON.stringify(w.names()) === want, 60000); } catch { throw new Error(`waited for ${want}; it's ${JSON.stringify(w.names())} after ${sent.length} alerts. What the Mac's part said: ${p.m.logs.slice(-8).join(" / ") || "nothing"}`); }
+    },
     leaves: async () => { p.line.end(); await until(() => !p.m.reads.on); await wait(300); },
     end: async () => { clearInterval(beat); await a.stop(); await p.close(); },
   });
@@ -77,7 +80,8 @@ describe("what's put away and the alerts", { skip: process.platform === "win32" 
     await w.stands(["nightly", "tidy"]);
     const rung = w.rings().length;
     put(`${d.ws("acme")}/specs/later/spec.md`, spec("Later on", "proposed"));
-    await wait(2500);
+    await until(() => w.p.m.reads.papers.kept.get("acme")?.specs.some((x) => x.r.title === "Later on"), 60000); // brought back before that, it would be new to the Mac's part, and ring
+    await wait(500);
     assert.deepEqual([w.rings().length, w.names()], [rung, ["nightly", "tidy"]]);
     macPut(d, P.workspaceBackLines("acme"));
     await w.stands([...ALL, "Later on"]);
@@ -99,7 +103,7 @@ describe("what's put away and the alerts", { skip: process.platform === "win32" 
     put(`${d.ws("acme")}/specs/bills/spec.md`, spec("Bills by month", "shaping", { open: [1, 2, 3] }));
     await w.stands(["Bills by month"]);
     assert.ok(w.rings().length > rung, "the change rings");
-    assert.ok(fs.readFileSync(`${d.h}/${P.LOG_FILE}`, "utf8").includes('"why":"changed"'));
+    await until(() => fs.readFileSync(`${d.h}/${P.LOG_FILE}`, "utf8").includes('"why":"changed"')); // written behind what the phones hear
   });
 
   test("after a restart of the Mac, Herdr opening with its older lists before the runner beats rings nothing; a change then rings once", async (t) => {

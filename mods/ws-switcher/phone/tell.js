@@ -11,15 +11,17 @@ import { agree, same } from "./asked.js";
 import { takes, withPictures } from "../picfacts.js";
 import { WHY, WORD, notIn, gone, ended, meant, barred, away, old, clean, marksPastes, drawn } from "./acts.js";
 
-const LOOK = 50, HOLDS = 1000, MOST = 3000; // ms: between two looks, until nothing counts as "it did nothing", and at most
-const GAP = 200;                            // between a message's text and its Enter, as Herdr itself does it
-const ENTER = "\r", TAB = "\t", UP = "\x1b[A", DOWN = "\x1b[B", STASH = "\x13", ESC = "\x1b", STOPS = 5000;
+export const LOOK = 50, HOLDS = 1000; // ms: between two looks, and until nothing counts as "it did nothing"
+const MOST = 3000;                    // and at most
+export const GAP = 200;               // between a message's text and its Enter, as Herdr itself does it
+export const ENTER = "\r";
+const TAB = "\t", UP = "\x1b[A", DOWN = "\x1b[B", STASH = "\x13", ESC = "\x1b", STOPS = 5000;
 const STAYS = 500;                          // how long a question right behind an answer is watched
 const IN = { is: "in" }, UNSURE = { is: "unsure" }, STANDS = (why) => ({ is: "stands", why });
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const bare = (s) => s.replace(/\s+/g, "");
-const pasted = (text) => `\x1b[200~${text}\x1b[201~`;
+export const pasted = (text) => `\x1b[200~${text}\x1b[201~`;
 
 // The keys and pastes of one answer to what the phone saw at `mark`. late: the next one wasn't typed because that mark is
 // too old by now.
@@ -126,7 +128,7 @@ async function submits(hand, agent, now, first) {
 }
 
 // What the connection waits for when the phone leaves: until it's known what became of this, and of what came before it.
-function seen(live, said) { live.proof = Promise.allSettled([live.proof, said]).then(() => {}); return said; }
+export function seen(live, said) { live.proof = Promise.allSettled([live.proof, said]).then(() => {}); return said; }
 
 // q: the id of the question the phone shows. Then one of: option, its number; own, words of one's own; submit, for ticks.
 // from: "alert" was pressed under what an alert said, maybe long ago: only for the asking it was made of (s, asking.js).
@@ -167,19 +169,19 @@ async function answers(live, { mark, q: id, option = null, own = null, submit = 
 }
 
 // The bytes of a session's own key for sending or stopping, where it names one that's known here.
-function keyOf(name, usual) {
+export function keyOf(name, usual) {
   if (name === null) return usual;
   const n = name.toLowerCase(), c = /^ctrl\+([a-z])$/.exec(n);
   return { enter: ENTER, return: ENTER, tab: TAB, esc: ESC, escape: ESC }[n] ?? (c ? String.fromCharCode(c[1].charCodeAt(0) - 96) : null);
 }
-// The row for messages and the screen it was read on: { now, line, end, marks }. line: asks.js lineOf(), end: atItsEnd(). null: it doesn't hold
+// The row for messages and the screen it was read on: { now, line, end, marks, picture }. line: asks.js lineOf(), end: atItsEnd(). null: it doesn't hold
 // still, or something is asked.
-async function lineNow(live) {
+export async function lineNow(live) {
   for (let i = 0; i < 5; i++) {
     const a = await live.asked.look();
     if (a.q !== null) return { now: a, line: null, end: false, marks: false };
     const bytes = await live.snapshot(a.is.size), picture = readPicture(bytes, a.is.size), b = await live.asked.look();
-    if (a.text === b.text) return { now: b, line: picture && lineOf(live.agent, picture), end: Boolean(picture) && atItsEnd(live.agent, picture), marks: marksPastes(bytes) };
+    if (a.text === b.text) return { now: b, line: picture && lineOf(live.agent, picture), end: Boolean(picture) && atItsEnd(live.agent, picture), marks: marksPastes(bytes), picture };
   }
   return null;
 }
@@ -301,7 +303,7 @@ export function more(raw, said) {
 // Whether it was taken: only when the agent's line had it and lets go of it (or has back what was put away). That it works or
 // has finished a turn says nothing: it may do so by itself. was: the last look before Enter; stood: the line then; back: what
 // was put away. When that has the same words as the message, only an empty line tells.
-async function sent(live, was, back, stood, said) {
+export async function sent(live, was, back, stood, said) {
   const returned = (line) => back !== null && rawOf(line) === rawOf(back), twin = back !== null && [stood.raw, bare(said)].includes(rawOf(back));
   let l = null, { there } = stood;
   for (const by = Date.now() + MOST; Date.now() < by;) {

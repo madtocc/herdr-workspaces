@@ -4,7 +4,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { ANN, StandIn, home, mac, number, until } from "./phone-start-world.mjs";
+import { ANN, MAC, StandIn, home, mac, number, sha, until } from "./phone-start-world.mjs";
 import { maker } from "./phone-makes-child.mjs";
 import { notesOf, trashIn } from "./phone-notes-child.mjs";
 import { world as started } from "./phone-card-start-world.mjs";
@@ -20,7 +20,8 @@ import { Hands } from "../mods/ws-switcher/phone/hands.js";
 import { Did } from "../mods/ws-switcher/phone/did.js";
 import { Looked } from "../mods/ws-switcher/phone/looked.js";
 import { noteSum } from "../mods/ws-switcher/phone/noteread.js";
-import { didView, kept, lookedView } from "../mods/ws-settings/phonelists.js";
+import { didView, kept, lookedView, thingWords } from "../mods/ws-settings/phonelists.js";
+import { NEW, messageOf } from "../mods/ws-switcher/startsigned.js";
 
 const ends = [];
 after(async () => { for (const f of ends.reverse()) await f(); });
@@ -255,4 +256,65 @@ test("5,000 things and 5,000 visits: what a render does stays far under 50 ms", 
     worst = Math.max(worst, performance.now() - t);
   }
   assert.ok(worst < 25, `${worst.toFixed(1)} ms`); // Herdr's own JavaScript is slower than this one
+});
+
+// The seven other starts, each a stand-in for its kind: a sentence for each, with the agent and the folder the kind named. Nothing
+// that was typed or named by the person is in it, nor a folder's path or a worktree's branch, which come from the idea.
+const SEVEN = {
+  spec: ["Started Claude Code to shape a spec, in shop", "Claude Code"], hand: ["Handed work to Codex, in shop", "Codex"], second: ["Asked Reviewer for a second opinion, in shop", "Reviewer"],
+  fork: ["Forked a Claude Code conversation, in shop", "Claude Code"], terminal: ["Opened a terminal, in shop", "Terminal"], space: ["Made a space with Codex, in shop", "Codex"], scratch: ["Started Pi in Scratch", "Pi"],
+};
+test("the seven other starts: one sentence each, and nothing typed, named, or from the idea", async () => {
+  const h = home(), e = await new StandIn(`${h}/e.sock`).open(), m = mac(h), l = m.line();
+  ends.push(() => fs.rmSync(h, { recursive: true, force: true }), () => e.close(), () => m.stop());
+  console.log("HOME of this test:", h);
+  const looked = new Looked({ file: `${h}/.herdr/phone/looked.json`, homes: m.reads.homes });
+  m.reads.gate.looked = looked;
+  const tree = `${h}/work/shop/spec-secretidea`;
+  fs.mkdirSync(tree, { recursive: true });
+  const given = { space: "SECRETNAME", scratch: "SECRETNAME" }, asks = { terminal: "-" };
+  for (const what of NEW) {
+    const [, name] = SEVEN[what], shell = name === "Terminal", task = shell || what === "fork" ? "" : "SECRETIDEA of gift cards";
+    m.start.more.set(what, {
+      find: async (_def, p) => ({ row: { sum: p.sum, asks: p.asks, sign: false, name, app: shell ? null : "codex", model: null, effort: null, pics: false }, place: { key: p.place, at: tree, name: "shop", own: true, branch: "spec/secretidea" }, launch: (t) => (shell ? { argv: null } : { argv: ["codex"], task: t }) }),
+    });
+    const n = number(), text = messageOf({ do: what, ws: "acme", who: shell ? "shell" : what === "fork" ? "claude:1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed" : "agent codex", sum: shell ? sha("shell") : sha("row"), place: "k3v0q8m2xw1a", asks: asks[what] ?? "yes", model: "-", effort: "-", task: task ? sha(task) : "-", pics: "-", from: what === "fork" ? "- 0 claude:1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed" : what === "second" || what === "hand" ? "t9 1766480000000 -" : "-", seen: what === "terminal" ? "-" : sha("seen"), in: what === "terminal" ? "sp1" : "-", name: given[what] ? sha(given[what]) : "-", mac: MAC, phone: ANN.id, at: Date.now(), n });
+    const r = await m.ask(l, "start", { text: text.toString("base64"), ...(task && { task }), ...(given[what] && { name: given[what] }) });
+    assert.equal(r.is, "in", `${what}: ${JSON.stringify(r)}`);
+  }
+  await until(() => !m.start.runs.size, 20000); // until then a start is only an unsure line
+  const rows = said(h);
+  assert.deepEqual(rows, NEW.map((w) => SEVEN[w][0]));
+  shown("seven starts", h);
+  clean(h, "SECRETIDEA", "SECRETNAME", "secretidea", "spec/", tree);
+});
+
+test("a row of the seven: unsure says so, without an agent's name none, and a word this version doesn't know gives none and breaks none", () => {
+  const e = { what: "hand", on: "Codex", how: "shop" };
+  assert.equal(thingWords({ ...e, unsure: true }, "Face ID"), "May have handed work to Codex, in shop");
+  assert.equal(thingWords({ what: "terminal", on: "Terminal", how: "shop", unsure: true }, "Face ID"), "May have opened a terminal, in shop");
+  assert.equal(thingWords({ what: "spec", on: "Claude Code" }, "Face ID"), "Started Claude Code to shape a spec, in the workspace's folder");
+  for (const what of NEW) assert.equal(thingWords({ what, how: "shop" }, "Face ID"), null, what);
+  for (const what of ["brew", "constructor", "toString", "__proto__"]) assert.equal(thingWords({ what, on: "Codex", how: "shop" }, "Face ID"), null, what);
+  const file = JSON.stringify({ v: 1, stretches: [], things: [{ what: "brew", on: "Codex", at: 2 }, { ...e, at: 1 }] });
+  assert.deepEqual(kept(file).things.map((t) => t.what), ["hand"]);
+});
+
+// Nobody can tell whether one of the seven happened: the page still has a line for it, which says so.
+test("one of the seven that's unsure has its row, and it says \"May have\"", async () => {
+  const h = home(), e = await new StandIn(`${h}/e.sock`).open(), m = mac(h), l = m.line();
+  ends.push(() => fs.rmSync(h, { recursive: true, force: true }), () => e.close(), () => m.stop());
+  console.log("HOME of this test:", h);
+  const looked = new Looked({ file: `${h}/.herdr/phone/looked.json`, homes: m.reads.homes });
+  m.reads.gate.looked = looked;
+  m.start.more.set("spec", { find: async (_def, p) => ({ row: { sum: p.sum, asks: p.asks, sign: false, name: "Claude Code", app: "claude", model: null, effort: null, pics: false }, place: { key: p.place, at: `${h}/work/shop`, name: "shop", own: true }, launch: (t) => ({ argv: ["claude"], task: t }) }) });
+  e.answers = "lost";
+  e.once("run", () => { for (const s of e.socks) s.destroy(); }); // the line breaks before the engine says anything
+  const task = "SECRETIDEA of gift cards", n = number();
+  const text = messageOf({ do: "spec", ws: "acme", who: "agent claude", sum: sha("row"), place: "k3v0q8m2xw1a", asks: "yes", model: "-", effort: "-", task: sha(task), pics: "-", from: "-", seen: sha("seen"), in: "-", name: "-", mac: MAC, phone: ANN.id, at: Date.now(), n });
+  const t = setInterval(() => m.start.look(), 50);
+  ends.push(() => clearInterval(t));
+  const r = await m.ask(l, "start", { text: text.toString("base64"), task });
+  await until(() => !m.start.runs.size, 20000);
+  assert.deepEqual([r.is === "in", said(h)], [false, ["May have started Claude Code to shape a spec, in shop"]], JSON.stringify(r));
 });

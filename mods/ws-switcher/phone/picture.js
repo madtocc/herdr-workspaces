@@ -35,7 +35,8 @@ function styled(was, args) {
 }
 
 // bytes: from the stream. size: [columns, rows] of the terminal.
-// { cols, rows: [text without the blanks at its end], cursor: { row, col, shown } or null, at(row, col): how that cell looks }
+// { cols, rows: [text without the blanks at its end], cursor: { row, col, shown } or null, at(row, col): how that cell looks,
+// drawn(row): how many columns of it were written, blanks too }
 export function readPicture(bytes, [cols, height]) {
   const from = bytes.lastIndexOf(BEGIN), to = from < 0 ? -1 : bytes.indexOf(END, from);
   if (to < 0) return null;
@@ -92,5 +93,6 @@ export function readPicture(bytes, [cols, height]) {
     rows: cells.map((r) => { let t = ""; for (let k = 0; k < r.length; k++) t += r[k] ?? " "; return t.trimEnd(); }),
     cursor: atHome ? { row, col, shown } : null,
     at: (r, k) => looks[r]?.[k] ?? PLAIN,
+    drawn: (r) => cells[r]?.length ?? 0,
   };
 }

@@ -10,6 +10,7 @@ import path from "node:path";
 import { wordsOf, hasAll, fold } from "./words.js";
 import { no, short } from "./homes.js";
 import { unpictured } from "../picfacts.js";
+import { typedLine } from "../startwords.js";
 
 const PAGE = 50, MOST = 200;       // rows of one answer
 const FIRST = 64 * 1024;           // of a first page
@@ -164,8 +165,8 @@ export class History {
     if (!v.folders.has(key)) v.folders.set(key, this.homes.shown(at, v.defs.get(ws), v.now.all) ?? "");
     return v.folders.get(key);
   }
-  // What was asked, without the names of a phone's pictures: those are no words of the person's.
-  wrote(t) { return unpictured(t, `${this.homes.home}/.herdr/phone/pictures`); }
+  // What was asked, without the names of a phone's pictures and the Mac's words around an idea: those aren't the person's.
+  wrote(t) { const w = unpictured(t, `${this.homes.home}/.herdr/phone/pictures`); return typedLine(w) ?? w; }
   title(x) { return short(this.wrote(x.r.title || x.r.first || ""), 200); }
   helper(x) { const { helper: h, sub: s } = x.r; return h?.name || h?.preset ? { name: short(h.name || h.preset, 80), preset: short(h.preset, 80) } : x.sub || s ? { name: short(s?.type, 80), preset: "" } : h ? { name: "", preset: "" } : null; }
   name(x) { return this.helper(x)?.name || short(this.title(x), 60); }
@@ -187,7 +188,7 @@ export class History {
     return (x.row = {
       conv: x.conv, title: this.title(x), ...this.asked(x), ws: [...e.ws], folder: this.folder(v, x), folderGone: r.folderGone === true, branch: short(r.branch, 120), model: short(r.model, 80),
       began: x.began, at: x.at, ...(v.numbers ? { cost: x.usd === null ? null : { usd: x.usd, kind: KINDS[x.kinds] }, noCost: x.usd === null ? this.whyAll(x) : null } : {}),
-      by: { who: e.by?.who ?? "unknown", name: e.by?.name ? short(e.by.name, 200) : null, conv: e.by?.conv ?? null }, outside: r.outside === true, helper: this.helper(x), sub,
+      by: { who: e.by?.who ?? "unknown", name: e.by?.name ? short(this.wrote(e.by.name), 200) : null, conv: e.by?.conv ?? null }, outside: r.outside === true, helper: this.helper(x), sub,
       under: kids.length ? { helpers: kids.length - subs, subs, names } : null, ...(v.numbers ? { compacted: num(r.compactions) } : {}), open: x.open, chat: !NO_CHAT.includes(e.agent),
     });
   }

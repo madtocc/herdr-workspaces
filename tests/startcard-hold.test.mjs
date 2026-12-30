@@ -310,7 +310,8 @@ test("cut off while its script runs: held as long as that, then free, and never 
   for (const d of [repo, join(dir, "tasks")]) mkdirSync(d, { recursive: true });
   const git = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=x", "-c", "user.email=x@x", ...a], { env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null" } }).toString();
   git("init", "-q", "-b", "main"); writeFileSync(join(repo, "a"), "a"); git("add", "."); git("commit", "-q", "-m", "a");
-  const line = 'mkdir "$HOME/busy" || echo TWO >> "$HOME/ran"; sleep 2; rmdir "$HOME/busy"; echo ran >> "$HOME/ran"';
+  // It runs until the test has seen it hold the card.
+  const line = 'mkdir "$HOME/busy" || echo TWO >> "$HOME/ran"; i=0; while [ ! -e "$HOME/go" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done; rmdir "$HOME/busy"; echo ran >> "$HOME/ran"';
   writeFileSync(file, card()); writeFileSync(join(dir, "worktrees.json"), JSON.stringify({ acme: { setup: line } })); writeFileSync(join(home, ".herdr/workspaces/.worktree-scripts.json"), JSON.stringify({ "acme/acme/setup": line }));
   let agents = 0;
   const press = (cut = () => false) => { const call = async (cmd, args, o) => { const r = await run(cmd, args, o); return cut() ? new Promise(() => {}) : r; }, run = (cmd, args, o) => new Promise((r, no) => execFile(cmd, args, { cwd: o?.cwd, env: { ...process.env, HOME: home, PATH: "/usr/bin:/bin" } }, (e, stdout, stderr) => (e?.code === "ENOENT" ? no(e) : r({ code: e ? e.code ?? null : 0, stdout, stderr }))));
@@ -319,13 +320,15 @@ test("cut off while its script runs: held as long as that, then free, and never 
       .startCard({ def: { ...DEF, root: repo, folders: [] }, task: { ...TASK, file, folder: "" }, worktree: true, update: async () => {}, launch: async () => { agents++; return { terminal: "t1", tab: "x" }; } }); };
   let off = false;
   press(() => off);
-  for (let i = 0; i < 200 && !existsSync(join(home, "busy")); i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 3000 && !existsSync(join(home, "busy")); i++) await new Promise((r) => setTimeout(r, 20)); // Git makes the worktree first, and only the script says that it began
   off = true;
   await assert.rejects(press(), (e) => e instanceof Held && e.step === "setup");
+  writeFileSync(join(home, "go"), "");
   for (let i = 0; i < 100 && existsSync(join(home, "busy")); i++) await new Promise((r) => setTimeout(r, 50));
-  await new Promise((r) => setTimeout(r, 400));
   // From the script's end it's the window's for a minute, and no longer: nobody goes on with it.
-  const at = join(home, ".herdr/starting/acme/ACM-1"), [pids, , until] = readFileSync(at, "utf8").split("\n");
+  const at = join(home, ".herdr/starting/acme/ACM-1");
+  for (let i = 0; i < 400 && readFileSync(at, "utf8").split("\n")[0].includes(","); i++) await new Promise((r) => setTimeout(r, 50)); // until the script's own number is off it
+  const [pids, , until] = readFileSync(at, "utf8").split("\n");
   assert.equal(pids, String(process.pid)); assert.ok(Number(until) - Date.now() / 1000 <= 60);
   writeFileSync(at, readFileSync(at, "utf8").replace(until, "1000"));
   await press();

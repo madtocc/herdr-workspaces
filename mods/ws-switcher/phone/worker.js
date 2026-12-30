@@ -48,6 +48,13 @@ import { Writing } from "./writing.js";
 import { Backs } from "./back.js";
 import { Owes } from "./owes.js";
 import { CardRuns } from "./cardrun.js";
+import { SpecStarts } from "./specstart.js";
+import { Handing } from "./handing.js";
+import { Making } from "./making.js";
+import { Beside } from "./beside.js";
+import { NewWs } from "./newws.js";
+import { AgentNumbers } from "./numbers.js";
+import { Compacts } from "./compact.js";
 import { SliceBack } from "./sliceback.js";
 import { signedBy } from "./startsig.js";
 import { Outages, EVERY } from "./around.js";
@@ -126,6 +133,7 @@ export class Worker {
     this.starts = new Starts({ reads: this.reads, home: this.reads.home, appHome: path.resolve(d.dir, "../../.config/herdr-app"), log: this.d.log, last: (phone, ws) => this.starting.last(phone, ws) });
     this.starting = new Start({ reads: this.reads, starts: this.starts, presses: this.settings.sets.presses, used: (n) => Boolean(this.settings.accounts.pressed(n)), socket, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), chat: this.reads.chatlive, now: this.d.now, log: this.d.log, ...d.starting });
     this.starting.verify = signedBy(this.book);
+    this.reads.engine.signed = (phone, act, ws) => { const x = this.settings.sets.presses.of({ phone, act }); return x?.what === "start" && x.ws === ws && !["no", "void"].includes(x.state) && this.starting.parts(x)?.asks === "never"; };
     this.starting.shut = (id, made) => this.closing.shut(id, made);
     this.goesOn = new GoesOn({ reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, log: this.d.log });
     this.cardStarts = new CardStarts({ reads: this.reads, starts: this.starts, goesOn: this.goesOn, home: this.reads.home, appHome: this.starts.appHome, log: this.d.log });
@@ -144,6 +152,14 @@ export class Worker {
       live: (id) => Boolean(this.reads.engine.terminals.get(id)?.live), borrow: (fn) => this.reads.borrow(fn), now: this.d.now, log: this.d.log, ...d.owes,
     });
     this.cardRuns = new CardRuns({ reads: this.reads, start: this.starting, cards: this.cardStarts, owes: this.owes, shell: d.starting?.shell ?? os.userInfo().shell, home: this.reads.home, log: this.d.log, ...d.cardRuns });
+    const its = { reads: this.reads, starts: this.starts, start: this.starting, home: this.reads.home, appHome: this.starts.appHome, log: this.d.log };
+    new SpecStarts({ ...its, goesOn: this.goesOn, cards: this.cardStarts, shell: d.starting?.shell ?? os.userInfo().shell, ...d.specStarts });
+    new Handing(its);
+    new Making(its);
+    this.beside = new Beside(its);
+    this.newWs = new NewWs({ ...its, beside: this.beside, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now });
+    this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
+    this.compacts = new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });
     this.reads.board.startingOf = (ws, name) => this.cardStarts.starting(ws, name);
     this.reads.board.owed = (ws, name) => this.owes.on(ws, name);
@@ -170,6 +186,7 @@ export class Worker {
     this.alerts.start();
     this.decides.look();
     this.nameMac();
+    await this.newWs.start(); // before the presses that were begun are judged
     await this.settings.start();
     this.starting.look();
     this.backs.start();
@@ -210,8 +227,11 @@ export class Worker {
     const alerts = this.alerts.stop(why === "off");
     this.settings.stop();
     this.starting.stop();
+    this.newWs.stop();
     this.owes.stop();
     this.backs.stop();
+    this.agentNumbers.stop();
+    this.compacts.stop();
     this.reads.stop();
     this.left.stop();
     this.netWatch?.end();
@@ -268,11 +288,13 @@ export class Worker {
       this.wantsAwake = awake;
     }
     this.reads.look(rest);
+    if (!rest) this.beside.look();
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
     this.owes.look();
     this.pictures.look(list); // a removed phone's go, and what's too old
     this.backs.look(rest);
+    this.agentNumbers.look();
     this.alerts.look();
     this.d.awake?.set(this.open() && this.things.plugged === true && this.wantsAwake);
     this.writeState();

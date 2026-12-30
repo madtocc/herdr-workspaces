@@ -6,14 +6,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { until, wait, sha } from "./phone-start-world.mjs";
+import { endOf, until, wait, sha } from "./phone-start-world.mjs";
 import { world as made, part, partsFor, put, textOf } from "./phone-card-start-world.mjs";
 import { thingWords as thingWordsOf } from "../mods/ws-settings/phonelists.js";
 
 const ends = [], CHILD = fileURLToPath(new URL("./phone-card-start-child.mjs", import.meta.url)), ONCE = fileURLToPath(new URL("../mods/ws-switcher/bin/herdr-ws-once", import.meta.url));
 after(async () => { for (const f of ends.reverse()) await f(); });
 const world = async (o, shape = () => {}) => { const w = await made(o); ends.push(() => w.stop()); shape(w); return w.begin(); };
-const child = (w, point, text) => new Promise((done) => { const c = spawn(process.execPath, [CHILD, w.h, point, text], { stdio: ["ignore", "ignore", "inherit"] }); c.on("exit", (code, signal) => done(signal ?? code)); });
+const child = (w, point, text) => new Promise((done) => { const c = spawn(process.execPath, [CHILD, w.h, point, text], { stdio: ["ignore", "ignore", "inherit"] }); c.on("exit", (code, signal) => done(endOf(code, signal))); });
 
 describe("a card started from a phone", { concurrency: 4 }, () => {
 test("a worktree, its script, the agent and the card: each once, in that order", async () => {
@@ -49,6 +49,18 @@ test("in its folder, and carried on in its worktree; no lock and no line is left
   assert.equal(p.way, "own");
   const o = await v.send({ text: textOf(partsFor(p)) });
   assert.deepEqual([o.is, v.e.runs[0].cwd, v.field("status"), v.m.looked[0].how], ["in", v.tree, "doing", "own"]);
+});
+
+test("no room for its message: a no that says so, no agent, and the card is free again", async () => {
+  for (const way of ["folder", "new"]) {
+    const w = await world(), a = await w.asks(way === "folder" ? { way } : {}), { keep } = w.m.start;
+    w.m.start.keep = () => { throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", syscall: "write" }); };
+    await w.send(a);
+    const { is, why } = await w.end(a.n);
+    assert.deepEqual([is, why, w.e.runs.length, w.field("status")], ["no", "write", 0, "todo"], way);
+    await until(() => w.who() === null && !w.owed().length);
+    w.m.start.keep = keep;
+  }
 });
 
 test("a changed message is what the agent gets, and a wrong one is none", async () => {
@@ -125,7 +137,7 @@ for (const [what, change, want] of [
   const skewed = () => Date.now() + (w?.skew ?? 0);
   w = await world({ now: skewed }, (w) => { w.card({ spec: "acme/x" }); w.script(`touch "$HOME/begun"; echo shown >> "$HOME/script.log"; sleep 0.8`); });
   const a = await w.asks(), sent = w.send(a);
-  await until(() => fs.existsSync(`${w.h}/begun`), 9000);
+  await until(() => fs.existsSync(`${w.h}/begun`), 60000); // the person's shell and Git come first, and only their files say how far they are
   change(w);
   await sent;
   await until(() => !w.m.start.runs.size, 9000);
@@ -172,7 +184,7 @@ test("an agent that moved its card on isn't moved back, one that's named meanwhi
 });
 
 test("one that ended at once is taken off the card again", async () => {
-  const w = await world({ times: { looks: 4000 } }), was = w.text(), a = await w.asks({ way: "folder" });
+  const w = await world({ times: { looks: 60000 } }), was = w.text(), a = await w.asks({ way: "folder" }); // it's looked at until it ended here, however late that is
   const r = await w.send(a);
   assert.deepEqual([r.is, r.card, Boolean(w.field("terminal"))], ["in", "in", true]);
   w.e.ends([...w.e.terminals.values()][0], 1, "it broke");
@@ -204,7 +216,7 @@ for (const [point, never, ran] of [["before tree", null, 1], ["after tree", "tre
   await w.send(b);
   assert.equal((await w.end(b.n)).is, "in");
   assert.deepEqual([w.e.runs.length, w.ran()], [1, Array(ran).fill("ran")]);
-  assert.ok(w.field("terminal"));
+  await until(() => w.field("terminal")); // it's written behind the answer
 });
 
 test("a window that starts the same card within the same 100 ms: one agent, 40 times", { timeout: 100000 }, async () => {

@@ -4,7 +4,7 @@
 // copy, scripts/copies.txt): the two differ only in `launch`, where the agent's terminal is made. No imports of Herdr: the host
 // hands over what's its own, so node can test it.
 //
-//   cardStarter(io) -> { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, addWorktree, makeWorktree, adrTitles, specsGate, startCard }
+//   cardStarter(io) -> { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, halfOf, addWorktree, makeWorktree, adrTitles, specsGate, startCard }
 //   io: { home, appHome, exec, readTextFile, writeTextFile, isThere(path), platform(): "windows" or another, launcher(): whether
 //         herdr-ws-agent is there, knownAgents, presetsFor(ws), specInfo(ws, id), and what keeps a second start off a card
 //         (cardhold.js; a host without them starts as if it were alone): hold({ ws, card }), its lock or null (holdBy()'s),
@@ -108,7 +108,7 @@ export function cardStarter({ home, appHome, exec, readTextFile, writeTextFile, 
   async function worktreeRoot() {
     const userHome = home().replace(/\\/g, "/").replace(/\/$/, "");
     const fallback = `${userHome}/.herdr/worktrees`;
-    const raw = await readTextFile(`${appHome()}/settings.json`).catch(() => null);
+    const raw = await readTextFile(`${appHome()}/settings.json`).catch((e) => { if (e?.word === "busy") throw e; return null; }); // busy: a phone's (phone/disk.js)
     let dir = "~/.herdr/worktrees";
     if (raw) { try { dir = JSON.parse(raw)?.worktrees?.directory ?? dir; } catch {} }
     if (typeof dir !== "string" || !dir.trim()) return fallback;
@@ -130,7 +130,7 @@ export function cardStarter({ home, appHome, exec, readTextFile, writeTextFile, 
   // is there, or null. A card with one runs there, unless it's made a new one (worktree) or Start with… says where (over).
   async function placeOf(def, task, { worktree = false, over = null } = {}) {
     const own = !worktree && !over && task.worktree ? expandPath(task.worktree, home()) : null;
-    const tree = own && await isThere(own).catch(() => false) ? own : null;
+    const tree = own && await isThere(own).catch((e) => { if (e?.word === "busy") throw e; return false; }) ? own : null;
     return { folder: tree ?? folderPath(def, task.folder, home()), tree };
   }
 
@@ -316,5 +316,5 @@ export function cardStarter({ home, appHome, exec, readTextFile, writeTextFile, 
     return made;
   }
 
-  return { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, addWorktree, makeWorktree, adrTitles, specsGate, startCard };
+  return { brief, presetLaunch, withTask, worktreeRoot, repoOf, placeOf, whichWorktree, halfOf, addWorktree, makeWorktree, adrTitles, specsGate, startCard };
 }

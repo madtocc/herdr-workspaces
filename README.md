@@ -910,6 +910,21 @@ ours at the end, after Privacy:
     old folder, as Resume in History does. One that's open already isn't opened a second time:
     the phone gets the way to that session. It comes back in the mode its conversation had,
     which the Mac mostly can't tell beforehand, so it nearly always takes Face ID.
+  - **A spec from an idea**, with Specs on: as Start a spec does here, in a repo in a worktree of
+    its own.
+  - **Handing a session on**: Hand off starts a fresh agent on its work, Fork (Claude Code and Pi,
+    also from History) copies its conversation, and Second opinion (Claude Code, Codex and Pi)
+    reports back and can't edit your work: macOS's sandbox, which isn't a wall against `hc` or
+    programs already running.
+  - **A terminal** in a space that's there, or **a new space** in one of the workspace's folders
+    or in Scratch, with a plain shell, an agent or a preset in it.
+  - **A new workspace**, of a folder beside that of one the phone sees, or of a new one there,
+    with Face ID every time. Never of a folder of a workspace that's off.
+  - **How each session is doing**: its branch, for Claude Code, Codex, Pi and Antigravity also
+    model, effort, context and cost, and a mark on one started to never ask (no mark doesn't
+    mean that it asks).
+  - **Compact**: a resting Claude Code, Codex or Pi. Nothing is typed while it works, asks or
+    has unsent text in its line.
   - **Closing and renaming a session**: Close says first what ends with it, and closes only
     what it showed. A name you give there stands on its tab or pane here too, and the last
     name given counts.
@@ -1498,7 +1513,9 @@ your account only: 30 days from when one was last sent, one that never came whol
 changed it, for 30 days (`before/`), whether a phone stopped asking for Face ID (in `phones.json`), a group that only
 workspaces use which are off for phones, as it was typed (`spelled.json`), the checks of connected accounts that phones asked for (`checks.json`, and
 `check-….out` while one runs), and its
-locks (`lock`, `one`, `order.lock`, `texts.lock`, `changed.lock`). Turning it
+locks (`lock`, `one`, `order.lock`, `texts.lock`, `changed.lock`, `workspaces.lock`). What Git says while it makes a
+spec's worktree stands in `specruns/` until it's read, and `numbers.json` holds file paths and sums for the sessions'
+model, context and cost, no text of a conversation. Turning it
 on writes `~/Library/LaunchAgents/dev.herdr.ws-phone.plist` and loads it with `launchctl`, so that
 program (Node) runs from then on **also with Herdr closed**, and at each login; it turns on Keep
 running too. **Ports**: Herdr opens none. A phone comes in through macOS's Remote Login (SSH, port
@@ -1522,6 +1539,8 @@ it runs `tailscale status`, `netstat`, `dseditgroup` (whether Remote Login lets 
 while a phone is connected it reads the workspaces that are on for phones (their `BRIEF.md`, task
 cards, specs and decisions, also in their repos, with `herdr-ws-spec` and `git`; `workspace.jsonc`, `PR.md`, the
 instructions and the names in the root folder; the connected accounts' names and states in `~/.herdr/connectors`),
+for a new workspace the folder names beside theirs (making one writes its `workspace.jsonc`, `AGENTS.md` and `.index`
+lines), for those numbers and the mark the agents' status and settings files, a company's too,
 Herdr's own files about sessions, automations and what waits, and Herdr's core over its socket, which it never starts.
 While a phone looks at files, a second program (Node) lists the folders and reads the files it opens, with `git` and
 `find` in macOS's `sandbox-exec`, only in the folders of workspaces that are on, their projects and those repos'
@@ -1542,7 +1561,8 @@ the sizes; what you ask an agent stands in its own conversation, as when you typ
 last question kept in `history/`. A picture you send with it is read by the agent from `~/.herdr/phone/pictures`; its conversation may
 keep a copy of its own, as of any picture it reads, and that one doesn't go after 30 days. Once a day, also with the phone part
 off, Herdr takes the ones that are too old out of that folder (`herdr-ws-phone --tidy`), as long as there are any. An agent you start from a phone runs here as one from the + menu does, on its account and its
-plan; its task is on its command line, where other accounts on this Mac can read it while it runs, as with any start here. A setting changed on a phone changes that one value in the workspace's `workspace.jsonc`, or in
+plan; its task is on its command line, where other accounts on this Mac can read it while it runs, as with any start here.
+A second opinion asked from a phone runs in macOS's `sandbox-exec`, launcher and all. A setting changed on a phone changes that one value in the workspace's `workspace.jsonc`, or in
 `~/.herdr/workspaces/.order.json`. With Face ID a phone also writes a workspace's instructions, `BRIEF.md` and `PR.md`,
 a rule into those instructions or into the guide every agent gets (`~/.herdr/AGENTS.md`), the projects and the choices under
 Specs in `workspace.jsonc`, and the build style for every workspace in `~/.herdr/settings.jsonc`. No phone is ever sent the
@@ -1571,6 +1591,8 @@ messages (`sets.jsonl`, `changed.jsonl`): move it to the Trash yourself. **Befor
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on
 getting in with no page to see or remove them. **Before you go back to an older version, run
 `herdr-ws-phone home off`**: an older one doesn't know your home network's range in those lines and leaves it open.
+With Phone on, run `herdr-ws-phone --off` before it too: Phone's part may else go on running the newer files it copied,
+without saying so. Turn it on again from the older version, if that one has Phone.
 
 The launcher reads `meta.json` and `~/.herdr/settings.jsonc` when it starts an agent
 in a workspace, to list that workspace's secrets by name, note and rules in its

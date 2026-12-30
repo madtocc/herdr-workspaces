@@ -18,13 +18,15 @@ import { programAt } from "../skipfacts.js";
 import { takes } from "../picfacts.js";
 import { MAIN, envFor, normalize, validAgent } from "../accounts/facts.js";
 import { ShellEnv } from "./shellenv.js";
+import { ask, needed, told } from "./disk.js";
 
 const found = (name) => ["../menu/", "../../ws-new-menu/"].map((d) => fileURLToPath(new URL(d + name, import.meta.url))).find((f) => fs.existsSync(f));
 const [hides, menus] = [found("hidefacts.js"), found("modelfacts.js")];
 const { shownAgents, parseHidden, hiddenFile } = hides ? await import(pathToFileURL(hides).href) : {};
 const { modelChoices, startArgv, MODELS } = menus ? await import(pathToFileURL(menus).href) : {};
 
-const SLOW = 2000;          // ms an answer waits for the folders, and for a file of the person's
+const SLOW = 2000;          // ms an answer waits for the folders
+const AGAIN = 1000;         // when a phone may ask again about what only a file still has to say
 const MOST_MODELS = 40;
 const MOST_NAME = 296;
 const FOUR = ["claude", "codex", "agy", "pi"]; // the agents that take a first message as they begin
@@ -43,18 +45,9 @@ function picked(run, model, effort) {
 }
 const launched = (argv) => argv.slice(0, programAt(argv)).some((w) => base(w) === "herdr-ws-agent");
 
-// What's asked of the disk: null when it isn't there, undefined when it is and can't be read, or doesn't answer in time.
-async function told(ask) {
-  let t;
-  const late = new Promise((r) => { t = setTimeout(r, SLOW); });
-  try { return await Promise.race([ask, late]); }
-  catch (e) { return e.code === "ENOENT" || e.code === "ENOTDIR" ? null : undefined; }
-  finally { clearTimeout(t); }
-}
-const text = (file) => told(fs.promises.readFile(file, "utf8"));
 // The names in a folder, null when it isn't there. Throws when it can't be told.
 async function listed(folder) {
-  const names = await told(fs.promises.readdir(folder));
+  const names = await told(ask("names", folder));
   if (names === undefined) throw new Error("it can't be read");
   return names;
 }
@@ -62,9 +55,12 @@ async function listed(folder) {
 // them are still that, at once.
 export class Look {
   constructor() { this.was = new Map(); }
-  async mark(path) { if (!this.was.has(path)) this.was.set(path, stampOf(await told(fs.promises.stat(path, { bigint: true })))); }
-  async text(file) { await this.mark(file); return text(file); }
+  async mark(path) { if (!this.was.has(path)) this.was.set(path, stampOf(await told(ask("stat", path)))); }
+  async text(file) { await this.mark(file); return told(ask("text", file)); }
   async list(folder) { await this.mark(folder); return listed(folder); }
+  // As needed() has them: null when it isn't there, undefined when it's there and can't be read.
+  async needs(file) { await this.mark(file); return needed(ask("text", file)); }
+  async names(folder) { await this.mark(folder); return needed(ask("names", folder)); }
   same() {
     const now = (path) => { try { return fs.statSync(path, { bigint: true }); } catch (e) { return e.code === "ENOENT" || e.code === "ENOTDIR" ? null : undefined; } };
     return [...this.was].every(([path, was]) => was === stampOf(now(path)));
@@ -122,8 +118,9 @@ export class Starts {
   async agents(window, look) {
     let list = window["new-menu.agents"]?.[""];
     if (!Array.isArray(list)) {
+      const said = await look.needs(`${this.appHome}/programs.json`);
       let programs = {};
-      try { programs = JSON.parse((await look.text(`${this.appHome}/programs.json`)) ?? "{}").programs ?? {}; } catch {}
+      try { programs = JSON.parse(said ?? "{}").programs ?? {}; } catch {}
       list = [{ key: "codex", run: ["codex", "--no-daemon"] }];
       for (const [key, v] of Object.entries(programs)) {
         if (!Array.isArray(v?.run) || !v.run.length) continue;
@@ -133,17 +130,16 @@ export class Starts {
       list = list.map((a) => ({ ...a, installed: true }));
     }
     const fit = list.filter((a) => a && a.shell !== true && isName(a.key) && Array.isArray(a.run) && a.run.length && a.run.every((w) => typeof w === "string"));
-    return shownAgents(fit, parseHidden(await look.text(hiddenFile(this.home))))
+    return shownAgents(fit, parseHidden(await look.needs(hiddenFile(this.home))))
       .map((a) => ({ key: a.key, name: isName(a.name) ? a.name : NAMES[a.key] ?? a.key, run: a.run }));
   }
   // The workspace's own presets, then those of all workspaces without the names it has: as defs.js has them.
   async presets(def, look) {
     const dir = async (path, scope) => {
-      let names = [];
-      try { names = ((await look.list(path)) ?? []).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort(); } catch {}
+      const names = ((await look.names(path)) ?? []).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort();
       const out = [];
       for (const n of names) {
-        const body = await look.text(`${path}/${n}`);
+        const body = await look.needs(`${path}/${n}`);
         if (typeof body === "string") out.push({ ...parsePreset(n.slice(0, -3), `${path}/${n}`, body, scope), sum: sha(body), text: body });
       }
       return out;
@@ -156,9 +152,10 @@ export class Starts {
 
   // What the Mac kept of each program's models, and what the menu was last started on.
   async lists(window, look) {
-    const io = { home: () => this.home, readTextFile: (f) => look.text(f) }, listed = {};
-    for (const program of Object.keys(KNOBS)) listed[program] = (await keptModels(io, program)).models;
-    return { listed, codexModels: configModels(await look.text(`${this.home}/.codex/config.toml`)), recent: window[MODELS] ?? {} };
+    let late = null; // keptModels() takes what throws for a file that isn't there
+    const io = { home: () => this.home, readTextFile: (f) => look.needs(f).catch((e) => { late = e; throw e; }) }, listed = {};
+    for (const program of Object.keys(KNOBS)) { listed[program] = (await keptModels(io, program)).models; if (late) throw late; }
+    return { listed, codexModels: configModels(await look.needs(`${this.home}/.codex/config.toml`)), recent: window[MODELS] ?? {} };
   }
   knobs(run, lists) {
     const set = knobsIn(run), choice = modelChoices(run, lists);
@@ -187,7 +184,7 @@ export class Starts {
         if (said === null) return main;
         store = JSON.parse(said);
       } catch { return undefined; }
-      try { found = await fs.promises.readdir(`${this.home}/.herdr/accounts/${program}`); } catch {}
+      found = (await needed(ask("names", `${this.home}/.herdr/accounts/${program}`))) ?? [];
       id = normalize(store, { [program]: found })[program].default;
     }
     if (!id || id === MAIN) return main;
@@ -195,7 +192,7 @@ export class Starts {
     return set.CLAUDE_CONFIG_DIR ?? set.CODEX_HOME ?? set.HOME ?? null;
   }
   async isHome(at) {
-    const real = (p) => told(fs.promises.realpath(p));
+    const real = (p) => told(ask("real", p));
     return at === this.home || (Boolean(at) && (await real(at)) === await real(this.home));
   }
   // Whether it asks before it acts, in that folder. Without a folder nothing says that it does.
@@ -262,7 +259,13 @@ export class Starts {
     }
     const at = reading ? null : places.find((p) => (placeKey === undefined || placeKey === null ? p.kind === "root" : p.key === placeKey) && !p.gone) ?? null;
     if (!reading && !at && placeKey !== undefined && placeKey !== null) return answer("no-folder", null, [], shown, null);
-    const who = (await this.all(def, at?.at ?? null)).map((x) => x.row);
+    let who;
+    try { who = (await this.all(def, at?.at ?? null)).map((x) => x.row); } catch (e) {
+      if (e?.word !== "busy") throw e;
+      // Nothing says when that file answers, and the page only asks again at that nudge.
+      if (line) { const { files, gate } = this.reads; files.hears(line, "starts", def.id); setTimeout(() => { if (!line.over) gate.nudge("files", def.id, line); }, AGAIN).unref(); }
+      return answer("reading", null, [], shown, null);
+    }
     const before = this.last(phone, def.id), last = before && who.some((r) => r.who === before) ? { who: before } : null;
     return answer(reading ? "reading" : this.reads.gate.running() ? "ready" : "not-running", at?.key ?? null, who, shown, last);
   }

@@ -11,7 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { place, Updates, installedHash, install, START, BOARD, AWAY } from "./install.js";
+import { place, Updates, installedHash, install, START, BOARD, AWAY, HANDING, AGENTS } from "./install.js";
 import { parseList, read, Book } from "./book.js";
 import { edit, lineFor, settling } from "./keysfile.js";
 import { codeText, oneTimeKey, newId } from "./code.js";
@@ -26,8 +26,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // The updater of a version from before copied these files by its own shorter list, so the worker can't be loaded. Then this only
 // brings the rest, with the list of its own install.js. When just some of a list are missing it's a broken copy, which mustn't pass, nor
 // may one whose rest can't be brought: that updater then keeps the copy it has, and says why.
-const part = [START, BOARD, AWAY].some((list) => list.every((n) => !fs.existsSync(path.join(here, "..", n))));
+const lacks = (list, dir = "") => list.every((n) => !fs.existsSync(path.join(here, "..", dir, n)));
+// The Agents mod's come only where the package has that mod, or they'd be waited for without end.
+const mods = () => { try { return path.dirname(read(path.join(here, "../../../source"))?.toString().trim() || "/none/none"); } catch { return "/none"; } };
+const part = [START, BOARD, AWAY, HANDING].some((list) => lacks(list)) || (lacks(AGENTS, "agents") && fs.existsSync(path.join(mods(), "ws-agents")));
 const { Worker } = part ? {} : await import("./worker.js"), { socketOf } = part ? {} : await import("./engine.js");
+// Node's threads are there with the first look at the disk, and disk.js has read how many: what's started from here doesn't get that number (serve).
+await fs.promises.stat(here);
+delete process.env.UV_THREADPOOL_SIZE;
 
 // The alerts' key: sealed into a vault of this test's own, taken out again and signed with, as the worker has it done. The
 // vault's own key is a file there, so macOS's Keychain isn't asked.
@@ -56,6 +62,16 @@ async function restComes() {
   try { await install(mod, dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// The same for what reads the agents' numbers. Without the Agents mod there are none.
+function numbersRun(is) {
+  if (!AGENTS.every((n) => fs.existsSync(path.join(here, "../agents", n)))) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-"));
+  try {
+    const r = spawnSync(process.execPath, [path.join(here, "numread.js"), path.join(dir, "numbers.json")], { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin" }, input: '[{"key":"a","agent":"claude","conv":"b","file":null,"status":null}]', encoding: "utf8", timeout: 15000 });
+    is(r.status === 0 && r.stdout === '{"key":"a"}\n', "what reads the agents' numbers");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 async function selftest() {
   const is = (x, what) => { if (!x) throw new Error(`selftest: ${what}`); };
   const id = newId("p"), { key, seed } = oneTimeKey();
@@ -77,6 +93,7 @@ async function selftest() {
   if (whole) await signs(is); // else the rest of this copy is still to come (alertsend.js)
   // What reads the conversations is a program of its own, so nothing above has loaded it. Not there without the History mod.
   const reader = fileURLToPath(new URL("../history/scan.js", import.meta.url));
+  numbersRun(is);
   if (!fs.existsSync(reader)) return;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-ws-phone-"));
   try {
@@ -127,6 +144,16 @@ async function bringRest({ dir, standin }) {
   return 0;
 }
 
+// The end, once all is said and written. exit() waits for node's threads, so with a file that never answers it never came, nor an update or a restart: then
+// this ends itself hard. launchd starts it again after that, also when it was turned off, and that one sees it's off and ends well.
+async function leave(code) {
+  const reads = () => process.getActiveResourcesInfo().some((r) => r.startsWith("FSReq"));
+  for (let i = 0; i < 20 && reads(); i++) await new Promise((r) => setTimeout(r, 50)); // most are through in a moment
+  // SIGKILL asks nobody, so those that wait for the end are told before it: the last look at authorized_keys (keysfile.js), the programs that read files.
+  if (reads()) try { process.emit("exit", code); } finally { process.kill(process.pid, "SIGKILL"); }
+  process.exit(code);
+}
+
 async function main() {
   process.umask(0o077);
   const p = place(), s = p.standin ?? null; // s: only in a home that isn't the account's own
@@ -135,7 +162,7 @@ async function main() {
     if (i >= 20) { log("another one is running"); process.exit(3); }
     await new Promise((r) => setTimeout(r, 500));
   }
-  if (part) process.exit(await bringRest(p));
+  if (part) return leave(await bringRest(p));
   // The stand-in is read again at each look, so a test can switch Tailscale off in it.
   const now = () => place().standin ?? {};
   const w = new Worker({
@@ -156,12 +183,12 @@ async function main() {
   // Every fitted size is given back first, for which the engine gets 2 seconds. Then the last words go out.
   const end = (code) => {
     const late = new Promise((r) => setTimeout(r, 2000));
-    Promise.race([w.stop(code === 0 ? "off" : null), late]).catch(() => {}).then(() => setTimeout(() => process.exit(code), Math.max(150, settling())));
+    Promise.race([w.stop(code === 0 ? "off" : null), late]).catch(() => {}).then(() => setTimeout(() => leave(code), Math.max(150, settling())));
   };
   const ended = () => { if (w.quit !== null) { const c = w.quit; w.quit = null; end(c); } };
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => end(w.book.on() ? 3 : 0));
   process.on("unhandledRejection", (e) => log("unhandled:", String(e?.stack ?? e)));
-  if (!w.book.on()) { log("it's off"); w.stop("off"); process.exit(0); }
+  if (!w.book.on()) { log("it's off"); w.stop("off"); return leave(0); }
   await w.start();
   log(`running (pid ${process.pid}, ${w.d.build ?? "no copy"})`);
   if (!whole) log("alerts can't go yet: the rest of this update comes in a few minutes");
@@ -174,4 +201,4 @@ async function main() {
 
 if (process.argv[2] === "--selftest") {
   try { await selftest(); console.log("ok"); } catch (e) { console.error(String(e?.stack ?? e)); process.exit(1); }
-} else main().catch((e) => { log("couldn't start:", String(e?.stack ?? e)); process.exit(1); });
+} else main().catch((e) => { log("couldn't start:", String(e?.stack ?? e)); leave(1); });

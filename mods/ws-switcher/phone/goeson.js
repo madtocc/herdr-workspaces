@@ -14,20 +14,21 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { no, under } from "./homes.js";
-import { inside, placeKey, realOf, same } from "./fence.js";
+import { inside, placeKey, same } from "./fence.js";
 import { parsePreset } from "../presetfacts.js";
 import { programAt } from "../skipfacts.js";
 import { exitOf } from "../agentargv.js";
 import { Look } from "./starts.js";
+import { ask as disk, told } from "./disk.js";
 
 const facts = ["../history/", "../../ws-history/"].map((d) => fileURLToPath(new URL(`${d}histfacts.js`, import.meta.url))).find((f) => fs.existsSync(f));
-const { PROVIDERS, resumeArgv, presetOf, shellWords } = facts ? await import(pathToFileURL(facts).href) : {};
+const { PROVIDERS, resumeArgv, shellWords } = facts ? await import(pathToFileURL(facts).href) : {};
 
 const PROVIDER = { claude: "claude", codex: "codex", agy: "antigravity", pi: "pi" }; // those a phone can go on with
+export const programName = (agent) => PROVIDERS?.[PROVIDER[agent]]?.name ?? null;
 const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "pi", antigravity: "agy", agy: "agy" };
 const SHELL = /^-?(?:ba|z|fi|da|k|tc|c|nu)?sh$|^nu$|^login$/;
 const ID = /^[0-9A-Za-z][\w.-]*$/;
-const SLOW = 2000;    // ms for a folder or a file to answer
 const LISTED = 3000;  // how long the session that was faster may take to be in the list
 const AGAIN = 1000;   // when a phone may ask again about what only the disk still has to say
 const MOMENT = 200;
@@ -37,19 +38,13 @@ const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const base = (p) => String(p ?? "").split("/").pop();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LAUNCHES = /^herdr-ws-/;
-const kindOf = (t) => (t.coder ? KINDS[t.coder] : KINDS[t.status?.app]) ?? null;
+export const kindOf = (t) => (t.coder ? KINDS[t.coder] : KINDS[t.status?.app]) ?? null;
 // The agent has ended and the person's shell is in front again: what it reported last still stands there.
-const atShell = (t) => !t.coder && SHELL.test(t.program);
+export const atShell = (t) => !t.coder && SHELL.test(t.program);
+// Its program goes on beside a conversation: what its words name is the one it came from, not one it holds.
+const forks = (args) => args.some((w) => /^--fork(?:-session|=.*)?$/.test(w));
 const names = (word, id) => word.split(/[^0-9A-Za-z-]+/).includes(id);
 const programIn = (argv) => base(argv[programAt(argv)]);
-// What's asked of the disk: null when it isn't there, undefined when it can't be told, or not in time.
-export async function told(ask) {
-  let t;
-  const late = new Promise((r) => { t = setTimeout(r, SLOW); });
-  try { return await Promise.race([ask, late]); }
-  catch (e) { return e?.code === "ENOENT" || e?.code === "ENOTDIR" ? null : undefined; }
-  finally { clearTimeout(t); }
-}
 const run = (file, args, env) => new Promise((done) => execFile(file, args, { timeout: 5000, maxBuffer: 32e6, env }, (e, out) => done({ code: e ? (typeof e.code === "number" ? e.code : null) : 0, out: String(out ?? "") })));
 
 export class GoesOn {
@@ -58,7 +53,7 @@ export class GoesOn {
     Object.assign(this, { reads, starts, start, home, log, once, ask, mine: new Map(), notes: null });
     if (!facts || !reads.gate.names().includes("starts")) return;
     reads.gate.add("goes_on", "conv", (_phone, { conv }, line) => this.answer(conv, line));
-    start.more.set("continue", { find: (def, p) => this.find(def, p), after: (p, it) => this.mine.set(p.who, it), look: (o, p, it) => this.look(o, p, it) });
+    start.more.set("continue", { find: (def, p) => this.find(def, p), after: (p, it) => this.mine.set(p.who, it), look: (o, p, it) => this.look(o, p, it), goesOn: this }); // goesOn: for handing.js
   }
 
   // --- the two ways in ---
@@ -66,7 +61,7 @@ export class GoesOn {
   async answer(conv, line) {
     const c = await this.may(conv);
     if (!c) throw no("not_there");
-    const f = await this.can(c, c.ws);
+    const f = await this.can(c, c.ws).catch((e) => { if (e?.word === "busy") return { why: "reading" }; throw e; });
     if (f.why === "reading") this.later(line);
     if (f.why) return { can: false, why: f.why, ...(f.open !== undefined && { open: f.open }) };
     const { sum, name, kind: who, asks, sign, model, effort } = f.row;
@@ -115,7 +110,7 @@ export class GoesOn {
     await look.mark(`${this.starts.appHome}/shared.json`);
     const entry = await this.entry(c.agent, look);
     if (!entry || !ID.test(c.id)) return { why: "agent" };
-    const at = row.folder ? await told(realOf(row.folder)) : null, there = at && await told(fs.promises.stat(at));
+    const at = row.folder ? await told(disk("real", row.folder)) : null, there = at && await told(disk("stat", at));
     if (at === undefined || there === undefined) return { why: "reading" };
     if (!there?.isDirectory()) return { why: "gone" };
     const place = await this.place(wss, at);
@@ -160,21 +155,25 @@ export class GoesOn {
     return this.notes.by.get(id) ?? "";
   }
   noted(c) { return ["claude", "agy"].includes(c.agent) ? this.words(c.id) : ""; } // of the other two there are none
-  async what(c, entry, at, look) {
+  // beside: the command of one that goes on beside it, by these words. The launcher doesn't ask who has the conversation then.
+  async what(c, entry, at, look, beside = null) {
     const session = { provider: PROVIDER[c.agent], id: c.id, file: c.row.file ?? c.file, words: this.noted(c) };
-    const words = resumeArgv(session, entry.run), argv = ["env", "HERDR_WS_ONCE=1", ...words.slice(words[0] === "env" ? 1 : 0)];
-    // Its preset, while the file is there: without it the launcher goes on all the same. One of a workspace that's off has no name here.
-    const own = argv.slice(0, programAt(argv)), i = own.lastIndexOf("--instructions"), file = i > 0 && shellWords(session.words) ? own[i + 1] : null, body = file ? await look.text(file) : null;
-    const now = this.reads.gate.look(), hidden = file && now.all.some((d) => now.isOff(d.id) && under(file, d.dir)), name = typeof body === "string" && !hidden ? presetOf(session) : "";
+    // The words of a preset of a workspace that's off go: no name of it, and none of its text for the agent, which would tell of it in its chat.
+    const hides = (f) => { const now = this.reads.gate.look(); return now.all.some((d) => now.isOff(d.id) && under(f, d.dir)); }, given = beside ? beside(session) : resumeArgv(session, entry.run);
+    const of = given.slice(0, programAt(given)), presets = of.flatMap((w, i) => (w === "--instructions" ? [{ i, hidden: hides(of[i + 1]) }] : [])), words = given.filter((_, i) => !presets.some((p) => p.hidden && (i === p.i || i === p.i + 1)));
+    const argv = beside ? words : ["env", "HERDR_WS_ONCE=1", ...words.slice(words[0] === "env" ? 1 : 0)];
+    // Its preset, while the file is there: without it the launcher goes on all the same.
+    const own = argv.slice(0, programAt(argv)), i = own.lastIndexOf("--instructions"), file = i > 0 && shellWords(session.words) ? own[i + 1] : null, body = file ? await look.needs(file) : null;
+    const name = typeof body === "string" ? base(file).replace(/\.md$/, "") : "";
     const files = new Map(), read = async (f) => { if (!files.has(f)) files.set(f, look.text(f)); const t = await files.get(f); if (t === undefined) throw new Error("it can't be read"); return t; };
-    const account = typeof body === "string" ? parsePreset(presetOf(session), file, body, "every").account : undefined;
+    const account = typeof body === "string" ? parsePreset(name, file, body, "every").account : undefined;
     const today = await this.starts.asks(argv, at, account, read, () => this.starts.env.said(), look);
     // Codex goes on with the approvals that conversation had last (never asking, with full access, too), whatever its settings say today.
     const asks = c.agent === "codex" && today === "yes" ? "unknown" : today;
     const { model, effort } = this.starts.knobs(argv.slice(programAt(argv)), await this.starts.lists(this.starts.window(), look));
     return {
       row: { name: name || entry.name, kind: name ? "preset" : "agent", app: c.agent, sum: sha(`${JSON.stringify(argv)}\n${typeof body === "string" ? sha(body) : "-"}`), asks, sign: asks !== "yes", model, effort, models: [], efforts: [], task: "first" },
-      still: () => look.same() && this.noted(c) === session.words, // the words and not their file: every start on this Mac writes in it
+      still: () => look.same() && this.noted(c) === session.words && presets.every((p) => hides(of[p.i + 1]) === p.hidden), // the words and not their file: every start on this Mac writes in it
       // The preset's text that `sum` is of, for the launcher to read: it takes that of one file.
       launch: () => ({ argv, task: "", ...(typeof body === "string" && own.filter((w) => w === "--instructions").length === 1 && { checked: body }) }),
     };
@@ -196,12 +195,12 @@ export class GoesOn {
       const { conv, is } = kindOf(t) ? await holds.now(t.id, t.made) : { conv: null, is: "starts" }, now = engine.terminals.get(t.id);
       if (!now?.live || now.made !== t.made || atShell(now)) return; // it ended meanwhile
       if (is === "sure") { if (conv === c.conv) has.push(t); return; }
-      const several = holds.several(t.id, t.made), named = args.some((w) => names(w, c.id));
+      const several = holds.several(t.id, t.made), named = !forks(args) && args.some((w) => names(w, c.id));
       if (several.includes(c.conv)) has.push(t);
       else if (several.length) return; // others, and which those are is known
       // Before the first message an agent may say nothing of the one it was started with.
       else if ((had?.id === t.id && had.made === t.made) || (is !== "unknown" && named)) has.push(t);
-      else if (is === "unknown" && (named || (at && same((await told(realOf(t.folder))) ?? t.folder, at)))) may.push(t);
+      else if (is === "unknown" && (named || (at && same((await told(disk("real", t.folder))) ?? t.folder, at)))) may.push(t);
     }));
     if (has.length) return { why: "held", open: await this.open(has) };
     return may.length || guard?.unsure ? { why: "maybe", open: await this.open(may) } : null;

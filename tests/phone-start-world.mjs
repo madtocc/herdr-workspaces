@@ -17,7 +17,27 @@ export const ANN = { id: "p0123456789", name: "Ann's phone", confirmed: true, si
 // answer: as long as the product's, or a busy Mac is heard as "running". A test about a slow engine takes a shorter one.
 export const TIMES = { answer: 2000, early: 300, looks: 1500, each: 50 };
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-export async function until(fn, ms = 5000) { for (const end = Date.now() + ms; ; await wait(10)) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`waited for ${fn}`); } }
+// ms: of this program's own time. The tests of one file share it with their stand-in engines and the Mac's parts, and Git, asked at once by one of them,
+// holds them all up, for seconds on a busy Mac: nothing that's waited for can come meanwhile, so that doesn't count.
+export async function until(fn, ms = 5000) {
+  let held = 0, was = performance.now();
+  const beat = setInterval(() => { const now = performance.now(); held += Math.max(0, now - was - 100); was = now; }, 20), began = was;
+  try { for (;; await wait(10)) { const v = await fn(); if (v) return v; if (performance.now() - began - held > ms) throw new Error(`waited for ${fn}`); } } finally { clearInterval(beat); }
+}
+// macOS tells nothing of what's saved in the first moments after a watch began (50 ms, more on a busy Mac), and the Mac's part only finds that at its look each
+// minute. So a test whose first save comes right after its phone saves this first, until it's heard. Nobody else hears of it.
+export async function heard(reads) {
+  const { touch } = reads, name = ".heard", at = `${reads.homes.root}/${name}`;
+  let is = false;
+  reads.touch = function (f) { if (f === name) is = true; else touch.call(this, f); };
+  await until(() => { if (!is) fs.writeFileSync(at, ""); return is; }, 20000);
+  fs.rmSync(at);
+}
+// The Mac's part leaves its watch open (reads.js shut()). A test's program ends because nothing is left to do, and then Node closes each of them and waits
+// for macOS every time. So it ends as the Mac's part does, once all is said: this comes last of those that hear of the end.
+process.once("beforeExit", () => process.on("exit", (code) => process.reallyExit(process.exitCode ?? code)));
+// How a program ended, from its "exit". Linux now and then gives one that killed itself the code 9 and no signal.
+export const endOf = (code, signal) => signal ?? (code === 9 && process.platform === "linux" ? "SIGKILL" : code);
 export const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 export const number = () => crypto.randomBytes(8).toString("hex");
 // A phone's key as phones.json has it, and as the phone holds it.
@@ -27,6 +47,21 @@ export function keys() {
   const point = Buffer.concat([Buffer.from([4]), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]);
   return { signKey: `ecdsa-sha2-nistp256 ${Buffer.concat([part(Buffer.from("ecdsa-sha2-nistp256")), part(Buffer.from("nistp256")), part(point)]).toString("base64")}`, privateKey };
 }
+
+// A stand-in `trash` first on the PATH of every test, and of the programs it starts: the real one goes past a made-up HOME into the signed-in person's Trash.
+// `gio`, which is asked when that fails, always fails here: Homebrew's reaches the same Trash.
+// It puts each thing into a folder of its own, with where it was beside it. A file `no-trash` in the test's home: it fails there, as if there were none.
+if (!process.env.STAND_IN_TRASH) {
+  const at = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trash-")));
+  fs.mkdirSync(`${at}/bin`); fs.mkdirSync(`${at}/in`);
+  fs.writeFileSync(`${at}/bin/trash`, `#!/bin/sh\ncase $1 in */.herdr/*) [ -e "\${1%%/.herdr/*}/no-trash" ] && exit 1;; esac\nd=$(/usr/bin/mktemp -d "${at}/in/XXXXXXXX") && printf %s "$1" > "$d/from" && /bin/mv "$1" "$d/it"\n`, { mode: 0o755 });
+  fs.writeFileSync(`${at}/bin/gio`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  Object.assign(process.env, { STAND_IN_TRASH: `${at}/in`, PATH: `${at}/bin:${process.env.PATH}` });
+  console.log("the Trash of this test:", process.env.STAND_IN_TRASH);
+  process.on("exit", () => fs.rmSync(at, { recursive: true, force: true }));
+}
+// What of a home lies in there: [{ from, at }].
+export const trashed = (h) => fs.readdirSync(process.env.STAND_IN_TRASH).map((d) => { const at = `${process.env.STAND_IN_TRASH}/${d}`; try { return { from: fs.readFileSync(`${at}/from`, "utf8"), at: `${at}/it` }; } catch { return null; } }).filter((x) => x?.from.startsWith(`${h}/`));
 
 // --- the engine ---
 
@@ -78,6 +113,7 @@ export class StandIn extends EventEmitter {
     if (!t) return no("not_found");
     if (method === "terminal.get") return ok(t);
     if (method === "terminal.read") return ok({ text: t.screen });
+    if (method === "terminal.kill" && this.stays) return this.stays === "cut" ? c.s.destroy() : no("refused"); // the session goes on
     if (method === "terminal.kill") { this.kills(t); return ok(t); }
     if (method === "terminal.rm") { if (t.state === "live") return no("live"); this.terminals.delete(t.address); this.tell("removed", t.address); return ok({}); }
     no("unknown");

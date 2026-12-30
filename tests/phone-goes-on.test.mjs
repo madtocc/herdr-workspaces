@@ -96,6 +96,28 @@ test("it can: with the launcher's words where they're noted, else the menu's, an
   assert.equal(JSON.parse(m.file().split("\n")[0]).look.what, "continue");
 });
 
+test("its preset is one of a workspace that's off: it goes on without that one's words, as the plain agent; on again as before", async () => {
+  const { h, e, m, conv, asks, cont } = await world(), file = `${h}/.herdr/workspaces/shop/agents/margins.md`, c = conv(`claude:${id(1)}`), note = (line) => put(`${h}/.herdr/resume/started`, `${id(1)}\t${line}\n`);
+  put(file, "---\ncommand: claude --model opus\n---\nMargins are 40 percent.\n");
+  note(`'herdr-ws-agent' 'claude' '--model' 'opus'`);
+  const plain = await asks(c);
+  note(`'herdr-ws-agent' '--instructions' '${file}' 'claude' '--model' 'opus'`);
+  const on = await asks(c);
+  assert.deepEqual([on.name, on.who, on.sum !== plain.sum], ["margins", "preset", true]);
+  fs.writeFileSync(`${h}/off.json`, JSON.stringify(["shop"]));
+  assert.deepEqual(await asks(c), plain);
+  assert.equal((await cont(c, { is: on })).why, "changed");
+  // Switched off while the start reads: what was read of it doesn't count any more.
+  fs.writeFileSync(`${h}/off.json`, "[]");
+  assert.deepEqual(await asks(c), on);
+  const { asks: real } = m.starts;
+  let once = false;
+  m.starts.asks = async function (...a) { const r = await real.apply(this, a); if (!once) { once = true; fs.writeFileSync(`${h}/off.json`, JSON.stringify(["shop"])); } return r; };
+  assert.deepEqual([(await cont(c, { is: on })).why, once, e.runs.length], ["changed", true, 0]);
+  assert.equal((await cont(c)).is, "in");
+  assert.deepEqual([e.runs.at(-1).argv.slice(4), m.tasks()], [["env", "HERDR_WS_ONCE=1", "herdr-ws-agent", "claude", "--model", "opus", "--resume", id(1)], []]);
+});
+
 test("a preset that's gone: the agent's name, and the launcher goes on without it; one that's another by then is changed", async () => {
   const { h, m, l, asks, conv, text } = await world(), c = conv(`claude:${id(1)}`), file = `${h}/.herdr/workspaces/acme/agents/reviewer.md`;
   put(`${h}/.herdr/resume/started`, `${id(1)}\t'herdr-ws-agent' '--instructions' '${file}' 'claude'\n`);

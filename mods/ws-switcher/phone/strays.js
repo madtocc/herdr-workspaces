@@ -14,6 +14,7 @@ import { leadsTo, linkOf, closes, read } from "./fence.js";
 
 const AGAIN = 10000;  // ms after which a folder is looked at again, as the lists of worktrees in fence.js
 const SLOW = 2000;    // ms one repo may take
+const PAUSE = 100;    // ms before one that was late is looked at again
 const MOST = 50000;   // folders that are remembered
 const io = fs.promises;
 const missing = (e) => e?.code === "ENOENT" || e?.code === "ENOTDIR";
@@ -27,7 +28,7 @@ const sameDefs = (m, defs) => !defs.unsure && !m.defs.unsure && m.defs.length ==
 export class Strays {
   // homes: homes.js, fence: fence.js. onOther(): something is known now that wasn't, or is another.
   constructor({ homes, fence, now = Date.now, onOther = () => {} }) {
-    Object.assign(this, { homes, fence, now, onOther, at: new Map(), links: new Map(), n: 0, lists: { at: -Infinity, version: null, text: null, job: null }, memo: null });
+    Object.assign(this, { homes, fence, now, onOther, at: new Map(), links: new Map(), n: 0, due: new Map(), lists: { at: -Infinity, version: null, text: null, job: null }, memo: null });
   }
   has(p) { return !p?.startsWith("/") || this.at.has(p); }
   // Whether it's known whose it is, whatever is off.
@@ -39,7 +40,7 @@ export class Strays {
   async see(list, { age = AGAIN, real = null, lists = true, files = false } = {}) {
     const all = [...new Set(list)].filter((p) => p?.startsWith("/")), others = files ? await this.others(all) : null;
     const old = all.filter((p) => !(Math.abs(this.now() - (this.at.get(p)?.read ?? -Infinity)) < age) || this.at.get(p).links?.some((l) => others?.has(l)));
-    const pass = new Map(), late = new Set(), slow = [];
+    const pass = new Map(), slow = new Map(); // slow: folder -> its repos that are late
     let other = false;
     for (const p of old) {
       const had = this.at.get(p), r = (real?.has(p) ? real.get(p) : await this.homes.real(p)) ?? null, way = r === null ? null : await this.way(r, pass);
@@ -47,14 +48,31 @@ export class Strays {
       if (had && (had.real !== e.real || had.gone !== e.gone || had.links?.length !== e.links?.length || had.links?.some((l, i) => l !== e.links[i]))) other = true;
       this.at.delete(p);
       this.at.set(p, { ...e, read: this.now() });
-      if (e.links?.some((l) => l.late)) { slow.push(p); for (const l of e.links) if (l.late && l.common) late.add(l.common); }
+      const late = [...new Set((e.links ?? []).filter((l) => l.late && l.common).map((l) => l.common))].sort();
+      if (late.length) slow.set(p, late);
     }
     for (const p of this.at.keys()) { if (this.at.size <= MOST) break; this.at.delete(p); }
     if (old.length) this.memo = null;
     // Whose a worktree's repo is may be known only by a folder of an off one's that names it, and that the lists of repos know.
     if (lists && all.some((p) => this.at.get(p)?.gone || this.at.get(p)?.links?.some((l) => l.linked))) other = (await this.listed()) || other;
-    if (late.size) read([...late]).then(() => this.see(slow, { age: 0, lists })).catch(() => {});
+    if (slow.size) this.again(slow, lists);
     if (other) { this.n++; this.onOther(); }
+  }
+  // Those that were late, once their repos have said it: one look on its way for each, however many ask meanwhile. Never at once: while a disk doesn't
+  // answer (homes.js stuck) nothing is asked of it, and promises alone would go round for good and let neither a timer nor the disk have its turn.
+  // Each waits for its own repos alone: one that never says it holds up no other folder.
+  again(slow, lists) {
+    const waits = new Map();
+    for (const [p, late] of slow) {
+      const key = late.join("\0");
+      if (!this.due.has(p)) waits.set(key, { late, mine: [...waits.get(key)?.mine ?? [], p] });
+      this.due.set(p, lists || this.due.get(p) === true);
+    }
+    for (const { late, mine } of waits.values()) read(late).then(() => new Promise((r) => { setTimeout(r, PAUSE).unref(); })).then(() => {
+      const any = mine.some((p) => this.due.get(p));
+      for (const p of mine) this.due.delete(p);
+      return this.see(mine, { age: 0, lists: any });
+    }).catch(() => {});
   }
   // Of the .git files on the way to these: those that are written anew since. A .git folder changes with all that git does, so it isn't asked.
   async others(all) {

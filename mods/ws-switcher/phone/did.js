@@ -2,7 +2,7 @@
 //
 //   { v: 1, list: [{ at, until, last, what, phone, name, ws, place, on, of, count, criterion, n, s, by }] }
 //
-// what: connected, opened, typed, message, interrupted, closed, question, accept, decline, changes, answers, holds, fails (criterion:
+// what: connected, opened, typed, message, interrupted, compacted, closed, question, accept, decline, changes, answers, holds, fails (criterion:
 // the one that was checked by hand), step (how: tick, untick,
 // failed, back; count: how many, on one card), back (a card's steps that didn't work, sent to its agent), put_away and brought_back
 // (in Needs you; how: later or archive; all: a whole workspace), and what it wrote on a
@@ -25,7 +25,7 @@ const SAME = 5 * 60000;
 const LATER = 5000;      // ms until what was done to a session is written down. What was done to a card, a note or a spec is at once: nothing finds it again
 const DAY = 24 * 3600000;
 const MINUTE = 60000;
-const KINDS = { open: "opened", typed: "typed", paste: "typed", message: "message", interrupt: "interrupted", close: "closed", answer: "question" };
+const KINDS = { open: "opened", typed: "typed", paste: "typed", message: "message", interrupt: "interrupted", compact: "compacted", close: "closed", answer: "question" };
 const BOARD = ["card_new", "card_set", "card_move", "card_drop", "note_new", "note_set", "note_drop", "note_card", "put-back"];
 const JOINS = { card_set: ["card_set"], card_move: ["card_move"], note_set: ["note_set", "note_new"] }; // which lines go on; each of the others is a thing of its own
 const ANSWERS = ["accept", "decline", "changes", "answers", "holds", "fails"];
