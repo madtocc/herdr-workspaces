@@ -32,8 +32,10 @@
 // herdr/specs-gear). Esc, the gear again or a press on a row puts back what was there.
 //
 // Listen (the "listen" experiment, macOS): a line under a proposed or accepted spec's head that makes a two-voice
-// episode of it and opens it in the Mac's player. herdr-ws-listen does the work (listenfacts.js): asked when a spec is
-// shown, after a press, and every 2 s while the episode is being made. The script stays in memory, never in shared state.
+// episode of it and plays it there. herdr-ws-listen does the work (listenfacts.js): asked when a spec is shown, after a
+// press, and every 2 s while the episode is being made. While a ready one is shown, what plays is read from its files
+// every half second (playfacts.js; no program), and a press draws what will be before the command answers. The script
+// stays in memory, never in shared state.
 //
 // Off: the "specs" experiment (Settings > Experimental) is the master (the view isn't offered at all); a workspace
 // without a "decisions" block shows the screen that turns it on (state 18, 28), which counts the
@@ -86,7 +88,8 @@ import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styl
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
 import { buildRowLines } from "./buildfacts.js";
-import { LISTEN_EVERY, listenOn, listenShows, listenArgs, listenBusy, listenRead, listenLine, turnsOf } from "./listenfacts.js";
+import { LISTEN_EVERY, listenShows, listenArgs, listenBusy, listenRead, listenLine, turnsOf, length, soundIsOf, soundOf, hasPlayer } from "./listenfacts.js";
+import { PLAYER_FILE, SPEED_FILE, listenOn, placeFile, parsed, stateFrom, rateOf, placeAt, movedTo, jumpTo, nextRate, stamp } from "./playfacts.js";
 import { specsDraw, detailDraw, SPECS_CEILING } from "./speclistfacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier, drawnOf } from "./longlistfacts.js";
 import { mapsOf, mapKey, mapRow, mapGroupsOf, firstMap, mapSub, componentRows, componentsRight, drillRows, engineState, engineNote, engineError, openAnswer, makeMapPlan, updateMapPlan, mapBranch, mapStem, visualState, visualBranch } from "./mapviewfacts.js";
@@ -186,6 +189,7 @@ export default class Specs extends View {
     });
     // On a timer, not in render: a task started while rendering never gets to run.
     cx.timer.every(400, (cx) => this.tick(cx));
+    cx.timer.every(500, (cx) => cx.spawn(async (cx) => this.readSound(cx)));
   }
 
   // A workspace as it opens.
@@ -265,6 +269,13 @@ export default class Specs extends View {
     this.listenAt = 0;       // when a command last started
     this.listenWant = null;  // { key, id, ws }: Listen pressed, its start not run yet
     this.listenOpen = new Set(); // spec keys whose script is open
+    this.sound = null;       // what plays or is paused (.player.json), as last read
+    this.lefts = {};         // spec key -> where its episode was left (its place.json), as last read
+    this.soundError = null;  // the player's words when it couldn't play the shown spec's episode
+    this.rate = 1;           // the person's speed
+    this.will = null;        // { key, playing, at, wrote, rate, seconds }: what a press will make so, while its command runs
+    this.orders = this.orders ?? []; // the player's commands still to run, one at a time
+    this.orders.length = 0;
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -1925,7 +1936,7 @@ export default class Specs extends View {
       // An answer for a spec no longer shown is dropped: it's asked again when that one is.
       if (gen === this.gen && now && specKey(now) === key) {
         const { answer, error } = listenRead(r);
-        if (answer) { this.episodes[key] = answer; this.noteChange(); }
+        if (answer) { this.episodes[key] = answer; this.noteChange(); if (answer.state === "ready") await this.readSound(cx); }
         // A read that failed keeps the last answer. A refused start says why, then the line is read again.
         else if (verb === "start") { this.error = error; this.listenDue = true; }
         cx.notify();
@@ -1944,15 +1955,118 @@ export default class Specs extends View {
     cx.notify();
   }
 
-  // The episode in the Mac's own player.
-  listenPlay(file, cx) {
+  // The player's files, while a ready episode is shown: drawn again when a second shown or a state changed. A press's
+  // command reads them itself once it's done (after).
+  async readSound(cx, after = false) {
+    const s = this.listenSpec(), key = s ? specKey(s) : null, a = this.episodes[key];
+    if (a?.state !== "ready" || window()?.visible === false || (this.orders.running && !after)) return;
+    const ws = this.workspace, json = (file) => fsp.readFile(`${home()}/${file}`, "utf8").then(parsed, () => null);
+    const sound = stateFrom(await json(PLAYER_FILE));
+    const mine = soundIsOf(sound, ws, s.id, a, Date.now());
+    const place = mine ? null : await json(placeFile(ws, s.id));
+    const rate = mine ? sound.rate : rateOf((await json(SPEED_FILE))?.rate);
+    if (ws !== this.workspace || (this.orders.running && !after)) return;
+    this.sound = sound;
+    this.lefts[key] = place;
+    this.rate = rate;
+    const v = this.soundNow(a, s, key);
+    // Try again arrives, or goes: like any button that just came, it takes no press at once.
+    if ((v.error ?? null) !== this.soundError) { this.soundError = v.error ?? null; this.noteChange(); }
+    const seen = `${key}|${v.current}|${v.playing}|${Math.floor(v.at)}|${v.rate}|${v.error ?? ""}`;
+    if (seen === this.soundSeen) return;
+    this.soundSeen = seen;
+    cx.notify();
+  }
+
+  // What the line shows of a ready episode's sound: what a press will make so, else what's read.
+  soundNow(a, s, key) {
+    const w = this.will, now = Date.now();
+    if (w?.key === key) return { current: true, playing: w.playing, at: w.playing ? movedTo(w, now) : w.at, rate: w.rate };
+    const place = placeAt(this.lefts[key], a.made_at);
+    return soundOf({ sound: this.sound, ws: this.workspace, id: s.id, a, place, rate: this.rate }, now);
+  }
+
+  // A press on the player: drawn at once as it will be, then the command, one at a time in the pressed order.
+  order(args, key, a, v, cx) {
+    this.will = { key, playing: v.playing, at: v.at, rate: v.rate, wrote: Date.now(), seconds: a.seconds };
+    this.orders.push(args);
+    cx.notify();
+    if (this.orders.running) return;
+    this.orders.running = true;
+    const gen = this.gen;
     cx.spawn(async (cx) => {
-      const r = await exec("open", [file], { timeout: 20000 }).catch((e) => ({ code: 1, stderr: message(e) }));
-      if (r.code === 0) return;
-      this.error = `Couldn't play the episode: ${String(r.stderr ?? "").trim() || `open stopped (exit ${r.code})`}`;
-      this.listenDue = true;
+      do {
+        while (this.orders.length) {
+          const r = await exec(listenBin(), this.orders.shift(), { timeout: 60000 }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
+          const j = parsed(r.stdout);
+          if (j?.ok === true) continue;
+          // Refused: its words, and the line is asked again (a file that's gone says so there). Not in another workspace.
+          if (gen !== this.gen) continue;
+          this.error = `Couldn't play the episode: ${j?.error || String(r.stderr ?? "").trim().split("\n").pop() || `herdr-ws-listen gave no answer (exit ${r.code ?? 1})`}`;
+          this.orders.length = 0;
+          this.listenDue = true;
+        }
+        await this.readSound(cx, true);
+      } while (this.orders.length);
+      this.orders.running = false;
+      this.will = null;
       cx.notify();
+      this.listenLook(cx);
     });
+  }
+
+  // Play or Pause, from the line. A second press within half a second is the same one.
+  listenToggle(s, a, cx) {
+    if (tooSoon(this.toggleAt)) return;
+    this.toggleAt = Date.now();
+    const key = specKey(s), v = this.soundNow(a, s, key);
+    if (v.playing) this.order(["pause", "--json"], key, a, { ...v, playing: false }, cx);
+    else this.order(listenArgs("play", s.id, this.workspace), key, a, { ...v, playing: true, at: v.at >= a.seconds - 0.5 ? 0 : v.at }, cx);
+  }
+
+  // A jump to a second of the episode (to), or by some from where it is (by).
+  listenJump(s, a, { to = null, by = 0 }, cx) {
+    const key = specKey(s), v = this.soundNow(a, s, key);
+    const at = Math.round(jumpTo(to ?? v.at + by, a.seconds) * 10) / 10;
+    const [verb, id, ...rest] = listenArgs("seek", s.id, this.workspace);
+    this.order([verb, id, String(at), ...rest], key, a, { ...v, at }, cx);
+  }
+
+  listenSpeed(s, a, cx) {
+    const key = specKey(s), v = this.soundNow(a, s, key), rate = nextRate(v.rate);
+    this.order(["speed", String(rate), "--json"], key, a, { ...v, rate }, cx);
+  }
+
+  // The player in the line: play or pause, 15 seconds back and forward, the bar, the time and the speed.
+  playerParts(t, s, key, a, v, note) {
+    // A button that has just arrived takes no press.
+    const press = (fn) => (cx) => { if (!tooSoon(this.changedAt)) fn(cx); };
+    const icon = (id, file, tip, fn) => div().id(`specs-listen-${id}-${key}`).w(27).h(27).flex_none().flex().items_center().justify_center().rounded(7).cursor_pointer()
+      .hover((x) => x.bg(t.hover)).tooltip(tip).on_click((_e, cx) => press(fn)(cx)).child(svg(`mods/ws-specs/${file}.svg`).size(16).text_color(t.muted));
+    const share = Math.min(100, Math.max(0, (v.at / a.seconds) * 100));
+    return [
+      this.playButton(t, s, key, a, v),
+      icon("back", "back-15", "15 seconds back", (cx) => this.listenJump(s, a, { by: -15 }, cx)),
+      icon("forward", "forward-15", "15 seconds forward", (cx) => this.listenJump(s, a, { by: 15 }, cx)),
+      // Where the press landed on the bar: its place in the element over the element's width, both in the same pixels.
+      div().id(`specs-listen-bar-${key}`).flex_1().min_w(40).h(27).flex().items_center().cursor_pointer()
+        .on_mouse_down("left", (e, cx) => press(() => {
+          const x = e?.local_position?.x ?? e?.position?.x - e?.bounds?.x, w = e?.bounds?.width;
+          if (Number.isFinite(x) && w > 0) this.listenJump(s, a, { to: (x / w) * a.seconds }, cx);
+        })(cx))
+        .child(div().w("100%").h(4).rounded(2).overflow_hidden().bg(t.input).child(div().h(4).bg(t.accent).w(`${share}%`))),
+      h_flex().id(`specs-listen-time-${key}`).flex_none().min_w(76).justify_end().gap(4).text_size(12.5)
+        .when(Boolean(note), (el) => el.tooltip(note))
+        .child(div().child(stamp(v.at))).child(div().text_color(t.muted).child(`of ${length(a.seconds)}`)),
+      div().id(`specs-listen-speed-${key}`).w(38).h(27).flex_none().flex().items_center().justify_center().rounded(6).text_size(12.5).text_color(t.muted).cursor_pointer()
+        .hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip("Speed").on_click((_e, cx) => press((c) => this.listenSpeed(s, a, c))(cx)).child(`${v.rate}×`),
+    ];
+  }
+
+  // One width for both words.
+  playButton(t, s, key, a, v) {
+    return this.button(t, `specs-listen-play-${key}`, v.playing ? "Pause" : "Play", (cx) => { if (!tooSoon(this.changedAt)) this.listenToggle(s, a, cx); },
+      { icon: `mods/ws-specs/${v.playing ? "pause" : "play"}.svg`, widths: ["Play", "Pause"] });
   }
 
   listenScript(key, cx) {
@@ -1963,14 +2077,18 @@ export default class Specs extends View {
 
   listenSig(key) {
     const a = this.listenShown === key ? this.episodes[key] : null;
-    return a ? `${listenBusy(a) ? "made" : a.state},${this.listenOpen.has(key)}` : "";
+    return a ? `${listenBusy(a) ? "made" : a.state},${this.listenOpen.has(key)},${this.soundError ?? ""}` : "";
   }
 
   // The line under the head, and the script under it while it's open. Nothing until the command has answered once.
   listenRows(t, s, key) {
     const shown = this.listenSpec(), a = this.episodes[key];
     if (!a || !shown || specKey(shown) !== key) return [];
-    const line = listenLine(a);
+    let line = listenLine(a);
+    const sound = line.play ? this.soundNow(a, s, key) : null;
+    // The player couldn't play the file: said as a file that's gone is, with a way to make a new one.
+    if (sound?.error) line = listenLine({ state: "failed", why: sound.error, todo: "Try again to make a new one.", script: a.script });
+    const player = Boolean(sound) && !sound.error && hasPlayer(sound);
     const B = (id, text, fn, o) => this.button(t, `specs-listen-${id}-${key}`, text, this.guarded(fn), o);
     // A button that starts it: … while its command is on the way, as the head's do.
     const starting = this.starting(key);
@@ -1986,8 +2104,9 @@ export default class Specs extends View {
         return n === line.step ? bar.loop("opacity", { from: 0.4, to: 1, period: 1500 }) : bar;
       })),
       h_flex().flex_1().min_w(0).gap(5).text_size(12.5).child(div().min_w(0).truncate().child(line.text)).child(div().flex_none().text_color(t.muted).child(line.of)));
+    else if (player) out.push(...this.playerParts(t, s, key, a, sound, line.note), ...(line.script ? [script()] : []));
     else if (line.play) out.push(
-      B("play", "Play", (cx) => this.listenPlay(a.file, cx), { icon: "mods/ws-specs/play.svg", off: !a.file }),
+      this.playButton(t, s, key, a, sound),
       h_flex().flex_1().min_w(0).gap(5).text_size(12.5)
         .when(Boolean(line.length), (el) => el.child(div().flex_none().font_medium().child(line.length)))
         .when(Boolean(line.made), (el) => el.child(div().min_w(0).truncate().text_color(t.muted).child(line.length ? `· ${line.made}` : line.made)))
@@ -2001,7 +2120,7 @@ export default class Specs extends View {
     else out.push(words().text_color(t.muted).child(line.text));
     // Unpinned, nothing draws a line between the head and this one.
     const top = !this.roomToPin();
-    const rows = [h_flex().id(`specs-listen-${key}`).flex_none().min_h(43).py(7).gap(10).items_center().border_b(1).border_color(t.border)
+    const rows = [h_flex().id(`specs-listen-${key}`).flex_none().min_h(43).py(7).gap(player ? 8 : 10).items_center().border_b(1).border_color(t.border)
       .when(top, (el) => el.mt(14).border_t(1)).when(this.dw > 0, (el) => el.w(this.dw)).children(out)];
     if (open) rows.push(v_flex().flex_none().pt(12).pb(3).border_b(1).border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw))
       .children(turnsOf(a).map((turn) => h_flex().flex_none().gap(12).pb(9).items_start()

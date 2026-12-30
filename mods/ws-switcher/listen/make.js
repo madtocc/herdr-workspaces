@@ -1,5 +1,5 @@
 // herdr-ws-listen: a spec as a spoken episode of two voices, for the Specs view. Nothing starts by itself: start is a
-// press on Listen, and show only reads.
+// press on Listen, and show only reads. Playing one: play.js, which says its own verbs.
 //
 //   herdr-ws-listen show <spec id> --workspace <ws> [--json]     how far the spec's episode is, and its script
 //   herdr-ws-listen start <spec id> --workspace <ws> [--json]    make it, or join the one being made; answers at once
@@ -16,8 +16,8 @@
 // episode.m4a. The voice maker is a program in voices/ here, or in ~/.herdr/voices/, named by "listen": { "voice" } in
 // ~/.herdr/settings.jsonc (brave when it says nothing): voices/brave says what one gets and gives back.
 // The agents here are Claude without tools, settings, hooks or files: they get the spec in their prompt and answer in JSON.
-import { spawn, execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,51 +28,17 @@ import { ISOLATED_SETTINGS, parseReviewOutput } from "../alwaysfacts.js";
 import { SETTINGS_FILE } from "../settingsfacts.js";
 import { parseJsonc } from "../specfacts.js";
 import { BUSY, CHECK_SCHEMA, SCRIPT_SCHEMA, SECONDS_MAX, answer, checkPrompt, episodeFrom, keyOf, scriptProblems, shorter, silent, soundProblem, validVoice, validWs, withUnnamed, withoutKeys, writePrompt } from "./facts.js";
+import { ROOT, at, alive, dirOf, drop, ownerOf, read, reap, soundThere, started, take, write } from "./files.js";
+import { GONE, PLAY_VERBS, playCommand } from "./play.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SPEC = path.join(HERE, "..", "bin", "herdr-ws-spec"), SELF = path.join(HERE, "..", "bin", "herdr-ws-listen");
-const ROOT = path.join(os.homedir(), ".herdr", "listen");
 const AGENT_MS = 5 * 60e3, VOICE_MS = 6 * 60e3;
 // Who writes and who compares: two models, so the second doesn't share the first one's blind spots.
 const WRITER = "sonnet", CHECKER = "opus";
 
 class Stopped extends Error { constructor(why, todo = null) { super(why); this.why = why; this.todo = todo; } }
-const read = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
-function write(f, value) {
-  const tmp = `${f}.${randomBytes(4).toString("hex")}`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 1), { mode: 0o600 });
-  fs.renameSync(tmp, f);
-}
 const settings = () => { try { return parseJsonc(fs.readFileSync(path.join(os.homedir(), SETTINGS_FILE), "utf8")) ?? {}; } catch { return {}; } };
-
-// --- one at a time: a lock is a folder with its owner in it, and a dead owner's is taken over ---
-
-const started = (pid) => { try { return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
-const alive = (o) => Boolean(o?.pid && o.started && started(o.pid) === o.started);
-// What a job that is gone left running (its voice maker, an agent) ends before another one begins: each is the head of a
-// process group of its own, noted in the lock with when it started, so a process id used again is never taken for it.
-const reap = (o) => { if (alive(o?.child)) try { process.kill(-o.child.pid, "SIGTERM"); } catch { /* it has just ended */ } };
-const ownerOf = (lock) => read(path.join(lock, "owner.json"));
-function take(lock, owner) {
-  const mine = `${lock}.${randomBytes(4).toString("hex")}`;
-  fs.mkdirSync(mine, { recursive: true, mode: 0o700 });
-  write(path.join(mine, "owner.json"), owner);
-  // A rename onto a folder with something in it fails, so the lock appears with its owner or not at all.
-  for (let i = 0; i < 2; i++) {
-    try { fs.renameSync(mine, lock); return true; } catch { /* somebody has it */ }
-    const o = ownerOf(lock);
-    if (alive(o)) break;
-    const old = `${lock}.${randomBytes(4).toString("hex")}`;
-    try { fs.renameSync(lock, old); } catch { continue; }
-    // Somebody else took the dead one's place between the look and the move: it goes back.
-    if (alive(ownerOf(old))) { try { fs.renameSync(old, lock); } catch { /* it has moved on */ } break; }
-    reap(ownerOf(old));
-    fs.rmSync(old, { recursive: true, force: true });
-  }
-  fs.rmSync(mine, { recursive: true, force: true });
-  return false;
-}
-const drop = (lock) => { if (ownerOf(lock)?.pid === process.pid) fs.rmSync(lock, { recursive: true, force: true }); };
 
 // --- the voice maker ---
 
@@ -95,10 +61,8 @@ function about() {
   return line;
 }
 
-// --- a spec's folder ---
+// --- where a spec's episode stands ---
 
-const dirOf = (ws, id) => path.join(ROOT, ws, keyOf(id));
-const at = (dir) => ({ dir, begun: path.join(dir, ".begun.json"), state: path.join(dir, "state.json"), script: path.join(dir, "script.json"), sound: path.join(dir, "episode.m4a"), lock: path.join(dir, ".making") });
 function show(ws, id) {
   const p = at(dirOf(ws, id)), script = read(p.script);
   let s = read(p.state);
@@ -107,12 +71,16 @@ function show(ws, id) {
   if (going ? !busy : alive(read(p.begun))) s = { state: "writing" };
   // Its job is gone without a last word (the computer went off, or it was stopped from outside).
   else if (busy && !going) s = { state: "failed", why: "It stopped before it was done", todo: "Try again." };
-  if (s?.state === "ready" && !fs.existsSync(p.sound)) s = { state: "none" };
+  if (s?.state === "ready" && !soundThere(p)) s = { state: "failed", why: GONE, todo: "Try again to make a new one." };
   return answer(s, { about: about(), episode: s && s.state !== "none" ? script?.episode ?? null : null, file: p.sound });
 }
-function start(ws, id) {
+// Nothing is made and nothing sounds without the experiment, on the Mac.
+function on() {
   if (process.platform !== "darwin") throw new Error("Listen works on macOS only for now");
   if (settings().experimental?.listen !== true) throw new Error("Listen is off: turn it on in Settings > Experimental");
+}
+function start(ws, id) {
+  on();
   const p = at(dirOf(ws, id));
   fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 });
   if (!alive(ownerOf(p.lock)) && !alive(read(p.begun))) {
@@ -257,7 +225,8 @@ async function job(ws, id) {
     while (!take(turn, owner)) { step("waiting", { waitsFor: ownerOf(turn)?.title ?? null }); await new Promise((r) => setTimeout(r, 1000)); }
     const spec = readSpec(ws, id);                 // as it is now: it may have changed while this one waited
     const kept = read(p.script);
-    let episode = before?.state !== "ready" && kept?.passed && kept.spec === spec.sha ? kept.episode : null;
+    // A ready episode asked for again is written anew, unless it's only its sound that's gone.
+    let episode = (before?.state !== "ready" || !soundThere(p)) && kept?.passed && kept.spec === spec.sha ? kept.episode : null;
     if (!episode) {
       fs.rmSync(p.script, { force: true });
       const r = await makeScript(spec, step, kept?.most);
@@ -276,12 +245,14 @@ async function job(ws, id) {
 }
 
 export async function main(argv) {
-  const words = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--workspace"), [cmd, id] = words;
-  const ws = argv[argv.indexOf("--workspace") + 1];
+  const value = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] ?? "" : null);
+  const words = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--workspace" && argv[i - 1] !== "--at"), [cmd, id] = words;
+  const ws = value("--workspace");
   try {
-    if (!["show", "start", "job"].includes(cmd)) throw new Error("herdr-ws-listen show|start <spec id> --workspace <ws>");
+    if (PLAY_VERBS.includes(cmd)) return console.log(JSON.stringify(playCommand(cmd, words.slice(1), { ws, from: value("--at"), on })));
+    if (!["show", "start", "job"].includes(cmd)) throw new Error(`herdr-ws-listen show|start <spec id> --workspace <ws>, or ${PLAY_VERBS.join("|")}`);
     if (!keyOf(id)) throw new Error("Which spec? Give its id, like acme/order-emails");
-    if (!argv.includes("--workspace") || !validWs(ws)) throw new Error("Which workspace? Give --workspace <id>");
+    if (!validWs(ws)) throw new Error("Which workspace? Give --workspace <id>");
     if (cmd === "job") return await job(ws, id);
     console.log(JSON.stringify(cmd === "show" ? show(ws, id) : start(ws, id)));
   } catch (e) {

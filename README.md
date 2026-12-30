@@ -542,8 +542,10 @@ nothing of Specs shows or runs, and agents are told nothing about it.
 Experimental): a proposed or accepted spec's page has **Listen**, which makes an
 episode of a few minutes in two voices, one explaining the spec and one asking
 what a doubtful reviewer would. One agent writes the script, a second checks it
-against the spec, and the line says which step it's at. **Play** opens the episode
-in your Mac's player, and **Read script** shows the words. Nothing is made and
+against the spec, and the line says which step it's at. **Play** plays it right
+there, with pause, 15 seconds back and forward, a bar to jump with and a speed, and
+it goes on while you look at something else: the bottom bar has its pause button and
+its name, which takes you back. **Read script** shows the words. Nothing is made and
 nothing is sent until you press it; beside the button stands where the script
 goes. The voices are made today in Brave, on Google AI Studio with your own
 account, by an agent that needs Claude in Chrome.

@@ -1,6 +1,8 @@
-// What a spec page's Listen line shows, as rules with no imports so node can test them. The line is herdr-ws-listen's
+// What a spec page's Listen line shows, as rules that touch nothing so node can test them. The line is herdr-ws-listen's
 // answer in words and buttons, and nothing here knows who speaks the episode: where the script goes is the answer's
 // "about", as it comes.
+
+import { nowAt, sounding } from "./playfacts.js";
 
 export const LISTEN_EVERY = 2000; // the command asked again while an episode is being made
 const MADE = ["writing", "checking", "voices"]; // the three steps, in order
@@ -8,8 +10,6 @@ const STATES = ["none", "waiting", ...MADE, "ready", "wrong", "failed"];
 const STEP_WORDS = { writing: "Writing the script", checking: "A second agent checks it against the spec", voices: "Making the voices" };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// The experiment, on the Mac only. Settings not known yet count as off.
-export const listenOn = (settings, platform) => platform === "macos" && settings?.experimental?.listen === true;
 // The specs that have the line: proposed and accepted ones, whichever group they're in.
 export const listenShows = (s) => Boolean(s?.id) && !["shaping", "unreadable", "declined"].includes(s.group);
 export const listenArgs = (verb, id, ws) => [verb, id, "--workspace", ws, "--json"];
@@ -35,6 +35,17 @@ export function madeAt(at, now = Date.now()) {
   if (d.toDateString() === n.toDateString()) return `made today ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   return `made ${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === n.getFullYear() ? "" : ` ${d.getFullYear()}`}`;
 }
+
+// The player's state (playfacts.js stateFrom) is about this spec's episode: one playing, or paused in the one that's
+// there now (an episode made again starts anew).
+export const soundIsOf = (sound, ws, id, a, now) => Boolean(sound && sound.ws === ws && sound.id === id && (sounding(sound, now) || sound.made_at === a.made_at));
+// A ready episode's sound, for the line: the player's when it's this one's, else paused where it was left.
+export function soundOf({ sound, ws, id, a, place = 0, rate = 1 }, now) {
+  if (!soundIsOf(sound, ws, id, a, now)) return { current: false, playing: false, at: Math.min(place, a.seconds), rate };
+  return { current: true, playing: sounding(sound, now), at: nowAt(sound, now), rate: sound.rate, ...(sound.error ? { error: String(sound.error) } : {}) };
+}
+// The line is a player once it plays or was left past its start.
+export const hasPlayer = (v) => v.current || Math.floor(v.at) > 0;
 
 export const turnsOf = (a) => (Array.isArray(a?.script) ? a.script.filter((t) => t && typeof t.text === "string") : []);
 

@@ -55,6 +55,11 @@
 // terminal panel (terminalButton(): an ask for ws-tabs' main copy) and is lit while it's open; while it's
 // hidden it has a red dot when a run button's run in it failed, else a green one while one runs.
 //
+// Also (Listen, the "listen" experiment, macOS): while an episode of a spec plays or is paused, before the usage:
+// pause or play, the spec's name (a press goes back to the spec, in its workspace's window) and the time, on every
+// screen. .player.json is read once a second (playfacts.js; no program), nothing with the experiment off; turned off
+// while one plays, it's paused.
+//
 // Shared: workspaces.usage   { <plan>: { rows, at, from, tried, account } }: what the bar's copy
 //                            read, for the panel (rows: usagefacts.js)
 //         workspaces.usage.ask { at }: the panel's Refresh asks the bar's copy to read again
@@ -72,6 +77,9 @@ import { SETTINGS_FILE, parseSettings, featureOn, withUsageSetting } from "./set
 import { askQueue } from "./drawerfacts.js";
 // Workspace windows (ws-switcher's windows.js): windowask.js is a copy of ws-switcher's (scripts/copies.txt).
 import { sendElsewhere } from "./windowask.js";
+import { PLAYER_FILE, listenOn, parsed, stateFrom, nowAt, sounding, stamp } from "./playfacts.js";
+
+const listenBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-listen`;
 
 // The bottom terminal panel (ws-tabs' drawer.js does it): Terminal asks the tab bar's main copy to toggle it
 // (shared "workspaces.terminal.ask") and is lit while it's open (shared "workspaces.terminal.state").
@@ -243,6 +251,10 @@ export default class WorkspaceStatus extends View {
     // Plan usage on or off (null until the settings file is read), and the shared switch last seen.
     this.usageOn = null;
     this.heard = undefined;
+    // Listen: whether the experiment was on at the last look, and what plays or is paused.
+    this.listen = false;
+    this.sound = null;
+    this.soundSeen = "";
     cx.spawn(async (cx) => {
       const text = await fs.readFile(`${home()}/${SETTINGS_FILE}`, "utf8").catch(() => null);
       this.heard = usageShared();
@@ -260,10 +272,79 @@ export default class WorkspaceStatus extends View {
     // The panel's Refresh, and a default account changed in Settings > Accounts.
     cx.timer.every(1000, (cx) => {
       this.followUsage(cx);
+      this.followListen(cx);
       if (this.accounts) cx.spawn(async () => this.followAccounts());
       const at = shared("workspaces.usage.ask")?.at ?? 0;
       if (at > this.asked) { this.asked = at; cx.spawn(async () => this.readUsage(true)); }
     });
+  }
+
+  followListen(cx) {
+    const prefs = shared("workspaces.settings");
+    if (listenOn(prefs, window()?.platform)) {
+      this.listen = true;
+      cx.spawn(async (cx) => this.readSound(cx));
+      return;
+    }
+    // Turned off while something plays: it's paused (the command does nothing when nothing does).
+    if (this.listen && prefs) cx.spawn(async () => { await exec(listenBin(), ["pause", "--json"], { timeout: 60000 }).catch(() => {}); });
+    this.listen = false;
+    this.sound = null;
+    this.showSound(cx);
+  }
+
+  async readSound(cx, after = false) {
+    if (this.pressing && !after) return;
+    const text = await fs.readFile(`${home()}/${PLAYER_FILE}`, "utf8").catch(() => null);
+    if (!this.listen || (this.pressing && !after)) return;
+    this.sound = stateFrom(parsed(text));
+    this.showSound(cx);
+  }
+
+  // Drawn again when the name, a shown second or playing changed.
+  showSound(cx) {
+    const s = this.sound, now = Date.now();
+    const seen = s && !s.error ? `${s.ws}|${s.id}|${s.title}|${sounding(s, now)}|${Math.floor(nowAt(s, now))}` : "";
+    if (seen === this.soundSeen) return;
+    this.soundSeen = seen;
+    cx.notify();
+  }
+
+  // Drawn as it will be at once, then the command.
+  listenToggle(cx) {
+    const s = this.sound;
+    if (!s || this.pressing) return;
+    const now = Date.now(), playing = sounding(s, now);
+    this.pressing = true;
+    this.sound = { ...s, at: nowAt(s, now), wrote: now, playing: !playing };
+    this.showSound(cx);
+    cx.spawn(async (cx) => {
+      const args = playing ? ["pause", "--json"] : ["play", s.id, "--workspace", s.ws, "--json"];
+      const r = await exec(listenBin(), args, { timeout: 60000 }).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+      const j = parsed(r.stdout);
+      if (j?.ok !== true) notify({ title: "Couldn't play the episode", body: String(j?.error || r.stderr || `herdr-ws-listen gave no answer (exit ${r.code ?? 1}).`), level: "error" });
+      await this.readSound(cx, true);
+      this.pressing = false;
+    });
+  }
+
+  // The name: that spec in its workspace; another window that shows it does it there and comes forward.
+  listenShow() {
+    const s = this.sound;
+    if (!s) return;
+    const name = `ws-switcher.show/specs/${s.ws}/${s.id}`;
+    if (!sendElsewhere(s.ws, { kind: "action", name })) run(name, {});
+  }
+
+  listenPart(t, s) {
+    const now = Date.now(), playing = sounding(s, now);
+    return h_flex().flex_none().gap(8).items_center()
+      .child(h_flex().id("listen-toggle").w(24).h(22).flex_none().items_center().justify_center().rounded(5).cursor_pointer()
+        .hover((x) => x.bg(t.hover)).tooltip(playing ? "Pause" : "Play").on_click((_e, cx) => this.listenToggle(cx))
+        .child(svg(`mods/ws-specs/${playing ? "pause" : "play"}.svg`).size(13).text_color(t.muted)))
+      .child(div().id("listen-name").max_w(220).truncate().rounded(4).text_color(t.foreground).cursor_pointer()
+        .hover((x) => x.bg(t.hover)).tooltip("Back to the spec").on_click(() => this.listenShow()).child(s.title))
+      .child(div().flex_none().child(stamp(nowAt(s, now))));
   }
 
   // Plan usage turned on or off since (shared "workspaces.settings"): on again, it asks at once.
@@ -762,6 +843,7 @@ export default class WorkspaceStatus extends View {
           .child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(this.terminalButton(t))
       .child(div().flex_1())
+      .when(Boolean(this.listen && this.sound && !this.sound.error), el => el.child(this.listenPart(t, this.sound)))
       .when(bar.shown.length > 0 || bar.hidden || pending.length > 0, el => el.child(this.usage(t, bar.shown, pending)))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
