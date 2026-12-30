@@ -28,6 +28,7 @@ A buyer pays once for a 3, 6 or 12 month gift and the recipient gets an email wi
 ## Scope
 
 - In: buying a gift at checkout, the email, redeeming the code, a reminder for an unclaimed gift.
+- Replaces: the gift support makes by hand. Its form on the order page is removed (criterion 5).
 - Out: gift cards with an amount instead of a period (the person's choice, Q3).
 - Later: a gift bought by a company for many people.
 
@@ -45,6 +46,7 @@ A buyer pays once for a 3, 6 or 12 month gift and the recipient gets an email wi
 3. Redeeming a code that was already claimed is refused, and the page says it was already used. (P0)
 4. A gift not redeemed within 12 months is refunded to the buyer and the code stops working. (P1)
    > [doc:checkout-prd.md] "A gift that is not redeemed within 12 months is refunded to the buyer."
+5. The order page has no form for making a gift by hand, and gifts made with it before still show there. (P1)
 
 ## Failure cases to check
 
@@ -56,7 +58,7 @@ A buyer pays once for a 3, 6 or 12 month gift and the recipient gets an email wi
 | Slice | What it delivers | Repo | Depends on | Criteria |
 |---|---|---|---|---|
 | S1 | Gift schema and POST /v1/gifts, charged once | api | | 1 |
-| S2 | Buyer checkout and the email | web | S1 | 2 |
+| S2 | Buyer checkout and the email, and support's form removed | web | S1 | 2, 5 |
 | S3 | Recipient redeem screen | web | S1 | 3 |
 | S4 | Unclaimed gift reminder and refund | worker | S1 | 4 |
 
@@ -65,6 +67,7 @@ A buyer pays once for a 3, 6 or 12 month gift and the recipient gets an email wi
 ### 2026-12-02
 
 - Q1: Should a gift renew into a paid subscription when it ends? → No, it just ends (A).
+- Q2: Does buying a gift at checkout replace the gift support makes by hand? → Yes, the form goes (A).
 - Q3: Gift cards with an amount too? → Not now: Out (B).
 
 ## Open questions
@@ -75,6 +78,7 @@ None.
 ## Rules for each part
 
 - **Ids & front matter.** Keep `decisions` and `documents` current using full decision ids. A spec's id is `<home>/<folder>`. Never write `accepted*` or `declined` fields (Herdr writes them).
+- **Scope.** When the feature overlaps something already there (a preset, a setting, a screen, a build style), add one line for each: `- Replaces: …` with what gets removed, and a criterion for the removal, or `- Sits beside: …` with why both stay. With no overlap, leave both out.
 - **Acceptance criteria.** Keep the exact heading `## Acceptance criteria` and numbering (`1.`, `2.`); never renumber after proposing (append new ones at the end).
 - **Quotes.** Copy verbatim (`> [doc:<name>] "<exact text>"`, case and Markdown marks included); quote text copies for PDFs/Word docs.
 - **Slices.** `S1`, `S2`, … with no `Card` column (board progress lives on the spec's one card).

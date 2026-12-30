@@ -49,6 +49,22 @@ Round 2, sent 2026-12-05.
 - The round lives in the spec file itself, under `## Open questions`: Specs and `herdr-ws-spec` read only that. Never a
   file beside the spec, never `/tmp`, never only in the chat.
 
+## When something like it is already there
+
+A feature that overlaps something already there (a preset, a setting, a screen, a build style) either replaces it or
+sits beside it. When the code, the documents or the request already say which, write it under Scope and don't ask. When
+both would be reasonable, ask, and recommend replacing:
+
+```markdown
+- Q2: Does buying a gift at checkout replace the gift support makes by hand? (Recommended: A, one way to make a gift is less to keep working)
+  Why it matters: it decides whether support's gift form is removed with this feature. Today that form is the only way to give a gift.
+  - A) Yes, the form goes. Effect: one way to make a gift. Cost: support can't make one for a buyer who can't pay online.
+  - B) No, both stay, and support's form charges once too. Effect: support can still make one by hand. Cost: two ways to keep working.
+```
+
+The answer goes under Scope: `Replaces: …` with what gets removed, and a criterion for the removal, or
+`Sits beside: …` with why both stay.
+
 ## The rules
 
 - At most four questions a round; fewer is fine. Only ask a question once the ones it depends on are settled.
