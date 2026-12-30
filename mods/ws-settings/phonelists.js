@@ -201,12 +201,15 @@ function buildWords({ on, item, slices }, whole) {
   const { some, names } = sliceWords(slices);
   return `Started ${some} of ${cardNamed(item, whole)}: ${on}${names ? `, ${names}` : ""}`;
 }
+// An automation: what was done with it.
+const AUTO = { run: (n) => `Ran ${n}`, "run-text": (n) => `Ran ${n} with words of their own` };
+const autoWords = ({ on, how }) => (text(on) ? of(AUTO, how)?.(on) ?? null : null);
 // What one thing of looked.json says, or null for a kind this version doesn't know. face: how its phone asks. unsure: nobody
 // can tell any more whether it was written, so it only "may have" been.
 export function thingWords(e, face, whole = false) {
   const s = e.what === "setting" ? settingWords(e, face) : e.what === "show" ? showWords(e) : e.what === "share" ? shareWords(e)
-    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : otherWords(e);
-  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone" })[w])}` : s;
+    : e.what === "start" ? startWords("Started", e) : e.what === "continue" ? startWords("Went on with", e) : e.what === "card" ? cardWords(e, whole) : e.what === "build" ? buildWords(e, whole) : e.what === "auto" ? autoWords(e) : otherWords(e);
+  return s && e.unsure === true ? `May have ${lower(s).replace(/^(hid|showed|went|ran)\b/, (w) => ({ hid: "hidden", showed: "shown", went: "gone", ran: "run" })[w])}` : s;
 }
 // It counts for every workspace: the switch for asking and the text that all are told always do.
 const forAll = (e) => e.what === "setting" && (e.for === "all" || e.on === "face" || (e.on === "back" && e.how === "guide"));

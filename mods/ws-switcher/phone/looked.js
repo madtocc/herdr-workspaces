@@ -23,7 +23,7 @@ export const KEEP = 30 * 24 * 3600000;
 const SAME = 5 * 60000;
 const LATER = 5000;              // ms until something without a number is written down
 const MINUTE = 60000, HOUR = 3600000;
-const THINGS = ["show", "share", "setting", "start", "continue", "card", "build", "spec", "hand", "second", "fork", "terminal", "space", "scratch", "workspace"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
+const THINGS = ["show", "share", "setting", "start", "continue", "card", "build", "spec", "hand", "second", "fork", "terminal", "space", "scratch", "workspace", "auto", "read"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
 
 // What the file holds. None there: nothing yet. Throws when it isn't such a list.
 export function read(file) {

@@ -22,6 +22,7 @@ import { Ties } from "./ties.js";
 import { Papers } from "./papers.js";
 import { Needs } from "./needs.js";
 import { Cards } from "./cards.js";
+import { AutoRuns } from "./autoruns.js";
 import { Board } from "./board.js";
 import { NoteRead } from "./noteread.js";
 import { Files } from "./files.js";
@@ -52,6 +53,7 @@ export class Reads {
     this.guards = new Guard(this);
     this.awake = new Awake(this);
     this.needs = new Needs({ home, appHome, reads: this });
+    this.autoruns = new AutoRuns({ reads: this, home });
     this.cards = new Cards({ may: (at, ws, now) => this.needs.may(at, ws, now), watched: () => Boolean(this.watcher) });
     const runs = () => this.needs.runner().runs;
     this.holds = new Holds({ engine: this.engine, home, stand: () => this.sessions.stand(this.gate.look()), isRead: (c) => this.ties.isRead(c), readTo: (c, f) => this.ties.readTo(c, f), seen: (c) => this.ties.seen(c), root: (c) => this.ties.root(c), began: (c) => this.ties.by.get(c)?.began, onChange: () => this.moved(), log });
@@ -86,7 +88,7 @@ export class Reads {
     this.gate.add("workspaces", "all", async (_p, _a, _l, on) => { await this.ready(); return this.workspaces(on); })
       .add("brief", "one", async (_p, _a, _l, [w], now) => { await this.homes.settle(() => this.gate.look().all); return briefOf(w, { gate: this.gate, homes: this.homes, now }); })
       .add("sessions", "one", async (_p, a, _l, [w]) => { await this.sessionsNow(); return this.sessions.answer(w.id, a.since); })
-      .add("needs", "all", async (_p, _a, _l, on) => { await this.ready(); return this.needs.answer(on); })
+      .add("needs", "all", async (_p, _a, _l, on) => { await this.ready(); await this.autoruns.known(on); return this.needs.answer(on); })
       .add("specs", "one", async (_p, _a, _l, [w], now) => { await this.ready(); return this.papers.list(w, now); })
       .add("spec", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.spec(w, a.item, since); })
       .add("decision", "one", async (_p, a, _l, [w], _now, since) => { await this.ready(); return this.papers.decision(w, a.item, since); })
@@ -268,6 +270,7 @@ export class Reads {
       if (this.was[what] !== undefined && this.was[what] !== text) this.gate.nudge(what);
       this.was[what] = text;
     }
+    this.autoruns.look();
     this.board.look();
     this.notes.look();
     if (!this.homes.looking) this.homes.look();

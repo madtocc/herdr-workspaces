@@ -107,6 +107,8 @@
 //   workspaces.automation.allow  { workspace, name, check?, script?, at }; workspace "*": a global one
 // … and by a queued run's Cancel (the switcher passes it on: cancel()):
 //   workspaces.automation.cancel { workspace, name, id, at }; id: the queued run's
+// A phone's asks are files there too, each taken once and answered (phoneasks.js): askFromPhone(). The runs such a start puts
+// into the runs, also one that was held, have `ask`: "<phone>-<act>".
 // Outside calls (bin/herdr-ws-run) are files in ~/.herdr/workspaces/.inbox; with the
 // background runner on, the switcher passes Run now, an allowed check and a Cancel on as files there too.
 // GitHub automations ask GitHub with `gh api` every POLL, one call per repo.
@@ -128,26 +130,27 @@ import { spaces, agents, terminals, focused, run, shared, setShared, home, appHo
 import { exec } from "./posix.js";
 import { LIST_AT, nextListTime } from "./putawayfacts.js";
 import * as fs from "fs/promises";
-import { parseWhen, describe, due, nextAt, shortTime } from "./when.js";
+import { due, nextAt, shortTime } from "./when.js";
+import { AGENT_NO_CHECK, parseAutomation, chainErrors, loadAutomations, withGlobals, expandIn, folderIn } from "./autoread.js";
 import { withKnobs, programOf } from "./knobs.js";
-import { accountAgent, accountValue, accountError, throughLauncher, withAccount, preflight, holdAgain, confirmDue } from "./pinfacts.js";
+import { accountAgent, throughLauncher, withAccount, preflight, holdAgain, confirmDue } from "./pinfacts.js";
 import { runCheck, runShellScript, checkEnv, SCRIPT_MAX, secretArgv, toolFailure, secretProblem } from "./check.js";
 import { atShell } from "./handfacts.js";
-import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote, addedByOf, adderStep, withAdderTell, adderNote } from "./runfacts.js";
+import { closeStep, helpersOf, lookingAt, providerOf, isTimedOut, countActive, terminalOf, withRemote, adderStep, withAdderTell, adderNote } from "./runfacts.js";
 import { createdOf } from "./tellfacts.js";
 import {
-  splitFront, fieldValue, withFrontFields, normCheck, normScript, optionError, effectiveTimeout, effectiveNotify, shouldNotify, formatDuration,
-  shellOf, findChainCycle, pruneRuns,
+  withFrontFields, normCheck, normScript, effectiveTimeout, effectiveNotify, shouldNotify, formatDuration, shellOf, pruneRuns,
 } from "./autofacts.js";
 import { OFF_NOTE, everyNext } from "./featuregate.js";
 import { PAUSE_FILE, PAUSED_NOTE, pausedNow, inPause, pauseEnds, lookFrom } from "./pausefacts.js";
 import { loadPause } from "./defs.js";
+import { Taker } from "./phoneasks.js";
 // idfacts.js is a byte copy of ws-board's (the next free card id, the board's own rule).
 import { nextIdFrom } from "./idfacts.js";
 import { split, field, parentOf, withFields } from "./cardfields.js";
 import { cantBuild } from "./nobuildfacts.js";
 import { outcomeOf } from "./notif.js";
-import { parseSecretEnv, parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
+import { parseMeta, resolveEntry, isExpired } from "./vaultfacts.js";
 
 const SPACE = "Automations";
 const MISSED = 12 * 3600e3; // a schedule missed (Herdr closed, the Mac asleep) runs once if it was due this recently
@@ -182,7 +185,7 @@ const STALL = 60e3;         // an agent that has reported nothing this long afte
 const ASK_AFTER = 5000;     // an unallowed check is asked about once it has stayed that way this long
 const VAULT_LOOK = 5000;    // how often meta.json is looked at again, while an automation uses secrets
 const TAB_SECRET_MAX = 600e3; // herdr-ws-secret runs a command 10 minutes at most: a script in a tab with no timeout gets that
-export const AGENT_NO_CHECK = "secret_env reaches a check or a script, never the agent itself, and this has no check. The agent can use a secret by name instead (herdr-ws-secret http or run: say which in its prompt), or make this a shell automation.";
+export { AGENT_NO_CHECK, parseAutomation };
 export const AGENT_SECRETS_NOTE = "Its check gets these secrets as variables. The agent itself isn't handed them: it can use them by name (herdr-ws-secret http or run).";
 // A queued run cancelled from the Automations screen (cancel()): its note.
 export const CANCEL_NOTE = "Cancelled from the Automations screen.";
@@ -202,6 +205,11 @@ const ORIGIN_AGENTS = new Set(["claude", "codex", "agy", "pi", "grok", "opencode
 // Changes a files automation doesn't count: git's and dependency folders, dotfiles.
 const IGNORED = /\/(\.git|node_modules)(\/|$)|\/\.[^/]*$/;
 
+const FROM_PHONE = "Started by hand on a phone";
+// A small file written whole and for this account alone, and one moved: only one of two that try has it then.
+const PUT = 'umask 077; t=$1.$$.tmp; printf %s "$2" >"$t" && mv -f "$t" "$1"';
+const ran = async (cmd, args) => (await exec(cmd, args, { timeout: 10000 }).catch(() => null))?.code === 0;
+const FILES = { readdir: (at) => fs.readdir(at), read: readTextFile };
 export const runnerDir = () => `${home()}/.herdr/runner`;
 export const globalDir = () => `${home()}/.herdr/automations`;
 
@@ -274,10 +282,7 @@ const COLUMNS = ["backlog", "todo", "doing", "review", "done"];
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
 export function expand(p) {
-  const s = String(p ?? "").trim();
-  if (!s) return "";
-  const full = s === "~" ? home() : s.startsWith("~/") ? home() + s.slice(1) : s;
-  return full.length > 1 ? full.replace(/\/+$/, "") : full;
+  return expandIn(home(), p);
 }
 
 export function boardOf(def) {
@@ -307,9 +312,7 @@ export async function nextId(id, prefix) {
 }
 
 export function folderPath(def, folder) {
-  if (!folder) return def.root;
-  const e = expand(folder);
-  return e.startsWith("/") ? e : `${def.root}/${e}`;
+  return folderIn(home(), def, folder);
 }
 
 function brief(task, b) {
@@ -332,64 +335,6 @@ async function herdr(command, args) {
 
 // --- automation and task files ---
 
-const yes = (v) => /^(true|yes|on|1)$/i.test(String(v ?? "").trim());
-const no = (v) => /^(false|no|off|0)$/i.test(String(v ?? "").trim());
-
-export function parseAutomation(name, file, text, scope = "workspace") {
-  const { entries, body } = splitFront(text);
-  const get = (k) => fieldValue(entries, k);
-  const low = (k) => (get(k) ?? "").trim().toLowerCase() || null;
-  const when = get("when") ?? "";
-  const trigger = parseWhen(when);
-  const mode = low("run") ?? "agent";
-  const a = {
-    name, file, scope, description: get("description") ?? "", when, trigger, summary: describe(trigger),
-    agent: get("agent") || null, model: get("model") || null, effort: get("effort") || null, account: accountValue(get("account")) || null,
-    folder: get("folder") || null, check: normCheck(get("check")) || null,
-    card: yes(get("card")), keep: yes(get("keep")), remote: yes(get("remote_control")), enabled: !no(get("enabled")),
-    ...(scope === "global" ? { off: (get("off") ?? "").split(",").map((w) => w.trim()).filter(Boolean) } : {}),
-    run: mode, shell: mode === "shell" ? low("shell") ?? "bash" : null, terminal: mode === "shell" && yes(get("terminal")),
-    timeout: get("timeout")?.trim() || null, notify: low("notify"), missed: low("missed") ?? "run", dedupe: low("dedupe") ?? "changed",
-    body: normScript(body),
-    // The agent that added it with herdr-ws-run --add (its terminal and when): told when you allow it.
-    addedBy: addedByOf(get("added_by"), get("added_at")),
-    error: trigger.kind === "error" ? trigger.error : null,
-  };
-  // A value the runner can't follow is the automation's error, as a `when:` it can't read is.
-  a.error ??= ["run", "shell", "timeout", "notify", "missed", "dedupe"].map((k) => optionError(k, get(k))).find(Boolean) ?? accountError(get("account")) ?? null;
-  // secret_env: VAR=name pairs (vaultfacts.js); whether Vault has each name is the Runner's to say (vaultIssue).
-  const secrets = parseSecretEnv(get("secret_env") ?? "");
-  a.secretEnv = secrets.pairs;
-  a.error ??= secrets.errors.length ? `secret_env: ${secrets.errors[0]}.` : null;
-  // An agent is never handed secrets: on an agent automation they're for its check, so it needs one.
-  if (!a.error && mode !== "shell" && a.secretEnv.length && !a.check) a.error = AGENT_NO_CHECK;
-  if (!a.error && mode === "shell" && !a.body) a.error = "A shell automation runs its script: put it under the front matter.";
-  if (!a.error && mode === "shell" && a.card) a.error = "A shell automation has no agent to give a card to: take out card: true.";
-  a.timeoutMs = effectiveTimeout(a);
-  a.notifyLevel = effectiveNotify(a);
-  return a;
-}
-
-// Automations that wait on each other in a loop (`when: automation done <name>`) get it as their error.
-function chainErrors(autos) {
-  for (const a of autos) {
-    if (a.error || a.trigger.kind !== "chain") continue;
-    const loop = findChainCycle(autos, a.name);
-    if (loop) a.error = `A loop: ${loop.join(" → ")}. Each would start the next for ever, so none of them runs.`;
-  }
-  return autos;
-}
-
-async function loadAutomations(at, scope) {
-  let names = [];
-  try { names = (await fs.readdir(at)).filter((n) => n.endsWith(".md") && !n.startsWith(".")).sort(); } catch { return []; }
-  const out = [];
-  for (const n of names) {
-    const text = await readTextFile(`${at}/${n}`);
-    if (text !== null) out.push(parseAutomation(n.slice(0, -3), `${at}/${n}`, text, scope));
-  }
-  return out;
-}
 
 // The workspace's tasks by file: what board automations compare.
 async function loadTasks(id) {
@@ -483,6 +428,7 @@ export class Runner {
   //      startWhy: what a `startup` run says set it off,
   //      idleSpaces(): the spaces holding nothing but their holder (closeIdleSpaces()), and
   //      idleRead(): when that was read (missing: now) }
+  // by: who this is, as phoneasks.js has it ({ pid } or { window }), for the phones' part to see that it's gone.
   // The background runner also gives open(...), tidy(...), close(run) and closeSpace(id), its own ways to
   // start and close a run's tab without the window, away, what it calls the time it wasn't
   // running, and windowOpen(), whether Herdr's window is open (Herdr toasts for itself then).
@@ -529,6 +475,11 @@ export class Runner {
     this.vault = { text: undefined, entries: [], error: null }; // meta.json as last read (names and policies, never values)
     this.vaultLooked = 0;
     this.held = null;           // the workspaces paused at the last tick
+    this.asked = new Map();     // a start that a phone asked for, while it's under way (asking()) -> { ask, say, done }
+    this.phone = new Taker({
+      dir: () => `${wsDir()}/.inbox`, list: (at) => fs.readdir(at), read: readTextFile, now: () => Date.now(), by: () => h?.by?.() ?? {}, log: (m) => console.log(m),
+      put: async (file, text) => { if (!(await ran("sh", ["-c", PUT, "sh", file, text]))) throw new Error("it couldn't be written"); }, move: (from, to) => ran("mv", [from, to]),
+    }).on("run", (ask, say) => this.askFromPhone(ask, say));
     this.unreadPauses = new Set(); // those whose pause file can't be read, said once in the output
   }
 
@@ -1064,13 +1015,10 @@ export class Runner {
     this.approvals();
     await this.readVault();
     const list = {};
-    const globals = await loadAutomations(globalDir(), "global");
+    const globals = await loadAutomations(FILES, globalDir(), "global");
     for (const d of (shared("workspaces.defs") ?? []).filter((x) => !x.error)) {
-      const own = await loadAutomations(`${d.dir}/automations`, "workspace");
-      // A copy each: on here unless its file is off, or names this workspace in `off:`.
-      const forAll = globals.filter((g) => !own.some((o) => o.name === g.name))
-        .map((g) => ({ ...g, everywhere: g.enabled, enabled: g.enabled && !g.off.includes(d.id) }));
-      list[d.id] = chainErrors(this.applyVault(d.id, [...own, ...forAll]));
+      const own = await loadAutomations(FILES, `${d.dir}/automations`, "workspace");
+      list[d.id] = chainErrors(this.applyVault(d.id, withGlobals(own, globals, d.id)));
     }
     this.globals = chainErrors(globals);
     const now = Date.now();
@@ -1355,7 +1303,7 @@ export class Runner {
     for (const [k, f] of Object.entries(this.files)) {
       if (now - f.at >= QUIET) { delete this.files[k]; this.filesFire(cx, f); }
     }
-    if (now - this.polled >= 2000) { this.polled = now; this.inbox(cx); }
+    if (now - this.polled >= 2000) { this.polled = now; this.inbox(cx); this.phone.look(); }
     this.lookAtVault(cx, now);
     this.tellAdders(cx, now);
     if (on && now - this.ghPolled >= POLL) { this.ghPolled = now; this.github(cx); }
@@ -1365,7 +1313,7 @@ export class Runner {
   changed(paths, cx) {
     const root = wsDir();
     const all = paths.includes(root);
-    if (all || paths.some((p) => p.startsWith(`${root}/.inbox/`))) this.inbox(cx);
+    if (all || paths.some((p) => p.startsWith(`${root}/.inbox/`))) { this.inbox(cx); this.phone.look(); }
     for (const ws of Object.keys(this.tasks)) {
       if (all || paths.some((p) => p === tasksDir(ws) || p.startsWith(`${tasksDir(ws)}/`))) this.boardCheck(ws, cx);
     }
@@ -1379,6 +1327,7 @@ export class Runner {
     const k = `${ws}/${a.name}`, key = how.key ? `${k}#${how.key}` : k, now = Date.now();
     if (!this.automationsOn()) {
       if (how.manual) this.log({ ws, name: a.name, at: now, why, status: "skipped", note: OFF_NOTE });
+      how.asked?.done({ is: "no", why: "off" });
       return;
     }
     if (!how.manual && this.paused(ws, now)) return;
@@ -1397,9 +1346,22 @@ export class Runner {
         return;
       }
     }
-    const extra = { ...(how.chainDepth ? { chainDepth: how.chainDepth } : {}), ...(!how.manual && !how.key ? { lastBefore: lastBefore ?? null } : {}) };
+    const extra = { ...(how.chainDepth ? { chainDepth: how.chainDepth } : {}), ...(!how.manual && !how.key ? { lastBefore: lastBefore ?? null } : {}), ...(how.asked ? { asked: how.asked } : {}) };
     cx.spawn(async (cx) => { await this.start(ws, a, why, vars, key, how.folder, Boolean(how.manual), extra); cx.notify(); });
   }
+
+  // Run now on a phone: { workspace, name, text }. It answers with the first run that came of it, the moment that's in the runs;
+  // whether something runs is that run's to say (held, failed). say({ step }): turn, account, check, begins.
+  async askFromPhone({ workspace: ws, name, text, phone, act }, say) {
+    if (!this.automationsOn()) return { is: "no", why: "off" };
+    const a = this.loaded ? this.find(ws, name) : null, body = typeof text === "string" ? text.trim() : "";
+    if (!this.loaded) return { is: "no", why: "busy" };
+    if (!a) return { is: "no", why: "gone" };
+    if (this.starting.has(`${ws}/${name}`)) say({ step: "turn" });
+    return new Promise((done) => this.fire(this.cx, ws, a, FROM_PHONE, body ? { text: body, event: body } : {}, { manual: true, asked: { ask: `${phone}-${act}`, say, done } }));
+  }
+  // The start under way that has this time and reason, when a phone asked for it.
+  asking(ws, name, at, why) { return why === FROM_PHONE ? this.asked.get(`${ws}/${name} ${at}`) : undefined; }
 
   // The automation as its file says it now, read at each start: a folder watch can miss a save (on Linux a
   // file saved by rename is seen once, then not), and the list would start what the file has since changed.
@@ -1457,8 +1419,10 @@ export class Runner {
   // Starts of one automation take turns, so a burst of calls all run, one after another.
   // extra: { chainDepth, reserved (a slot is held for it: the queue's), checked (its check's
   // output, from before it waited) }.
-  start(ws, a, why, vars, key, place, manual, extra = {}) {
-    const at = Date.now();
+  start(ws, a, why, vars, key, place, manual, { asked = null, ...extra } = {}) {
+    let at = Date.now();
+    while (asked && this.asked.has(`${ws}/${a.name} ${at}`)) at++;
+    if (asked) this.asked.set(`${ws}/${a.name} ${at}`, asked);
     this.starting.set(key, (this.starting.get(key) ?? 0) + 1);
     const go = async () => {
       try { await this.launch(ws, a, why, vars, at, place, manual, { ...extra, key }); }
@@ -1466,6 +1430,7 @@ export class Runner {
         this.log({ ws, name: a.name, at, why, status: "failed", note: message(e) });
         notify({ title: `${a.name} didn't start`, body: `${this.where(ws, a)}${message(e)}`, level: "error", action: openAt(ws, a) });
       }
+      if (asked) { this.asked.delete(`${ws}/${a.name} ${at}`); asked.done({ is: "no", why: "busy" }); } // when it's in the runs, that was said already
       const left = (this.starting.get(key) ?? 1) - 1;
       if (left > 0) this.starting.set(key, left); else { this.starting.delete(key); this.queue.delete(key); }
     };
@@ -1601,6 +1566,7 @@ export class Runner {
       const acctAgent = kind === "agent" ? accountAgent(programOf(probe)) : null;
       const pinned = acctAgent ? a.account || preset?.account || "" : "";
       if (acctAgent) {
+        this.asking(ws, a.name, at, why)?.say({ step: "account" });
         const verdict = await this.authLook(ws, a, acctAgent, pinned, throughLauncher(probe), manual);
         if (!verdict.go) { this.needsAuth(ws, a, at, why, verdict, manual); return; }
       }
@@ -1611,6 +1577,7 @@ export class Runner {
       if (!manual && a.trigger.kind === "once" && !extra.onceTurned) { this.turnOff(this.cx, a); extra = { ...extra, onceTurned: true }; }
       if (a.check && extra.checked !== undefined) all.check = extra.checked; // checked before it waited for a slot
       else if (a.check) {
+        this.asking(ws, a.name, at, why)?.say({ step: "check" });
         const res = await runCheck(exec, a.check, folder, { ...all, folder, workspace_id: ws }, this.secretFor(ws, a));
         // On a schedule, what it printed at the last check too isn't news (unless `dedupe: always`).
         // (What sets off the other kinds is new each time.) Printing nothing in between forgets it.
@@ -1631,6 +1598,7 @@ export class Runner {
         this.launching[kind]++;
         held = true;
       }
+      this.asking(ws, a.name, at, why)?.say({ step: "begins" });
       if (kind === "shell") return await this.shellRun(ws, a, why, all, at, folder, def, extra, release);
       let prompt = fill(a.body, all);
       // What set it off goes at the end, unless the prompt uses one of its fill-ins.
@@ -1721,7 +1689,7 @@ export class Runner {
     }
     this.patch(id, {
       status: "started", closed: end, finishedAt: end, durationMs: res.durationMs, exitCode: res.code, timedOut: res.timedOut,
-      outcome: res.outcome, summary: res.summary || null, logFile, closedWhy: res.timedOut ? "timed_out" : "finished", ...(res.vault ? { vault: res.vault } : {}),
+      outcome: res.outcome, summary: res.summary || null, logFile, ...(logFile && res.logCut ? { logCut: res.logCut } : {}), closedWhy: res.timedOut ? "timed_out" : "finished", ...(res.vault ? { vault: res.vault } : {}),
     });
     // Refused by herdr-ws-secret before it started: no output to pass on.
     this.ended(ws, a, { id, outcome: res.outcome, timedOut: res.timedOut, exitCode: res.code, summary: res.summary, output: res.vault ? "" : res.combined, chainDepth: extra.chainDepth ?? 0, level, timeoutMs, vault: res.vault ?? null });
@@ -1948,10 +1916,11 @@ export class Runner {
   // A run into the runs (newest first); its id. History keeps RUNS_PER_AUTOMATION of each
   // automation's and RUNS_MAX in all (autofacts.js: pruneRuns); a dropped one's log file goes too.
   log(r) {
-    const id = `${r.at}-${Math.random().toString(36).slice(2, 7)}`;
-    this.state.runs = this.prune([{ id, ...r }, ...this.state.runs]);
+    const id = `${r.at}-${Math.random().toString(36).slice(2, 7)}`, asked = this.asking(r.ws, r.name, r.at, r.why);
+    this.state.runs = this.prune([{ id, ...r, ...(asked && { ask: asked.ask }) }, ...this.state.runs]);
     this.save();
     this.publish();
+    asked?.done({ is: "in", run: id });
     return id;
   }
 

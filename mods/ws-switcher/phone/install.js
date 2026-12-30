@@ -25,6 +25,8 @@ export const AWAY = ["putawayfacts.js"];
 export const HANDING = ["startwords.js"];
 // What the agents' own records say, from the Agents mod: agents/<name>. Came later still.
 export const AGENTS = ["statfacts.js"];
+// Automations, always-on agents and the assistant on a phone: all of them came with one version, so it's one list. Later still.
+export const AUTOS = ["actsigned.js", "phoneasks.js", "autoread.js", "when.js", "pinfacts.js", "runfacts.js", "pausefacts.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
@@ -33,7 +35,7 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
-  ...START, ...BOARD, ...AWAY, ...HANDING,
+  ...START, ...BOARD, ...AWAY, ...HANDING, ...AUTOS,
   "vaultfacts.js", "vault/cli.js", "vault/base.js", "vault/run.js", "vault/use.js", "vault/store.js", "vault/broker.js", // the alerts' key out of Secrets
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.

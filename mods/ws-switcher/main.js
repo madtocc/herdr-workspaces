@@ -818,6 +818,7 @@ export default class Workspaces extends View {
     // then shared state's flips (followFeatures()).
     this.features = new Features();
     this.hooks = {
+      by: () => ({ window: this.win?.key ?? null }), // asked as it's made and again at each answer to a phone
       presetsFor, presetLaunch, withTask,
       featureOn: (key) => this.features.on(key),
       // Settings > Automations: ws-agents' copy of the file in shared state, else this copy's own read.

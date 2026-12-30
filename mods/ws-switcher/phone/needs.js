@@ -152,7 +152,7 @@ export class Needs {
   bell(on, waits) {
     const { sessions } = this.reads, features = this.features();
     const ids = new Set(on.map((w) => w.id)), waiting = new Set(waits.map((w) => w.id));
-    const { listAt, runs, automations, prs } = this.runner(), mine = runs.filter((r) => r && ids.has(r.ws));
+    const { listAt, prs, ...said } = this.runner(), { runs: mine, automations } = this.reads.autoruns.mine(said, on), { runs } = said;
     const store = this.counted(runs), gone = I.agentDismissals(store.dismissed);
     const agents = [...sessions.by].filter(([w]) => ids.has(w)).flatMap(([w, list]) => list.filter((s) => s.state).map((s) => ({ address: s.id, status: { asks: "blocked", works: "working", finished: "done" }[s.state] ?? "idle", tab: null, space: w, program: { name: s.name, key: s.app } })));
     const tabless = mine.map((r) => ({ ...r, tab: null })), ours = Object.fromEntries(Object.entries(prs).filter(([f, e]) => ids.has(e?.ws ?? /\/workspaces\/([^/]+)\/tasks\/[^/]+$/.exec(f)?.[1])));
@@ -166,7 +166,7 @@ export class Needs {
     const all = { allow: here(bell.allow), prs: here(bell.prs) }, v = this.away.view(all, on, listAt), allow = v.shown.allow, hidden = all.allow.filter((x) => !allow.includes(x));
     const ranOf = (list) => list.map((x) => { const r = runOf(x), a = x.bell?.allow; return { key: x.key, status: x.status, runId: r?.id ?? null, terminal: r?.terminal ?? null, times: r?.times ?? null, first: r?.first ?? (r?.times > 1 ? null : r?.at ?? null), ws: x.workspace, name: x.name, since: x.at ?? null, ...(a && { thing: `allow:${a.name}:${a.part}` }) }; });
     const waitingFor = (list) => ranOf(list.map((x) => ({ ...x, status: "waiting" })));
-    return { blocked, allow, prs: v.shown.prs, ran: [...ranOf(blocked), ...waitingFor(allow)], runs: mine, all, off: { ran: waitingFor(hidden) }, began, listAt };
+    return { blocked, allow, prs: v.shown.prs, ran: [...ranOf(blocked), ...waitingFor(allow)], runs: mine, all, off: { ran: waitingFor(hidden) }, began, runOf, listAt };
   }
 
   // Everything of these workspaces as it is now: what waits, and the view of what's hidden (putawayfacts.js view(): specs and
@@ -199,8 +199,8 @@ export class Needs {
     return {
       herdr: engine.state ?? "not-running", read: on.every((w) => papers.isRead(w.id)), waits: waits.sort(late), finished: finished.sort(late),
       rest: {
-        runs: named(bell.blocked, (x) => ({ title: short(x.text, 160), key: keyOf(x.key), was: wasOf(bell.began(x)), how: CLOSE })),
-        allow: named(bell.allow, (x) => ({ title: short(x.bell.title, 160), ...this.mark("allow", x) })),
+        runs: named(bell.blocked, (x) => ({ title: short(x.text, 160), run: bell.runOf(x)?.id ?? null, key: keyOf(x.key), was: wasOf(bell.began(x)), how: CLOSE })),
+        allow: named(bell.allow, (x) => ({ title: short(x.bell.title, 160), name: x.name ?? null, ...this.mark("allow", x) })),
         prs: named(bell.prs, (x) => ({ title: short(x.title || x.card, 160), number: Number.isInteger(x.number) ? x.number : null, url: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(x.url ?? "") ? x.url : null, why: short(x.reason, 80), ...this.mark("prs", x) })),
         try: { n: Object.values(tries).reduce((a, b) => a + b, 0), ws: tries },
       },

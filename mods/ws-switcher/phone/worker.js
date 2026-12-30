@@ -53,6 +53,8 @@ import { Handing } from "./handing.js";
 import { Making } from "./making.js";
 import { Beside } from "./beside.js";
 import { NewWs } from "./newws.js";
+import { Does } from "./does.js";
+import { Autos } from "./autos.js";
 import { AgentNumbers } from "./numbers.js";
 import { Compacts } from "./compact.js";
 import { SliceBack } from "./sliceback.js";
@@ -158,6 +160,8 @@ export class Worker {
     new Making(its);
     this.beside = new Beside(its);
     this.newWs = new NewWs({ ...its, beside: this.beside, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now });
+    this.does = new Does({ gate: this.gate, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now, log: this.d.log });
+    this.autos = new Autos({ reads: this.reads, does: this.does, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.autos });
     this.agentNumbers = new AgentNumbers({ reads: this.reads, home: this.reads.home, node: this.reads.papers.node, now: this.d.now, log: this.d.log, ...d.numbers });
     this.compacts = new Compacts({ reads: this.reads, lives: this.lives, now: this.d.now, log: this.d.log });
     new SliceBack({ reads: this.reads, cards: this.cardStarts, refuses: (id) => this.refuse(id), did: (x) => this.did.board(x), log: this.d.log });
@@ -188,6 +192,7 @@ export class Worker {
     this.nameMac();
     await this.newWs.start(); // before the presses that were begun are judged
     await this.settings.start();
+    this.autos.start();
     this.starting.look();
     this.backs.start();
     await this.listen("control", (s) => this.command(s));

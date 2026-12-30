@@ -260,6 +260,43 @@ export function inQuietHours(value, date = new Date()) {
   return q.startMin < q.endMin ? min >= q.startMin && min < q.endMin : min >= q.startMin || min < q.endMin;
 }
 
+// --- what a run is, in a word ---
+
+// An agent's run asked for its Outcome line (`reports`) whose tab closed after a finished turn without one. The runner reads
+// that line only while Notifications are on (or another automation waits on it), so with them off a missing outcome says
+// nothing: not counted.
+export function noOutcome(r, notificationsOn = true) {
+  return Boolean(r && r.kind !== "shell" && r.reports && r.closed && r.closedWhy === "finished" && !r.outcome && notificationsOn);
+}
+
+// One rule for the Automations screen, History, the bell and a phone: { state, also }. agent: what its agent's status is now
+// ("working", "blocked", "done", "idle", …), or null when none is at its terminal. live: its terminal is still open. young: it began
+// so lately that its terminal may not be listed yet. also: the screen's words for it.
+//   state: queued, running, asks (it waits for the person, or is stuck before its task), done, nothing (it had nothing to do),
+//   failed, timeout, check (its check failed), unsaid (it didn't say how it went), closed (its tab closed before it said),
+//   quiet (its check had nothing new), skipped, waiting (not allowed yet), signin (its account is signed out), missed
+export function runWord(r, { agent = null, live = false, young = false, notifications = true } = {}) {
+  const is = (state, also = state) => ({ state, also });
+  if (r.timedOut) return is("timeout", "timed out");
+  if (r.status === "needs_auth") return is("signin", "needs sign-in");
+  if (r.status === "failed") return r.check ? is("check", "check failed") : is("failed");
+  if (r.status !== "started") return is(r.status);
+  if (r.closed) {
+    const shell = r.kind === "shell";
+    if (r.outcome === "failed") return is("failed", shell && r.exitCode != null ? `exit ${r.exitCode}` : "failed");
+    if (r.outcome === "nothing to do") return is("nothing", shell ? "nothing to do" : "finished, closed");
+    if (r.closedWhy === "gone" || (shell && !r.outcome)) return is("closed");
+    if (noOutcome(r, notifications)) return is("unsaid", "no outcome");
+    return is("done", shell ? `exit ${r.exitCode ?? 0}` : "finished, closed");
+  }
+  if (agent === "working") return is("running", "working");
+  if (agent === "blocked") return is("asks", "needs you");
+  if (agent === "done" || agent === "idle") return is({ failed: "failed", "nothing to do": "nothing", none: "unsaid" }[r.turnOutcome] ?? "done", "finished");
+  if (agent) return is("asks", agent);
+  // Not an agent, or not one that reports: its tab is still open, or it's gone.
+  return live ? (r.stuck ? is("asks", "needs you") : is("running", "open")) : young ? is("running", "open") : is("closed");
+}
+
 // --- how many runs History keeps ---
 
 export const RUNS_PER_AUTOMATION = 25;

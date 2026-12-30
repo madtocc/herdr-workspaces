@@ -1,0 +1,2913 @@
+{
+ "act_did.agent-in": {
+  "ask": {
+   "call": "act_did",
+   "id": 1106,
+   "ws": "shop",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1106,
+   "ok": {
+    "is": "in",
+    "agent": {
+     "id": "watcher",
+     "gen": "g2",
+     "name": "Watcher",
+     "mode": "live",
+     "paused": false,
+     "watch": null,
+     "says": "One thing needs you",
+     "checked": 1798790100000,
+     "checking": false,
+     "unread": [],
+     "needs": [
+      {
+       "id": "f-1",
+       "rev": 1798786800000,
+       "title": "The build of Shop fails since noon",
+       "reason": "Due at 17:00",
+       "next": "Look at the last change",
+       "due": 1798801200000,
+       "at": 1798786800000,
+       "new": true,
+       "snoozed": null,
+       "url": "https://git.example.com/shop/runs/9",
+       "where": "Shop builds",
+       "trial": false
+      }
+     ],
+     "later": [
+      {
+       "id": "f-2",
+       "rev": 1798786800000,
+       "title": "Two reviews wait",
+       "reason": "No date",
+       "next": "Look at the last change",
+       "due": null,
+       "at": 1798786800000,
+       "new": false,
+       "snoozed": 1798855200000,
+       "url": "https://git.example.com/shop/runs/9",
+       "where": "Shop builds",
+       "trial": false
+      }
+     ],
+     "over": [
+      {
+       "id": "f-3",
+       "rev": 1798786800000,
+       "title": "The certificate ran out",
+       "reason": "Due at 17:00",
+       "next": "Look at the last change",
+       "due": 1798801200000,
+       "at": 1798786800000,
+       "new": false,
+       "snoozed": null,
+       "url": "https://git.example.com/shop/runs/9",
+       "where": "Shop builds",
+       "trial": false
+      }
+     ],
+     "more": false,
+     "limit": {
+      "used": 4,
+      "of": 20
+     },
+     "can": [
+      "check",
+      "pause"
+     ]
+    }
+   }
+  }
+ },
+ "act_did.in-forgotten": {
+  "ask": {
+   "call": "act_did",
+   "id": 651,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 651,
+   "ok": {
+    "is": "in",
+    "run": null
+   }
+  }
+ },
+ "act_did.in-workspace-off": {
+  "ask": {
+   "call": "act_did",
+   "id": 652,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 652,
+   "ok": {
+    "is": "in"
+   }
+  }
+ },
+ "act_did.in": {
+  "ask": {
+   "call": "act_did",
+   "id": 650,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 650,
+   "ok": {
+    "is": "in",
+    "run": {
+     "run": "1798594200000-k3v0q",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "done",
+     "also": "finished, closed",
+     "at": 1798594200000,
+     "took": 184000,
+     "why": "Started by hand on a phone",
+     "said": "Two of five need docs: #41 and #44. I wrote a card for each.",
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": true,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "act_did.never": {
+  "ask": {
+   "call": "act_did",
+   "id": 655,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 655,
+   "ok": {
+    "is": "never"
+   }
+  }
+ },
+ "act_did.no": {
+  "ask": {
+   "call": "act_did",
+   "id": 654,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 654,
+   "ok": {
+    "is": "no",
+    "why": "silent"
+   }
+  }
+ },
+ "act_did.running": {
+  "ask": {
+   "call": "act_did",
+   "id": 653,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 653,
+   "ok": {
+    "is": "running",
+    "step": "check",
+    "since": 1798612200000
+   }
+  }
+ },
+ "act_did.task-begins": {
+  "ask": {
+   "call": "act_did",
+   "id": 1102,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1102,
+   "ok": {
+    "is": "running",
+    "step": "begins",
+    "since": 1798790400000
+   }
+  }
+ },
+ "act_did.task-in": {
+  "ask": {
+   "call": "act_did",
+   "id": 1105,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1105,
+   "ok": {
+    "is": "in",
+    "task": {
+     "is": "here",
+     "id": "t-mjr0a1-2",
+     "rev": 8,
+     "title": "Fix the broken link in the footer",
+     "by": "Robin",
+     "ws": "blog",
+     "project": "site",
+     "due": null,
+     "state": "working",
+     "why": null,
+     "says": "Codex works on it",
+     "next": {
+      "act": "stop",
+      "label": "Stop"
+     },
+     "new": false,
+     "at": 1798789200000,
+     "ask": "Send the invoice for May",
+     "messages": [
+      {
+       "key": "mail/18f0",
+       "by": "Robin",
+       "at": 1798783200000,
+       "where": "Inbox",
+       "text": "Could you send the invoice for May today?",
+       "cut": false,
+       "url": "https://mail.example.com/m/18f0"
+      }
+     ],
+     "look": null,
+     "result": null,
+     "question": null,
+     "draft": null,
+     "start": null,
+     "run": {
+      "session": "t15",
+      "made": 1798786800000,
+      "card": null,
+      "pr": null,
+      "branch": null,
+      "started": 1798786800000
+     },
+     "log": [
+      {
+       "at": 1798783200000,
+       "what": "Made from a message"
+      }
+     ],
+     "can": [
+      "stop"
+     ]
+    }
+   }
+  }
+ },
+ "act_did.task-never": {
+  "ask": {
+   "call": "act_did",
+   "id": 1108,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1108,
+   "ok": {
+    "is": "never"
+   }
+  }
+ },
+ "act_did.task-setup": {
+  "ask": {
+   "call": "act_did",
+   "id": 1104,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1104,
+   "ok": {
+    "is": "running",
+    "step": "setup",
+    "since": 1798790400000
+   }
+  }
+ },
+ "act_did.task-silent": {
+  "ask": {
+   "call": "act_did",
+   "id": 1107,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1107,
+   "ok": {
+    "is": "no",
+    "why": "silent"
+   }
+  }
+ },
+ "act_did.task-tree": {
+  "ask": {
+   "call": "act_did",
+   "id": 1103,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1103,
+   "ok": {
+    "is": "running",
+    "step": "tree",
+    "since": 1798790400000
+   }
+  }
+ },
+ "act_did.task-unsure": {
+  "ask": {
+   "call": "act_did",
+   "id": 1109,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1109,
+   "ok": {
+    "is": "unsure"
+   }
+  }
+ },
+ "act_did.task-waits": {
+  "ask": {
+   "call": "act_did",
+   "id": 1101,
+   "ws": "docs",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 1101,
+   "ok": {
+    "is": "running",
+    "step": "waits",
+    "since": 1798790400000
+   }
+  }
+ },
+ "act_did.unsure": {
+  "ask": {
+   "call": "act_did",
+   "id": 656,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 656,
+   "ok": {
+    "is": "unsure"
+   }
+  }
+ },
+ "autos.empty": {
+  "ask": {
+   "call": "autos",
+   "id": 602,
+   "ws": "garden"
+  },
+  "answer": {
+   "re": 602,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "workspaces": [
+     {
+      "ws": "garden",
+      "paused": null
+     }
+    ],
+    "list": [],
+    "more": 0
+   }
+  }
+ },
+ "autos.no-sign-of-life": {
+  "ask": {
+   "call": "autos",
+   "id": 607
+  },
+  "answer": {
+   "re": 607,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": true,
+     "at": 1798601400000,
+     "by": "nobody"
+    },
+    "workspaces": [
+     {
+      "ws": "acme",
+      "paused": null
+     },
+     {
+      "ws": "shop",
+      "paused": null
+     }
+    ],
+    "list": [
+     {
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "what": "Reads yesterday's merged pull requests and says which need docs",
+      "when": "weekdays at 09:00",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "autos.nobody": {
+  "ask": {
+   "call": "autos",
+   "id": 606
+  },
+  "answer": {
+   "re": 606,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": false,
+     "at": 1798518600000,
+     "by": "nobody"
+    },
+    "workspaces": [
+     {
+      "ws": "acme",
+      "paused": null
+     },
+     {
+      "ws": "shop",
+      "paused": null
+     }
+    ],
+    "list": [
+     {
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "what": "Copies the shop's data to the other disk",
+      "when": "daily at 02:00",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "script",
+      "who": null,
+      "trouble": null,
+      "last": {
+       "run": "1798565400000-b2m8x",
+       "state": "failed",
+       "at": 1798565400000
+      },
+      "takes": "may",
+      "sign": false,
+      "seen": "54d00d867758cef816bc4685f58e327b949712b07ebd17c3485f3ffc9e9f5133"
+     },
+     {
+      "ws": "acme",
+      "name": "clean-up",
+      "every": false,
+      "what": "",
+      "when": "every Monday at 07:00",
+      "next": null,
+      "on": true,
+      "waits": [
+       "check",
+       "script"
+      ],
+      "kind": "script",
+      "who": null,
+      "trouble": null,
+      "last": null,
+      "takes": "may",
+      "sign": false,
+      "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+     },
+     {
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "what": "Reads yesterday's merged pull requests and says which need docs",
+      "when": "weekdays at 09:00",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+     },
+     {
+      "ws": "acme",
+      "name": "read-a-link",
+      "every": false,
+      "what": "Reads a page and writes a note about it",
+      "when": "by hand",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": null,
+      "takes": "asks",
+      "sign": true,
+      "seen": "be0edc30c37980b0c1dbe557522f787198a699ac62462aec961f380b28adfb13"
+     },
+     {
+      "ws": "shop",
+      "name": "morning-brief",
+      "every": true,
+      "what": "Writes the brief of each workspace",
+      "when": "daily at 07:30",
+      "next": null,
+      "on": false,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "35faaf7c6597f602765e15f61be9795272b20c93dda99382c8cf55c3d30b7ef2"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "autos.not-there": {
+  "ask": {
+   "call": "autos",
+   "id": 610,
+   "ws": "kitchen"
+  },
+  "answer": {
+   "re": 610,
+   "error": "not_there"
+  }
+ },
+ "autos.nudge": {
+  "event": {
+   "event": "changed",
+   "what": "autos"
+  }
+ },
+ "autos.off": {
+  "ask": {
+   "call": "autos",
+   "id": 609
+  },
+  "answer": {
+   "re": 609,
+   "ok": {
+    "off": "automations"
+   }
+  }
+ },
+ "autos.one-workspace": {
+  "ask": {
+   "call": "autos",
+   "id": 601,
+   "ws": "acme"
+  },
+  "answer": {
+   "re": 601,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "workspaces": [
+     {
+      "ws": "acme",
+      "paused": null
+     }
+    ],
+    "list": [
+     {
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "what": "Copies the shop's data to the other disk",
+      "when": "daily at 02:00",
+      "next": 1798651800000,
+      "on": true,
+      "waits": [],
+      "kind": "script",
+      "who": null,
+      "trouble": null,
+      "last": {
+       "run": "1798565400000-b2m8x",
+       "state": "failed",
+       "at": 1798565400000
+      },
+      "takes": "may",
+      "sign": false,
+      "seen": "54d00d867758cef816bc4685f58e327b949712b07ebd17c3485f3ffc9e9f5133"
+     },
+     {
+      "ws": "acme",
+      "name": "clean-up",
+      "every": false,
+      "what": "",
+      "when": "every Monday at 07:00",
+      "next": null,
+      "on": true,
+      "waits": [
+       "check",
+       "script"
+      ],
+      "kind": "script",
+      "who": null,
+      "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+      "last": null,
+      "takes": "may",
+      "sign": false,
+      "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+     },
+     {
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "what": "Reads yesterday's merged pull requests and says which need docs",
+      "when": "weekdays at 09:00",
+      "next": 1798677000000,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+     },
+     {
+      "ws": "acme",
+      "name": "read-a-link",
+      "every": false,
+      "what": "Reads a page and writes a note about it",
+      "when": "by hand",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": null,
+      "takes": "asks",
+      "sign": true,
+      "seen": "be0edc30c37980b0c1dbe557522f787198a699ac62462aec961f380b28adfb13"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "autos.paused-open-end": {
+  "ask": {
+   "call": "autos",
+   "id": 604,
+   "ws": "shop"
+  },
+  "answer": {
+   "re": 604,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "workspaces": [
+     {
+      "ws": "shop",
+      "paused": {
+       "until": null
+      }
+     }
+    ],
+    "list": [
+     {
+      "ws": "shop",
+      "name": "morning-brief",
+      "every": true,
+      "what": "Writes the brief of each workspace",
+      "when": "daily at 07:30",
+      "next": null,
+      "on": false,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "35faaf7c6597f602765e15f61be9795272b20c93dda99382c8cf55c3d30b7ef2"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "autos.paused": {
+  "ask": {
+   "call": "autos",
+   "id": 603,
+   "ws": "shop"
+  },
+  "answer": {
+   "re": 603,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "workspaces": [
+     {
+      "ws": "shop",
+      "paused": {
+       "until": 1798619400000
+      }
+     }
+    ],
+    "list": [
+     {
+      "ws": "shop",
+      "name": "morning-brief",
+      "every": true,
+      "what": "Writes the brief of each workspace",
+      "when": "daily at 07:30",
+      "next": null,
+      "on": false,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "35faaf7c6597f602765e15f61be9795272b20c93dda99382c8cf55c3d30b7ef2"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "autos.runner-off-window-open": {
+  "ask": {
+   "call": "autos",
+   "id": 605
+  },
+  "answer": {
+   "re": 605,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": false,
+     "at": 1798518600000,
+     "by": "window"
+    },
+    "workspaces": [
+     {
+      "ws": "acme",
+      "paused": null
+     },
+     {
+      "ws": "shop",
+      "paused": null
+     }
+    ],
+    "list": [
+     {
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "what": "Copies the shop's data to the other disk",
+      "when": "daily at 02:00",
+      "next": 1798651800000,
+      "on": true,
+      "waits": [],
+      "kind": "script",
+      "who": null,
+      "trouble": null,
+      "last": {
+       "run": "1798565400000-b2m8x",
+       "state": "failed",
+       "at": 1798565400000
+      },
+      "takes": "may",
+      "sign": false,
+      "seen": "54d00d867758cef816bc4685f58e327b949712b07ebd17c3485f3ffc9e9f5133"
+     },
+     {
+      "ws": "acme",
+      "name": "clean-up",
+      "every": false,
+      "what": "",
+      "when": "every Monday at 07:00",
+      "next": null,
+      "on": true,
+      "waits": [
+       "check",
+       "script"
+      ],
+      "kind": "script",
+      "who": null,
+      "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+      "last": null,
+      "takes": "may",
+      "sign": false,
+      "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+     },
+     {
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "what": "Reads yesterday's merged pull requests and says which need docs",
+      "when": "weekdays at 09:00",
+      "next": 1798677000000,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+     },
+     {
+      "ws": "acme",
+      "name": "read-a-link",
+      "every": false,
+      "what": "Reads a page and writes a note about it",
+      "when": "by hand",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": null,
+      "takes": "asks",
+      "sign": true,
+      "seen": "be0edc30c37980b0c1dbe557522f787198a699ac62462aec961f380b28adfb13"
+     },
+     {
+      "ws": "shop",
+      "name": "morning-brief",
+      "every": true,
+      "what": "Writes the brief of each workspace",
+      "when": "daily at 07:30",
+      "next": null,
+      "on": false,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "35faaf7c6597f602765e15f61be9795272b20c93dda99382c8cf55c3d30b7ef2"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "autos.trouble": {
+  "ask": {
+   "call": "autos",
+   "id": 608,
+   "ws": "acme"
+  },
+  "answer": {
+   "re": 608,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "workspaces": [
+     {
+      "ws": "acme",
+      "paused": null
+     }
+    ],
+    "list": [
+     {
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "what": "Reads yesterday's merged pull requests and says which need docs",
+      "when": "weekdays at 09:00",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": "timeout: is a length of time (\"30s\", \"2m\", \"1h\") or none, not \"soon\".",
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "autos.usual": {
+  "ask": {
+   "call": "autos",
+   "id": 600,
+   "follow": true
+  },
+  "answer": {
+   "re": 600,
+   "ok": {
+    "n": 71,
+    "at": 1798612200000,
+    "runner": {
+     "on": true,
+     "at": 1798612196000,
+     "by": "runner"
+    },
+    "workspaces": [
+     {
+      "ws": "acme",
+      "paused": null
+     },
+     {
+      "ws": "shop",
+      "paused": null
+     }
+    ],
+    "list": [
+     {
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "what": "Copies the shop's data to the other disk",
+      "when": "daily at 02:00",
+      "next": 1798651800000,
+      "on": true,
+      "waits": [],
+      "kind": "script",
+      "who": null,
+      "trouble": null,
+      "last": {
+       "run": "1798565400000-b2m8x",
+       "state": "failed",
+       "at": 1798565400000
+      },
+      "takes": "may",
+      "sign": false,
+      "seen": "54d00d867758cef816bc4685f58e327b949712b07ebd17c3485f3ffc9e9f5133"
+     },
+     {
+      "ws": "acme",
+      "name": "clean-up",
+      "every": false,
+      "what": "",
+      "when": "every Monday at 07:00",
+      "next": null,
+      "on": true,
+      "waits": [
+       "check",
+       "script"
+      ],
+      "kind": "script",
+      "who": null,
+      "trouble": "Its script and its check haven't been allowed yet, so it doesn't run. Read them, then allow them.",
+      "last": null,
+      "takes": "may",
+      "sign": false,
+      "seen": "9b088b1e9f402fae237d03fea56aacb83daa3b8df514d4672f720e573d4b3025"
+     },
+     {
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "what": "Reads yesterday's merged pull requests and says which need docs",
+      "when": "weekdays at 09:00",
+      "next": 1798677000000,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "81d8264d99beb8d3fab1c691a43e685ec63f9d5a7950dcf150111d9a31c92cad"
+     },
+     {
+      "ws": "acme",
+      "name": "read-a-link",
+      "every": false,
+      "what": "Reads a page and writes a note about it",
+      "when": "by hand",
+      "next": null,
+      "on": true,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": null,
+      "takes": "asks",
+      "sign": true,
+      "seen": "be0edc30c37980b0c1dbe557522f787198a699ac62462aec961f380b28adfb13"
+     },
+     {
+      "ws": "shop",
+      "name": "morning-brief",
+      "every": true,
+      "what": "Writes the brief of each workspace",
+      "when": "daily at 07:30",
+      "next": null,
+      "on": false,
+      "waits": [],
+      "kind": "agent",
+      "who": {
+       "name": "reviewer",
+       "model": null
+      },
+      "trouble": null,
+      "last": {
+       "run": "1798594200000-k3v0q",
+       "state": "done",
+       "at": 1798594200000
+      },
+      "takes": "may",
+      "sign": true,
+      "seen": "35faaf7c6597f602765e15f61be9795272b20c93dda99382c8cf55c3d30b7ef2"
+     }
+    ],
+    "more": 0
+   }
+  }
+ },
+ "run_now.agent": {
+  "ask": {
+   "call": "run_now",
+   "id": 629,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 629,
+   "ok": {
+    "is": "in",
+    "run": {
+     "run": "1798612200000-n0www",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "running",
+     "also": "working",
+     "at": 1798612201200,
+     "took": null,
+     "why": "Started by hand on a phone",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "run_now.held-signin": {
+  "ask": {
+   "call": "run_now",
+   "id": 633,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 633,
+   "ok": {
+    "is": "in",
+    "run": {
+     "run": "1798612200000-g0www",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "signin",
+     "also": "needs sign-in",
+     "at": 1798612200000,
+     "took": null,
+     "why": "Started by hand on a phone",
+     "said": null,
+     "note": "Claude's account Work is signed out. Sign in again in Settings > Accounts on this Mac.",
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": true,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "run_now.held-waiting": {
+  "ask": {
+   "call": "run_now",
+   "id": 632,
+   "ws": "acme",
+   "name": "clean-up",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 632,
+   "ok": {
+    "is": "in",
+    "run": {
+     "run": "1798612200000-w0www",
+     "ws": "acme",
+     "name": "clean-up",
+     "every": false,
+     "kind": "script",
+     "state": "waiting",
+     "also": "waiting",
+     "at": 1798612200000,
+     "took": null,
+     "why": "Started by hand on a phone",
+     "said": null,
+     "note": "Its script hasn't been allowed, so it didn't start",
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": true,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "run_now.no-changed": {
+  "ask": {
+   "call": "run_now",
+   "id": 647,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 647,
+   "ok": {
+    "is": "no",
+    "why": "changed",
+    "now": {
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "what": "Reads yesterday's merged pull requests and says which need docs",
+     "when": "weekdays at 09:00",
+     "next": 1798677000000,
+     "on": true,
+     "waits": [],
+     "kind": "agent",
+     "who": {
+      "name": "reviewer",
+      "model": null
+     },
+     "trouble": null,
+     "last": {
+      "run": "1798594200000-k3v0q",
+      "state": "done",
+      "at": 1798594200000
+     },
+     "takes": "may",
+     "sign": true,
+     "seen": "f627bf1fa5ad0bcc4fd343d5379634a7759a90cff3dd3c03023a9d34dd1b0fbe"
+    }
+   }
+  }
+ },
+ "run_now.no-clock": {
+  "ask": {
+   "call": "run_now",
+   "id": 643,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 643,
+   "ok": {
+    "is": "no",
+    "why": "clock"
+   }
+  }
+ },
+ "run_now.no-gone": {
+  "ask": {
+   "call": "run_now",
+   "id": 641,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 641,
+   "ok": {
+    "is": "no",
+    "why": "gone"
+   }
+  }
+ },
+ "run_now.no-long": {
+  "ask": {
+   "call": "run_now",
+   "id": 644,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 644,
+   "ok": {
+    "is": "no",
+    "why": "long"
+   }
+  }
+ },
+ "run_now.no-nobody": {
+  "ask": {
+   "call": "run_now",
+   "id": 639,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 639,
+   "ok": {
+    "is": "no",
+    "why": "nobody"
+   }
+  }
+ },
+ "run_now.no-number": {
+  "ask": {
+   "call": "run_now",
+   "id": 646,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 646,
+   "ok": {
+    "is": "no",
+    "why": "number"
+   }
+  }
+ },
+ "run_now.no-off": {
+  "ask": {
+   "call": "run_now",
+   "id": 648,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 648,
+   "ok": {
+    "is": "no",
+    "why": "off",
+    "off": "automations"
+   }
+  }
+ },
+ "run_now.no-signature": {
+  "ask": {
+   "call": "run_now",
+   "id": 642,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 642,
+   "ok": {
+    "is": "no",
+    "why": "signature"
+   }
+  }
+ },
+ "run_now.no-silent": {
+  "ask": {
+   "call": "run_now",
+   "id": 640,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 640,
+   "ok": {
+    "is": "no",
+    "why": "silent"
+   }
+  }
+ },
+ "run_now.no-write": {
+  "ask": {
+   "call": "run_now",
+   "id": 645,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 645,
+   "ok": {
+    "is": "no",
+    "why": "write"
+   }
+  }
+ },
+ "run_now.not-there": {
+  "ask": {
+   "call": "run_now",
+   "id": 649,
+   "ws": "kitchen",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 649,
+   "error": "not_there"
+  }
+ },
+ "run_now.running-account": {
+  "ask": {
+   "call": "run_now",
+   "id": 636,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 636,
+   "ok": {
+    "is": "running",
+    "step": "account",
+    "since": 1798612200000
+   }
+  }
+ },
+ "run_now.running-begins": {
+  "ask": {
+   "call": "run_now",
+   "id": 638,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 638,
+   "ok": {
+    "is": "running",
+    "step": "begins",
+    "since": 1798612200000
+   }
+  }
+ },
+ "run_now.running-check": {
+  "ask": {
+   "call": "run_now",
+   "id": 637,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 637,
+   "ok": {
+    "is": "running",
+    "step": "check",
+    "since": 1798612200000
+   }
+  }
+ },
+ "run_now.running-turn": {
+  "ask": {
+   "call": "run_now",
+   "id": 635,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 635,
+   "ok": {
+    "is": "running",
+    "step": "turn",
+    "since": 1798612200000
+   }
+  }
+ },
+ "run_now.running-waits": {
+  "ask": {
+   "call": "run_now",
+   "id": 634,
+   "ws": "acme",
+   "name": "daily-review",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 634,
+   "ok": {
+    "is": "running",
+    "step": "waits",
+    "since": 1798612200000
+   }
+  }
+ },
+ "run_now.script": {
+  "ask": {
+   "call": "run_now",
+   "id": 630,
+   "ws": "acme",
+   "name": "backup",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 630,
+   "ok": {
+    "is": "in",
+    "run": {
+     "run": "1798612200000-n1www",
+     "ws": "acme",
+     "name": "backup",
+     "every": false,
+     "kind": "script",
+     "state": "running",
+     "also": "running",
+     "at": 1798612200300,
+     "took": null,
+     "why": "Started by hand on a phone",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "run_now.words": {
+  "ask": {
+   "call": "run_now",
+   "id": 631,
+   "ws": "acme",
+   "name": "read-a-link",
+   "act": "0123456789abcdef",
+   "words": "https://example.com/release-notes",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gcnVuCndzIGFjbWUKaXRlbSBvd24gcmVhZC1hLWxpbmsKc2VlbiBiZTBlZGMzMGMzNzk4MGIwYzFkYmU1NTc1MjJmNzg3MTk4YTY5OWFjNjI0NjJhZWM5NjFmMzgwYjI4YWRmYjEzCnRleHQgNGJjYTU2MDg4YjBkZGNhZGNiNTRkNDhlOTZhMzA4MjMzNmJjNzI3ZjM5MzI0ODg2ZTliMmYzOTdmNDZhZTliNAptYWMgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUFjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gKcGhvbmUgcDAxMjM0NTY3ODkKYXQgMTc5ODYxMjIwMDAwMApuIDAxMjM0NTY3ODlhYmNkZWYK",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 631,
+   "ok": {
+    "is": "in",
+    "run": {
+     "run": "1798612200000-n0www",
+     "ws": "acme",
+     "name": "read-a-link",
+     "every": false,
+     "kind": "agent",
+     "state": "running",
+     "also": "working",
+     "at": 1798612201200,
+     "took": null,
+     "why": "Started by hand on a phone",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    }
+   }
+  }
+ },
+ "run_one.agent-ended": {
+  "ask": {
+   "call": "run_one",
+   "id": 620,
+   "ws": "acme",
+   "run": "1798594200000-k3v0q",
+   "follow": true
+  },
+  "answer": {
+   "re": 620,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798594200000-k3v0q",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "done",
+     "also": "finished, closed",
+     "at": 1798594200000,
+     "took": 184000,
+     "why": "The 09:00 schedule",
+     "said": "Two of five need docs: #41 and #44. I wrote a card for each.",
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": true,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": {
+     "conv": "claude:7d0c1c1e-5b1f-4a53-9d33-0f5f0a1b2c3d"
+    },
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.agent-no-conversation": {
+  "ask": {
+   "call": "run_one",
+   "id": 621,
+   "ws": "acme",
+   "run": "1798504200000-x1aaa",
+   "follow": true
+  },
+  "answer": {
+   "re": 621,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798504200000-x1aaa",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "closed",
+     "also": "closed",
+     "at": 1798504200000,
+     "took": null,
+     "why": "The 09:00 schedule",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": null,
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.agent-there": {
+  "ask": {
+   "call": "run_one",
+   "id": 619,
+   "ws": "acme",
+   "run": "1798611660000-a1aaa",
+   "follow": true
+  },
+  "answer": {
+   "re": 619,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798611660000-a1aaa",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "asks",
+     "also": "needs you",
+     "at": 1798611660000,
+     "took": null,
+     "why": "The 09:00 schedule",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": {
+     "session": "t31",
+     "made": 1798611660000
+    },
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.can-cancel": {
+  "ask": {
+   "call": "run_one",
+   "id": 668,
+   "ws": "acme",
+   "run": "1798612140000-q1aaa"
+  },
+  "answer": {
+   "re": 668,
+   "ok": {
+    "state": "here",
+    "n": 92,
+    "run": {
+     "run": "1798612140000-q1aaa",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "queued",
+     "also": "queued",
+     "at": 1798612140000,
+     "took": null,
+     "why": "The 09:00 schedule",
+     "said": null,
+     "note": "Waiting for a parallel slot (2 of 2 busy)",
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": true,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": null,
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.can-stop": {
+  "ask": {
+   "call": "run_one",
+   "id": 667,
+   "ws": "acme",
+   "run": "1798611660000-a1aaa"
+  },
+  "answer": {
+   "re": 667,
+   "ok": {
+    "state": "here",
+    "n": 91,
+    "run": {
+     "run": "1798611660000-a1aaa",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "asks",
+     "also": "needs you",
+     "at": 1798611660000,
+     "took": null,
+     "why": "The 09:00 schedule",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": {
+      "session": "t31",
+      "made": 1798611660000
+     },
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": {
+     "session": "t31",
+     "made": 1798611660000
+    },
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.cannot-stop": {
+  "ask": {
+   "call": "run_one",
+   "id": 669,
+   "ws": "acme",
+   "run": "1798612140000-r2aaa"
+  },
+  "answer": {
+   "re": 669,
+   "ok": {
+    "state": "here",
+    "n": 93,
+    "run": {
+     "run": "1798612140000-r2aaa",
+     "ws": "acme",
+     "name": "backup",
+     "every": false,
+     "kind": "script",
+     "state": "running",
+     "also": "running",
+     "at": 1798612140000,
+     "took": null,
+     "why": "The 02:00 schedule",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": 1798612260000
+    },
+    "folder": "app",
+    "opens": null,
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.check": {
+  "ask": {
+   "call": "run_one",
+   "id": 626,
+   "ws": "acme",
+   "run": "1798540200000-c1aaa",
+   "follow": true
+  },
+  "answer": {
+   "re": 626,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798540200000-c1aaa",
+     "ws": "acme",
+     "name": "daily-review",
+     "every": false,
+     "kind": "agent",
+     "state": "check",
+     "also": "check failed",
+     "at": 1798540200000,
+     "took": null,
+     "why": "The 09:00 schedule",
+     "said": null,
+     "note": "Its check failed, 3 times in a row: exit 127, gh: command not found",
+     "times": 3,
+     "first": 1798453800000,
+     "code": null,
+     "fresh": true,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": null,
+    "out": null,
+    "check": {
+     "line": "gh pr list --search 'merged:>=yesterday'",
+     "said": "gh: command not found"
+    }
+   }
+  }
+ },
+ "run_one.gone": {
+  "ask": {
+   "call": "run_one",
+   "id": 627,
+   "ws": "acme",
+   "run": "1795372200000-zzzzz"
+  },
+  "answer": {
+   "re": 627,
+   "ok": {
+    "state": "gone"
+   }
+  }
+ },
+ "run_one.not-there": {
+  "ask": {
+   "call": "run_one",
+   "id": 628,
+   "ws": "kitchen",
+   "run": "1798594200000-k3v0q"
+  },
+  "answer": {
+   "re": 628,
+   "error": "not_there"
+  }
+ },
+ "run_one.script-long": {
+  "ask": {
+   "call": "run_one",
+   "id": 623,
+   "ws": "acme",
+   "run": "1798565400000-b2m8x",
+   "follow": true
+  },
+  "answer": {
+   "re": 623,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798565400000-b2m8x",
+     "ws": "acme",
+     "name": "backup",
+     "every": false,
+     "kind": "script",
+     "state": "failed",
+     "also": "exit 1",
+     "at": 1798565400000,
+     "took": 41000,
+     "why": "The 02:00 schedule",
+     "said": "rsync: connection refused",
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": 1,
+     "fresh": true,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": null,
+    "out": {
+     "text": "sending incremental file list\nshop/orders.csv\nAPI_TOKEN=••••••••••••••••••••\nrsync: connection refused\n--- stderr ---\nexit 1\n",
+     "bytes": 165,
+     "missing": {
+      "bytes": 1843200,
+      "lines": 20411
+     },
+     "hidden": 1
+    },
+    "check": null
+   }
+  }
+ },
+ "run_one.script-runs": {
+  "ask": {
+   "call": "run_one",
+   "id": 624,
+   "ws": "acme",
+   "run": "1798612140000-r2aaa",
+   "follow": true
+  },
+  "answer": {
+   "re": 624,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798612140000-r2aaa",
+     "ws": "acme",
+     "name": "backup",
+     "every": false,
+     "kind": "script",
+     "state": "running",
+     "also": "running",
+     "at": 1798612140000,
+     "took": null,
+     "why": "The 02:00 schedule",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": null,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": null,
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.script-silent": {
+  "ask": {
+   "call": "run_one",
+   "id": 625,
+   "ws": "acme",
+   "run": "1798590600000-n1aaa",
+   "follow": true
+  },
+  "answer": {
+   "re": 625,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798590600000-n1aaa",
+     "ws": "acme",
+     "name": "backup",
+     "every": false,
+     "kind": "script",
+     "state": "nothing",
+     "also": "nothing to do",
+     "at": 1798590600000,
+     "took": 41000,
+     "why": "The 02:00 schedule",
+     "said": null,
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": 0,
+     "fresh": false,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": null,
+    "out": null,
+    "check": null
+   }
+  }
+ },
+ "run_one.script": {
+  "ask": {
+   "call": "run_one",
+   "id": 622,
+   "ws": "acme",
+   "run": "1798565400000-b2m8x",
+   "follow": true
+  },
+  "answer": {
+   "re": 622,
+   "ok": {
+    "state": "here",
+    "n": 90,
+    "run": {
+     "run": "1798565400000-b2m8x",
+     "ws": "acme",
+     "name": "backup",
+     "every": false,
+     "kind": "script",
+     "state": "failed",
+     "also": "exit 1",
+     "at": 1798565400000,
+     "took": 41000,
+     "why": "The 02:00 schedule",
+     "said": "rsync: connection refused",
+     "note": null,
+     "times": 1,
+     "first": null,
+     "code": 1,
+     "fresh": true,
+     "stop": null,
+     "cancel": false,
+     "ends": null
+    },
+    "folder": "app",
+    "opens": null,
+    "out": {
+     "text": "sending incremental file list\nshop/orders.csv\nAPI_TOKEN=••••••••••••••••••••\nrsync: connection refused\n--- stderr ---\nexit 1\n",
+     "bytes": 165,
+     "missing": null,
+     "hidden": 1
+    },
+    "check": null
+   }
+  }
+ },
+ "runs.empty": {
+  "ask": {
+   "call": "runs",
+   "id": 615,
+   "ws": "garden"
+  },
+  "answer": {
+   "re": 615,
+   "ok": {
+    "n": 88,
+    "at": 1798612200000,
+    "count": 0,
+    "fresh": 0,
+    "list": [],
+    "more": false,
+    "kept": {
+     "each": 25,
+     "all": 500
+    }
+   }
+  }
+ },
+ "runs.first-page": {
+  "ask": {
+   "call": "runs",
+   "id": 612,
+   "most": 5
+  },
+  "answer": {
+   "re": 612,
+   "ok": {
+    "n": 88,
+    "at": 1798612200000,
+    "count": 16,
+    "fresh": 8,
+    "list": [
+     {
+      "run": "1798612140000-q1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "queued",
+      "also": "queued",
+      "at": 1798612140000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": "Waiting for a parallel slot (2 of 2 busy)",
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798612080000-r1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "running",
+      "also": "working",
+      "at": 1798612080000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798612140000-r2aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "running",
+      "also": "running",
+      "at": 1798612140000,
+      "took": null,
+      "why": "The 02:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798611660000-a1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "asks",
+      "also": "needs you",
+      "at": 1798611660000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798594200000-k3v0q",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "done",
+      "also": "finished, closed",
+      "at": 1798594200000,
+      "took": 184000,
+      "why": "The 09:00 schedule",
+      "said": "Two of five need docs: #41 and #44. I wrote a card for each.",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     }
+    ],
+    "more": true,
+    "kept": {
+     "each": 25,
+     "all": 500
+    }
+   }
+  }
+ },
+ "runs.next-page": {
+  "ask": {
+   "call": "runs",
+   "id": 613,
+   "most": 5,
+   "before": "1798594200000-k3v0q"
+  },
+  "answer": {
+   "re": 613,
+   "ok": {
+    "n": 88,
+    "at": 1798612200000,
+    "count": 16,
+    "fresh": 8,
+    "list": [
+     {
+      "run": "1798590600000-n1aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "nothing",
+      "also": "nothing to do",
+      "at": 1798590600000,
+      "took": 41000,
+      "why": "The 02:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": 0,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798565400000-b2m8x",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "failed",
+      "also": "exit 1",
+      "at": 1798565400000,
+      "took": 41000,
+      "why": "The 02:00 schedule",
+      "said": "rsync: connection refused",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": 1,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798561800000-t1aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "timeout",
+      "also": "timed out",
+      "at": 1798561800000,
+      "took": 120000,
+      "why": "The 02:00 schedule",
+      "said": "Stopped after 2 min timeout.",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798540200000-c1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "check",
+      "also": "check failed",
+      "at": 1798540200000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": "Its check failed, 3 times in a row: exit 127, gh: command not found",
+      "times": 3,
+      "first": 1798453800000,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798507800000-u1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "unsaid",
+      "also": "no outcome",
+      "at": 1798507800000,
+      "took": 184000,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     }
+    ],
+    "more": true,
+    "kept": {
+     "each": 25,
+     "all": 500
+    }
+   }
+  }
+ },
+ "runs.not-there": {
+  "ask": {
+   "call": "runs",
+   "id": 617,
+   "ws": "kitchen"
+  },
+  "answer": {
+   "re": 617,
+   "error": "not_there"
+  }
+ },
+ "runs.off": {
+  "ask": {
+   "call": "runs",
+   "id": 616
+  },
+  "answer": {
+   "re": 616,
+   "ok": {
+    "off": "automations"
+   }
+  }
+ },
+ "runs.one-automation": {
+  "ask": {
+   "call": "runs",
+   "id": 614,
+   "ws": "acme",
+   "name": "backup"
+  },
+  "answer": {
+   "re": 614,
+   "ok": {
+    "n": 88,
+    "at": 1798612200000,
+    "count": 3,
+    "fresh": 2,
+    "list": [
+     {
+      "run": "1798590600000-n1aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "nothing",
+      "also": "nothing to do",
+      "at": 1798590600000,
+      "took": 41000,
+      "why": "The 02:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": 0,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798565400000-b2m8x",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "failed",
+      "also": "exit 1",
+      "at": 1798565400000,
+      "took": 41000,
+      "why": "The 02:00 schedule",
+      "said": "rsync: connection refused",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": 1,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798561800000-t1aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "timeout",
+      "also": "timed out",
+      "at": 1798561800000,
+      "took": 120000,
+      "why": "The 02:00 schedule",
+      "said": "Stopped after 2 min timeout.",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     }
+    ],
+    "more": false,
+    "kept": {
+     "each": 25,
+     "all": 500
+    }
+   }
+  }
+ },
+ "runs.usual": {
+  "ask": {
+   "call": "runs",
+   "id": 611,
+   "follow": true
+  },
+  "answer": {
+   "re": 611,
+   "ok": {
+    "n": 88,
+    "at": 1798612200000,
+    "count": 16,
+    "fresh": 8,
+    "list": [
+     {
+      "run": "1798612140000-q1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "queued",
+      "also": "queued",
+      "at": 1798612140000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": "Waiting for a parallel slot (2 of 2 busy)",
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798612080000-r1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "running",
+      "also": "working",
+      "at": 1798612080000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798612140000-r2aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "running",
+      "also": "running",
+      "at": 1798612140000,
+      "took": null,
+      "why": "The 02:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798611660000-a1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "asks",
+      "also": "needs you",
+      "at": 1798611660000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798594200000-k3v0q",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "done",
+      "also": "finished, closed",
+      "at": 1798594200000,
+      "took": 184000,
+      "why": "The 09:00 schedule",
+      "said": "Two of five need docs: #41 and #44. I wrote a card for each.",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798590600000-n1aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "nothing",
+      "also": "nothing to do",
+      "at": 1798590600000,
+      "took": 41000,
+      "why": "The 02:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": 0,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798565400000-b2m8x",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "failed",
+      "also": "exit 1",
+      "at": 1798565400000,
+      "took": 41000,
+      "why": "The 02:00 schedule",
+      "said": "rsync: connection refused",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": 1,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798561800000-t1aaa",
+      "ws": "acme",
+      "name": "backup",
+      "every": false,
+      "kind": "script",
+      "state": "timeout",
+      "also": "timed out",
+      "at": 1798561800000,
+      "took": 120000,
+      "why": "The 02:00 schedule",
+      "said": "Stopped after 2 min timeout.",
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798540200000-c1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "check",
+      "also": "check failed",
+      "at": 1798540200000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": "Its check failed, 3 times in a row: exit 127, gh: command not found",
+      "times": 3,
+      "first": 1798453800000,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798507800000-u1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "unsaid",
+      "also": "no outcome",
+      "at": 1798507800000,
+      "took": 184000,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798504200000-x1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "closed",
+      "also": "closed",
+      "at": 1798504200000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": null,
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798500600000-h1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "quiet",
+      "also": "quiet",
+      "at": 1798500600000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": "Its check printed nothing, 12 times in a row, so no agent started",
+      "times": 12,
+      "first": 1798457400000,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798497000000-s1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "skipped",
+      "also": "skipped",
+      "at": 1798497000000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": "Its last run was still working.",
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": false,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798493400000-w1aaa",
+      "ws": "acme",
+      "name": "clean-up",
+      "every": false,
+      "kind": "script",
+      "state": "waiting",
+      "also": "waiting",
+      "at": 1798493400000,
+      "took": null,
+      "why": "The 07:00 schedule",
+      "said": null,
+      "note": "Its script hasn't been allowed, so it didn't start",
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798489800000-g1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "signin",
+      "also": "needs sign-in",
+      "at": 1798489800000,
+      "took": null,
+      "why": "The 09:00 schedule",
+      "said": null,
+      "note": "Claude's account Work is signed out. Sign in again in Settings > Accounts on this Mac.",
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     },
+     {
+      "run": "1798486200000-m1aaa",
+      "ws": "acme",
+      "name": "daily-review",
+      "every": false,
+      "kind": "agent",
+      "state": "missed",
+      "also": "missed",
+      "at": 1798486200000,
+      "took": null,
+      "why": "Missed Mon 09:00 while Herdr's runner wasn't running",
+      "said": null,
+      "note": "Over 12 hours ago, so it didn't run late. Run now runs it",
+      "times": 1,
+      "first": null,
+      "code": null,
+      "fresh": true,
+      "stop": null,
+      "cancel": false,
+      "ends": null
+     }
+    ],
+    "more": false,
+    "kept": {
+     "each": 25,
+     "all": 500
+    }
+   }
+  }
+ },
+ "runs_seen.usual": {
+  "ask": {
+   "call": "runs_seen",
+   "id": 618,
+   "upto": 1798612200000
+  },
+  "answer": {
+   "re": 618,
+   "ok": true
+  }
+ }
+}

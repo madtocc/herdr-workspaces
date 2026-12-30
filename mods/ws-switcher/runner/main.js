@@ -203,7 +203,7 @@ async function main() {
   await refresh(true).catch((e) => log("herdr-core:", said(e)));
   await readFeatures();
   runner = new Runner({
-    presetsFor, presetLaunch, withTask, claim() {}, open, tidy, close, idleSpaces, idleRead: docAt, closeSpace, windowOpen, away: "while Herdr's runner wasn't running",
+    by: () => ({ pid: process.pid }), presetsFor, presetLaunch, withTask, claim() {}, open, tidy, close, idleSpaces, idleRead: docAt, closeSpace, windowOpen, away: "while Herdr's runner wasn't running",
     featureOn: (k) => features.on(k), automationSetting: (k) => automationSetting(settings, k), startWhy: "Herdr's background runner started",
     pullEnded: (key) => prs?.soon(key), // Merge… in the window saw it merged or closed: its cards are read now
     // Vault's folder as herdr-ws-secret finds it (HERDR_VAULT_DIR, else ~/.herdr/vault): meta.json, for secret_env.

@@ -44,7 +44,7 @@ export class AlertItems {
     };
     const run = (x) => {
       const is = FAILED.includes(x.status) ? "failed" : ASKS.includes(x.status) ? "asks" : null;
-      return is ? item("runs", "run", is, { ...x, title: x.name }, { ...this.ofRun(x), to: { kind: "needs" }, ...(x.thing && anew(x.ws, x.thing)) }) : null;
+      return is ? item("runs", "run", is, { ...x, title: x.name }, { ...this.ofRun(x), to: x.status === "waiting" ? { kind: "allow", ws: x.ws, name: x.name } : x.runId ? { kind: "run", ws: x.ws, run: x.runId } : { kind: "needs" }, ...(x.thing && anew(x.ws, x.thing)) }) : null;
     };
     for (const x of waits) {
       if (x.kind === "agent" && this.isEarly(x, now)) early = Math.min(early ?? Infinity, x.made + EARLY);
