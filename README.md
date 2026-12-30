@@ -538,6 +538,16 @@ stop it accepting or checking in your name; and Maps hasn't drawn a real
 workspace's map with an agent yet. While it's off,
 nothing of Specs shows or runs, and agents are told nothing about it.
 
+**Listen to a spec** (macOS, also experimental, its own switch in Settings >
+Experimental): a proposed or accepted spec's page has **Listen**, which makes an
+episode of a few minutes in two voices, one explaining the spec and one asking
+what a doubtful reviewer would. One agent writes the script, a second checks it
+against the spec, and the line says which step it's at. **Play** opens the episode
+in your Mac's player, and **Read script** shows the words. Nothing is made and
+nothing is sent until you press it; beside the button stands where the script
+goes. The voices are made today in Brave, on Google AI Studio with your own
+account, by an agent that needs Claude in Chrome.
+
 Once it's on, it's still off until you turn it on for a workspace: the workspace
 menu (the gear) has **Turn Specs on for Acme…** (and Views lists it as "Off for Acme"), which
 offers **Turn on for Acme**, which adds a `decisions` block to the
@@ -946,7 +956,7 @@ ours at the end, after Privacy:
 - **Experimental**: features that are new, or lean on things other programs don't
   promise to keep the same, each off until you turn it on and saying why it's
   experimental: wiping Antigravity conversations from the Agents list's menu,
-  Specs, and Phone (macOS).
+  Specs, Phone (macOS) and Listen to a spec (macOS).
   They're kept in `~/.herdr/settings.jsonc`, each with what it does in a comment
   above it.
 
@@ -1570,6 +1580,14 @@ messages (`sets.jsonl`, `changed.jsonl`): move it to the Trash yourself. **Befor
 `herdr-ws-phone --uninstall`**: without it that program and the lines stay, and your phones go on
 getting in with no page to see or remove them. **Before you go back to an older version, run
 `herdr-ws-phone home off`**: an older one doesn't know your home network's range in those lines and leaves it open.
+
+Listen to a spec, once you press it (macOS, off until you turn it on), starts
+Claude three times without a window: one writes the script, one compares it with
+the spec, one drives your Brave through Claude in Chrome. That last one opens
+aistudio.google.com in a tab of its own, sends the script there on your Google
+account, has the page save the sound in `~/Downloads` as `Generated Audio <date> -
+<time>.wav` and closes the tab; the sound is made small and kept in
+`~/.herdr/listen/` with the script, and that file goes from Downloads to the Trash.
 
 The launcher reads `meta.json` and `~/.herdr/settings.jsonc` when it starts an agent
 in a workspace, to list that workspace's secrets by name, note and rules in its

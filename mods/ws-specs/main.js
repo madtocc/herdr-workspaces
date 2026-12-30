@@ -31,6 +31,10 @@
 // as herdr-ws-spec status reads it, each choice written at once with herdr-ws-spec set (spec
 // herdr/specs-gear). Esc, the gear again or a press on a row puts back what was there.
 //
+// Listen (the "listen" experiment, macOS): a line under a proposed or accepted spec's head that makes a two-voice
+// episode of it and opens it in the Mac's player. herdr-ws-listen does the work (listenfacts.js): asked when a spec is
+// shown, after a press, and every 2 s while the episode is being made. The script stays in memory, never in shared state.
+//
 // Off: the "specs" experiment (Settings > Experimental) is the master (the view isn't offered at all); a workspace
 // without a "decisions" block shows the screen that turns it on (state 18, 28), which counts the
 // decision files already in the repos once when it opens (status --count), and reads nothing
@@ -82,11 +86,13 @@ import { gearTitle, gearLine, acceptLine, styleRow, stylePress, styleError, styl
 import { agentRowLines } from "./pickfacts.js";
 import { roundView, takeRecommendations, withPick, keptPicks, answerArgs, questionKey, openRows as roundRows, agentEnded, agentThereFrom, changePicks, unchangedPicks, saveArgs, answeredNumbers } from "./viewfacts.js";
 import { buildRowLines } from "./buildfacts.js";
+import { LISTEN_EVERY, listenOn, listenShows, listenArgs, listenBusy, listenRead, listenLine, turnsOf } from "./listenfacts.js";
 import { specsDraw, detailDraw, SPECS_CEILING } from "./speclistfacts.js";
 import { moreLine, earlierLine, pressMore, pressEarlier, drawnOf } from "./longlistfacts.js";
 import { mapsOf, mapKey, mapRow, mapGroupsOf, firstMap, mapSub, componentRows, componentsRight, drillRows, engineState, engineNote, engineError, openAnswer, makeMapPlan, updateMapPlan, mapBranch, mapStem, visualState, visualBranch } from "./mapviewfacts.js";
 
 const bin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-spec`;
+const listenBin = () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-listen`;
 const workspacesDir = () => `${home()}/.herdr/workspaces`;
 const defOf = (id) => (shared("workspaces.defs") ?? []).find((d) => d.id === id) ?? null;
 // Specs answers to its experiment (Settings > Experimental, off unless true); nothing known yet is on.
@@ -145,6 +151,7 @@ export default class Specs extends View {
     // The floating editors it opens (openFile()): this copy's own id for their close stamp, and the last one seen.
     this.floatOwner = `specs-${Math.random().toString(36).slice(2, 10)}`;
     this.floatSeen = stampsStart(shared(FLOAT_STAMPS));
+    this.listening = null;   // { verb: "show" | "start", key }: the herdr-ws-listen command running
     this.reset();
     if (checking()) return;
     if (this.showing && !this.beside) this.load(cx, { scan: true });
@@ -252,6 +259,12 @@ export default class Specs extends View {
     this.engine = null;      // map engine status' answer (Archify: for every workspace, read again per workspace)
     this.engineAt = 0;       // when it was last read
     this.engineErr = null;   // Install Archify's failure, in words (the setup screen's Try again, the gear's row)
+    this.episodes = {};      // spec key -> herdr-ws-listen's last answer (its script with it)
+    this.listenShown = null; // the spec key whose Listen line is on the screen
+    this.listenDue = false;  // that line's answer is to be asked
+    this.listenAt = 0;       // when a command last started
+    this.listenWant = null;  // { key, id, ws }: Listen pressed, its start not run yet
+    this.listenOpen = new Set(); // spec keys whose script is open
     this.gen = (this.gen ?? 0) + 1;
     this.query?.set_value("");
   }
@@ -275,6 +288,7 @@ export default class Specs extends View {
     this.showing = showing;
     const ws = this.follow ? shared("workspaces.active") ?? null : this.workspace;
     if (ws !== this.workspace) { this.workspace = ws; this.reset(); if (showing) this.load(cx, { scan: true }); cx.notify(); return; }
+    this.listenLook(cx); // also when not shown: its line is asked again on coming back
     if (!showing || !this.workspace) return;
     // The tab bar's × (viewclose.js), full size only.
     const closeAsk = this.follow ? closeAskFor("specs", this.closeSeen) : null;
@@ -533,6 +547,7 @@ export default class Specs extends View {
       this.dropNotes(Object.keys(this.noteIns).filter((k) => k.startsWith(`${s.id}|`) && !live.has(k)), cx);
       for (const q of rows) if (!q.answer && !q.options.length) this.noteIn(s, q);
     }
+    this.listenLook(cx); // with the page, not a tick later
     if (goneQuotes(r.json).length) await this.loadDocs(cx, gen);
     if (s.group === "branch" && s.branch) await this.fetchPr({ id: s.id, branch: s.branch, worktree: s.worktree ?? specWorktree(s), repo: s.repo });
     this.noteChange();
@@ -645,7 +660,9 @@ export default class Specs extends View {
       const show = sp ? this.specShows[specKey(sp)] : null;
       sig = `s:${specSig(sp, show, { agentThere: this.agentThere(sp), pr: sp?.id ? this.prs[sp.id] : null, build: sp ? this.specBuildCtx(sp) : null, changing: sp ? this.isChanging(sp, show) : false, putBackError: sp ? this.refusalOf(sp) : null })}|${handSig(show)}`
         // Its Visual changes buttons follow the diagrams, Archify's state and the last Open's answer.
-        + `|${sp ? JSON.stringify([(sp.diagrams ?? []).map((d) => [d.name, d.branch ?? ""]), engineState(this.engine, { busy: this.busy === "install" }).state, Object.entries(this.diagramMsg).filter(([k, v]) => v && k.startsWith(`${specKey(sp)}|`))]) : ""}`;
+        + `|${sp ? JSON.stringify([(sp.diagrams ?? []).map((d) => [d.name, d.branch ?? ""]), engineState(this.engine, { busy: this.busy === "install" }).state, Object.entries(this.diagramMsg).filter(([k, v]) => v && k.startsWith(`${specKey(sp)}|`))]) : ""}`
+        // The Listen line: what it offers, and its script open, move what's under it. A step doesn't.
+        + `|${sp ? this.listenSig(specKey(sp)) : ""}`;
     } else if (this.tab === "maps") {
       // A map's head and strip follow Archify's state and the last Open's answer.
       const m = this.selectedMap();
@@ -1067,6 +1084,7 @@ export default class Specs extends View {
     this.shows = {};
     this.specShows = {};
     this.extra = {};
+    this.listenShown = null;
     for (const k of Object.keys(this.prs)) this.prs[k].readAt = 0;
     this.load(cx, { scan: true });
   }
@@ -1873,6 +1891,125 @@ export default class Specs extends View {
     });
   }
 
+  // --- Listen ---
+
+  // The spec whose page is shown and has a Listen line, or null.
+  listenSpec() {
+    if (this.beside || !this.showing || this.tab !== "specs" || this.gear || !this.status?.on || !featureOn("specs")) return null;
+    if (!listenOn(shared("workspaces.settings"), window()?.platform)) return null;
+    const s = this.selectedSpec();
+    return s && listenShows(s) ? s : null;
+  }
+
+  // Runs what's due, one command at a time: a pressed start, else show when a spec has just been shown, and every 2 s
+  // the window is seen while its episode is being made.
+  listenLook(cx) {
+    const s = this.listenSpec(), key = s ? specKey(s) : null;
+    if (key !== this.listenShown) { this.listenShown = key; this.listenDue = Boolean(key); cx.notify(); }
+    if (this.listening) return;
+    const want = this.listenWant;
+    if (want) { this.listenWant = null; this.askListen("start", want, cx); return; }
+    if (!key || window()?.visible === false) return;
+    if (this.listenDue || (listenBusy(this.episodes[key]) && Date.now() - this.listenAt >= LISTEN_EVERY)) this.askListen("show", { key, id: s.id, ws: this.workspace }, cx);
+  }
+
+  askListen(verb, { key, id, ws }, cx) {
+    const gen = this.gen;
+    this.listening = { verb, key };
+    this.listenDue = false;
+    this.listenAt = Date.now();
+    cx.spawn(async (cx) => {
+      const r = await exec(listenBin(), listenArgs(verb, id, ws), { timeout: 60000 }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
+      this.listening = null;
+      const now = this.listenSpec();
+      // An answer for a spec no longer shown is dropped: it's asked again when that one is.
+      if (gen === this.gen && now && specKey(now) === key) {
+        const { answer, error } = listenRead(r);
+        if (answer) { this.episodes[key] = answer; this.noteChange(); }
+        // A read that failed keeps the last answer. A refused start says why, then the line is read again.
+        else if (verb === "start") { this.error = error; this.listenDue = true; }
+        cx.notify();
+      }
+      this.listenLook(cx);
+    });
+  }
+
+  // A start for this spec is running, or waits for the command that is.
+  starting(key) { return this.listenWant?.key === key || (this.listening?.verb === "start" && this.listening.key === key); }
+
+  listenStart(s, cx) {
+    if (this.starting(specKey(s))) return;
+    this.listenWant = { key: specKey(s), id: s.id, ws: this.workspace };
+    this.listenLook(cx);
+    cx.notify();
+  }
+
+  // The episode in the Mac's own player.
+  listenPlay(file, cx) {
+    cx.spawn(async (cx) => {
+      const r = await exec("open", [file], { timeout: 20000 }).catch((e) => ({ code: 1, stderr: message(e) }));
+      if (r.code === 0) return;
+      this.error = `Couldn't play the episode: ${String(r.stderr ?? "").trim() || `open stopped (exit ${r.code})`}`;
+      this.listenDue = true;
+      cx.notify();
+    });
+  }
+
+  listenScript(key, cx) {
+    if (!this.listenOpen.delete(key)) this.listenOpen.add(key);
+    this.noteChange();
+    cx.notify();
+  }
+
+  listenSig(key) {
+    const a = this.listenShown === key ? this.episodes[key] : null;
+    return a ? `${listenBusy(a) ? "made" : a.state},${this.listenOpen.has(key)}` : "";
+  }
+
+  // The line under the head, and the script under it while it's open. Nothing until the command has answered once.
+  listenRows(t, s, key) {
+    const shown = this.listenSpec(), a = this.episodes[key];
+    if (!a || !shown || specKey(shown) !== key) return [];
+    const line = listenLine(a);
+    const B = (id, text, fn, o) => this.button(t, `specs-listen-${id}-${key}`, text, this.guarded(fn), o);
+    // A button that starts it: … while its command is on the way, as the head's do.
+    const starting = this.starting(key);
+    const start = (id, text, o = {}) => B(id, starting ? `${text}…` : text, (cx) => this.listenStart(s, cx), { ...o, act: true, widths: [text, `${text}…`] });
+    const open = this.listenOpen.has(key) && line.script;
+    const script = () => B("script", open ? "Hide script" : "Read script", (cx) => this.listenScript(key, cx), { quiet: true, widths: ["Read script", "Hide script"] });
+    const words = () => div().flex_1().min_w(0).text_size(12.5).line_height("14px");
+    const out = [];
+    if (line.listen) out.push(start("start", "Listen", { icon: "mods/ws-specs/listen.svg" }), words().text_color(t.muted).child(line.text));
+    else if (line.step) out.push(
+      h_flex().w(58).gap(3).flex_none().children([1, 2, 3].map((n) => {
+        const bar = div().flex_1().h(4).rounded(2).bg(n < line.step ? t.muted : n === line.step ? t.accent : t.input);
+        return n === line.step ? bar.loop("opacity", { from: 0.4, to: 1, period: 1500 }) : bar;
+      })),
+      h_flex().flex_1().min_w(0).gap(5).text_size(12.5).child(div().min_w(0).truncate().child(line.text)).child(div().flex_none().text_color(t.muted).child(line.of)));
+    else if (line.play) out.push(
+      B("play", "Play", (cx) => this.listenPlay(a.file, cx), { icon: "mods/ws-specs/play.svg", off: !a.file }),
+      h_flex().flex_1().min_w(0).gap(5).text_size(12.5)
+        .when(Boolean(line.length), (el) => el.child(div().flex_none().font_medium().child(line.length)))
+        .when(Boolean(line.made), (el) => el.child(div().min_w(0).truncate().text_color(t.muted).child(line.length ? `· ${line.made}` : line.made)))
+        .when(Boolean(line.note), (el) => el.child(div().id(`specs-listen-note-${key}`).flex_1().min_w(0).truncate().text_color(t.working).tooltip(line.note).child(`· ${line.note}`))),
+      ...(line.script ? [script()] : []));
+    else if (line.title) out.push(
+      v_flex().id(`specs-listen-why-${key}`).flex_1().min_w(0).gap(1).when(Boolean(line.tip), (el) => el.tooltip(line.tip))
+        .child(div().text_size(12.5).line_height("17px").font_medium().text_color(t.working).child(line.title))
+        .when(Boolean(line.under), (el) => el.child(div().text_size(12).line_height("16px").text_color(t.muted).child(line.under))),
+      ...(line.script ? [script()] : []), start("again", line.again));
+    else out.push(words().text_color(t.muted).child(line.text));
+    // Unpinned, nothing draws a line between the head and this one.
+    const top = !this.roomToPin();
+    const rows = [h_flex().id(`specs-listen-${key}`).flex_none().min_h(43).py(7).gap(10).items_center().border_b(1).border_color(t.border)
+      .when(top, (el) => el.mt(14).border_t(1)).when(this.dw > 0, (el) => el.w(this.dw)).children(out)];
+    if (open) rows.push(v_flex().flex_none().pt(12).pb(3).border_b(1).border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw))
+      .children(turnsOf(a).map((turn) => h_flex().flex_none().gap(12).pb(9).items_start()
+        .child(div().w(62).flex_none().text_size(12).line_height("19px").text_color(t.dim).child(String(turn.who ?? "")))
+        .child(div().flex_1().min_w(0).max_w(560).text_size(13).line_height("19px").child(turn.text)))));
+    return rows;
+  }
+
   // --- drawing ---
 
   render(cx) {
@@ -1942,7 +2079,7 @@ export default class Specs extends View {
   // workspace.jsonc doesn't parse, as every write is refused then (the view stays on with what it last read).
   // dot: a status (working, blocked, done, idle) drawn as the 7px dot an agent's row has, before the text.
   // widths: every label it can show, laid out unseen so it keeps the widest (a label that changes never moves its neighbour).
-  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null, act = false, dot = null, widths = null } = {}) {
+  button(t, id, text, action, { solid = false, quiet = false, tip = null, off = false, tone = null, act = false, dot = null, widths = null, icon = null } = {}) {
     if (act && this.frozen()) { off = true; tip = "Fix workspace.jsonc first: it has a mistake"; }
     const el = h_flex().id(id).h(28).px(11).gap(6).flex_none().items_center().rounded(7).text_size(12)
       .when(!off, (el) => el.cursor_pointer())
@@ -1953,11 +2090,12 @@ export default class Specs extends View {
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .on_click((_e, cx) => { if (!off) action(cx); })
       .when(Boolean(dot), (el) => el.child(div().size(7).flex_none().rounded_full().bg(t[dot] ?? t.unknown ?? t.dim)))
+      .when(Boolean(icon), (el) => el.child(svg(icon).size(12).flex_none().text_color(t.foreground)))
       .when(!widths?.length, (el) => el.child(text))
       .when(Boolean(widths?.length), (el) => el.justify_center().child(v_flex().items_center().child(div().child(text))
         .children(widths.filter((w) => w !== text).map((w) => div().h(0).overflow_hidden().invisible().child(w)))));
     const widest = [text, ...(widths ?? [])].reduce((a, w) => Math.max(a, String(w).length), 0);
-    el.estW = 24 + Math.ceil(widest * 7) + (dot ? 13 : 0); // its rough width, for strip() and head()
+    el.estW = 24 + Math.ceil(widest * 7) + (dot ? 13 : 0) + (icon ? 18 : 0); // its rough width, for strip() and head()
     return el;
   }
 
@@ -2624,6 +2762,7 @@ export default class Specs extends View {
     out.push(this.head(t, s.title || key, specSub(s, { ...ctx, from: show?.from }), head.map(btn)));
     out.pinned = out.length; // the head (the last thing before this) stays put; the strips above it scroll (detailPane)
     if (s.group === "unreadable") { out.push(div().pt(12).child(this.quiet(t, "Every other spec is read as usual."))); return out; }
+    out.push(...this.listenRows(t, s, key));
     if (!show) { out.push(div().pt(14).child(this.quiet(t, "Reading…"))); return out; }
 
     // What was answered and where it went (the told line), and the card Add to board made or filled (state 30).

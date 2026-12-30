@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// herdr-ws-listen: a spec as a spoken episode, for the Specs view (../listen/make.js says how). Specs runs it by its
+// folder; it isn't linked for typing, since an episode is made on a press and never by itself.
+import { main } from "../listen/make.js";
+await main(process.argv.slice(2));
