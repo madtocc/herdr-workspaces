@@ -8,7 +8,7 @@ export const LISTEN_EVERY = 2000; // the command asked again while an episode is
 const MADE = ["writing", "checking", "voices"]; // the three steps, in order
 const STATES = ["none", "waiting", ...MADE, "stopping", "ready", "wrong", "failed"];
 const STEP_WORDS = { writing: "Writing the script", checking: "A second agent checks it against the spec", voices: "Making the voices" };
-export const OLD = "the spec changed after this was made";
+export const OLD = "The spec changed after this was made";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // The specs that have the line: proposed and accepted ones, whichever group they're in.
@@ -83,7 +83,7 @@ export function listenLine(a, { now = Date.now() } = {}) {
   const step = MADE.indexOf(a.state) + 1;
   if (step) return { step, text: STEP_WORDS[a.state], of: `· ${step} of 3`, stop: true };
   if (a.state === "ready") return {
-    play: true, length: length(a.seconds), made: a.old ? OLD : madeAt(a.made_at, now), ...(a.note ? { note: String(a.note) } : {}), script,
+    play: true, length: length(a.seconds), made: madeAt(a.made_at, now), ...(a.note ? { note: String(a.note) } : {}), script,
     ...(a.old ? { old: true, about: String(a.about ?? "") } : {}), ...(a.remake ? { remake: ended(a.remake) } : {}), ...after,
   };
   return { ...ended(a), script, ...after };

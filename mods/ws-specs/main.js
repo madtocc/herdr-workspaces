@@ -2126,20 +2126,18 @@ export default class Specs extends View {
       if (player) out.push(...this.playerParts(t, s, key, a, sound, line.note), ...(line.script ? [script()] : []));
       else out.push(
         this.playButton(t, s, key, a, sound),
+        h_flex().flex_1().min_w(0).gap(5).text_size(12.5)
+          .when(Boolean(line.length), (el) => el.child(div().flex_none().font_medium().child(line.length)))
+          .when(Boolean(line.made), (el) => el.child(div().min_w(0).truncate().text_color(t.muted).child(line.length ? `· ${line.made}` : line.made)))
+          .when(Boolean(line.note), (el) => el.child(div().id(`specs-listen-note-${key}`).flex_1().min_w(0).truncate().text_color(t.working).tooltip(line.note).child(`· ${line.note}`))),
+        ...(line.script ? [script()] : []));
+      // What's wrong with a new one, or with this one's age, has a line of its own: beside the buttons a narrow page cuts it.
+      if (line.old) under.push([
         v_flex().flex_1().min_w(0).gap(1)
-          .child(h_flex().min_w(0).gap(5).text_size(12.5)
-            .when(Boolean(line.length), (el) => el.child(div().flex_none().font_medium().child(line.length)))
-            .when(Boolean(line.made), (el) => el.child(div().min_w(0).truncate().text_color(line.old ? t.working : t.muted).child(line.length ? `· ${line.made}` : line.made)))
-            .when(Boolean(line.note), (el) => el.child(div().id(`specs-listen-note-${key}`).flex_1().min_w(0).truncate().text_color(t.working).tooltip(line.note).child(`· ${line.note}`))))
-          .when(Boolean(line.old && !line.remake && line.about), (el) => el.child(muted(line.about))),
-        ...(line.script ? [script()] : []), ...(line.old && !line.remake ? [again()] : []));
-      // The player stays as it is, and what's wrong with a new one, or with this one's age, has a line of its own.
-      if (line.remake) under.push(why(line.remake), start("again", line.remake.again));
-      else if (line.old && player) under.push(
-        v_flex().flex_1().min_w(0).gap(1)
-          .child(div().text_size(12.5).line_height("17px").text_color(t.working).child(`${OLD[0].toUpperCase()}${OLD.slice(1)}`))
-          .when(Boolean(line.about), (el) => el.child(muted(line.about))),
-        again());
+          .child(div().text_size(12.5).line_height("17px").text_color(t.working).child(OLD))
+          .when(Boolean(line.about && !line.remake), (el) => el.child(muted(line.about))),
+        ...(line.remake ? [] : [again()])]);
+      if (line.remake) under.push([why(line.remake), start("again", line.remake.again)]);
     } else if (line.title) out.push(why(line), ...(line.script ? [script()] : []), start("again", line.again));
     else out.push(words().text_color(t.muted).child(line.text), ...(line.stop ? [stop()] : []));
     // Unpinned, nothing draws a line between the head and this one.
@@ -2147,7 +2145,7 @@ export default class Specs extends View {
     const row = (id, children) => h_flex().id(id).flex_none().min_h(43).py(7).items_center().border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw)).children(children);
     const extra = under.length || line.after;
     const rows = [row(`specs-listen-${key}`, out).gap(player ? 8 : 10).when(!extra, (el) => el.border_b(1)).when(top, (el) => el.mt(14).border_t(1))];
-    if (under.length) rows.push(row(`specs-listen-under-${key}`, under).gap(10).when(!line.after, (el) => el.border_b(1)));
+    under.forEach((parts, i) => rows.push(row(`specs-listen-under-${i}-${key}`, parts).gap(10).when(!line.after && i === under.length - 1, (el) => el.border_b(1))));
     if (line.after) rows.push(div().id(`specs-listen-after-${key}`).flex_none().pb(8).border_b(1).border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw)).child(muted(line.after)));
     if (open) rows.push(v_flex().flex_none().pt(12).pb(3).border_b(1).border_color(t.border).when(this.dw > 0, (el) => el.w(this.dw))
       .children(turnsOf(a).map((turn) => h_flex().flex_none().gap(12).pb(9).items_start()
