@@ -12,7 +12,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { METHODS, clean, mergeLabel, pickMethod, prRef, unpushedArgs } from "../mergefacts.js";
-import { LOOK_QUERY, PAGE_QUERY, listOf, listQuery, pageOf, pullOf, repoOf, reviewOf, whyNot } from "../prreadfacts.js";
+import { LOOK_QUERY, PAGE_QUERY, lastOf, linkOf, listOf, listQuery, pageOf, pullOf, repoOf, reviewOf, whyNot } from "../prreadfacts.js";
 import { prRef as cardRef, prUnits } from "../slicetable.js";
 import * as boxed from "./git.js";
 import { no } from "./homes.js";
@@ -110,7 +110,7 @@ export class Pulls {
     const shown = its.filter((r) => r.remote !== "upstream" || its.some((o) => o.remote === "origin" && o.host === r.host && now[o.key].parent === low(r.repo)));
     const cards = shown.some((r) => now[r.key].rows.length) ? await within(this.cards(ws), BESIDE, []) : [];
     return { at: e.value ? e.at : this.now(), ...(reading && { reading }), ...(e.trouble && { trouble: e.trouble }),
-      repos: await Promise.all(shown.map(async (r) => { const { full, trouble, rows, more } = now[r.key]; return { repo: r.key, name: r.name, full: full ?? r.repo, ...(trouble && { trouble }), ...(more && { more }), rows: await Promise.all(rows.map(async (row) => ({ ...row, ...(await this.beside(ws, phone, cards, r, row)) }))) }; })) };
+      repos: await Promise.all(shown.map(async (r) => { const { full, trouble, rows, more } = now[r.key]; return { repo: r.key, name: r.name, full: full ?? r.repo, ...linkOf(`https://${r.host}/${full ?? r.repo}/pulls`, r.host), ...(trouble && { trouble }), ...(more && { more }), rows: await Promise.all(rows.map(async (row) => ({ ...row, ...(await this.beside(ws, phone, cards, r, row)) }))) }; })) };
   }
 
   // --- one page ---
@@ -132,7 +132,7 @@ export class Pulls {
     if (r.trouble) return r;
     if (r.gone) return { value: { gone: true } };
     if (r.node.state !== "OPEN") this.saw(repo, null, number);
-    const p = pullOf(r.node), its = repoOf(r.repo), pr = pageOf(r.node, { key: repo.key, full: clean(r.repo.nameWithOwner, 140) }), open = p.state === "open", merge = whyNot(p, its), ready = !open || !p.draft ? "over" : its?.canWrite || (r.login && r.node.author?.login === r.login) ? null : "write";
+    const p = pullOf(r.node), its = repoOf(r.repo), pr = pageOf(r.node, { key: repo.key, full: clean(r.repo.nameWithOwner, 140), host: repo.host }), open = p.state === "open", merge = whyNot(p, its), ready = !open || !p.draft ? "over" : its?.canWrite || (r.login && r.node.author?.login === r.login) ? null : "write";
     const needs = open ? [p.checks.failed.length && "checks", pr.review === "changes" && "changes", p.conflicts && "conflicts", r.node.mergeStateStatus === "BEHIND" && "behind"].filter(Boolean) : [];
     return { value: { pr, ref: p.ref, runs: p.checks.pending.length > 0, says: { needs, can: { merge: !merge, ready: !ready, hand: needs.length > 0 }, ...((merge || ready) && { why: { ...(merge && { merge }), ...(ready && { ready }) } }) } } };
   }
@@ -226,7 +226,7 @@ export class Pulls {
     if (r.gone) return { state: "gone" };
     const at = this.now(), p = pullOf(r.node), its = repoOf(r.repo), item = itemOf(repo, number), why = whyNot(p, its), review = reviewOf(r.node), methods = METHODS.map(([k]) => k).filter((k) => its?.allowed[k]).map(low), method = pickMethod(its, String(args.method ?? "").toUpperCase());
     const here = p.state === "open" ? await this.here(ws, repo, p) : null, busy = this.longs.busy(`pr:${item}`, phone.id), auto = p.state === "open" && p.draft && (await this.opens?.auto(ws));
-    return { at, seen: seenOf([item, p.head, p.base, p.state, p.draft, p.conflicts, methods, review, [...p.checks.failed].sort(), !why]), head: p.head, into: p.base, branch: p.branch, number, title: p.title, state: p.state, draft: p.draft, can: !why, ...(why && { why }),
+    return { at, seen: seenOf([item, p.head, p.base, p.state, p.draft, p.conflicts, methods, review, [...p.checks.failed].sort(), !why]), head: p.head, ...lastOf(r.node), into: p.base, branch: p.branch, number, title: p.title, state: p.state, draft: p.draft, can: !why, ...(why && { why }),
       checks: { failed: p.checks.failed, running: p.checks.pending, passed: p.checks.passed }, ...(review && { review }), ...(p.conflicts && { conflicts: true }), ...(p.blocked && { blocked: true }), ...(r.node.isMergeQueueEnabled && { queue: true }), ...(auto && { auto: true }),
       methods, ...(method && { method: low(method) }), ...(its?.deletes && !p.fork && { deletes: true }), anyway: mergeLabel(p) === "Merge anyway", here, ...(busy && { busy }), sign: { item, head: p.head, into: p.base } };
   }

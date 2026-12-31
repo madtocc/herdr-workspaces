@@ -30,6 +30,8 @@ const text = (f) => { try { return fs.readFileSync(f, "utf8"); } catch (e) { if 
 // A terminal as engine.js keeps it, as the rules of the bar take one.
 export const asBar = (t) => ({ address: t.id, state: t.live ? "live" : "", pid: t.pid, foreground: t.front ? { pid: t.front } : null, labels: t.labels, created_ms: t.made });
 export const runs = (t) => isRunning(asBar(t));
+// Whether the button's own command runs: once its exit file has a code, what's in front is something the person started there.
+export const going = (t, exit) => runs(t) && !exitFacts(exit).ended;
 
 export class Buttons {
   // starts: starts.js, for the folders. home: whose ~/.herdr. stops: which terminals a phone is stopping, "<id> <made>".
@@ -54,6 +56,8 @@ export class Buttons {
   exit(t) {
     try { const f = this.exitFile(t.id), at = fs.statSync(f).mtimeMs; return at < (t.made ?? 0) - 1000 ? { text: null, at: null } : { text: fs.readFileSync(f, "utf8"), at: Math.round(at) }; } catch { return { text: null, at: null }; }
   }
+
+  over(t) { return exitFacts(this.exit(t).text).ended; }
 
   // --- where one runs ---
 
@@ -104,7 +108,7 @@ export class Buttons {
   }
   state(t) {
     const x = this.exit(t), f = exitFacts(x.text), now = this.now();
-    if (runs(t)) return { state: this.stops.has(`${t.id} ${t.made}`) ? "stops" : "runs", since: x.at !== null && !f.ended ? x.at : t.made };
+    if (going(t, x.text)) return { state: this.stops.has(`${t.id} ${t.made}`) ? "stops" : "runs", since: x.at ?? t.made };
     if (f.ended) return { state: failedExit(x.text) ? "failed" : "ended", since: x.at, code: f.code };
     const from = Math.max(t.made ?? 0, x.at ?? 0);
     return { state: now - from < STARTING_MS ? "starts" : "ended", since: from };
@@ -202,9 +206,12 @@ export class Buttons {
     }, EVERY);
     this.clock.unref?.();
   }
+  // Only of the buttons that list() shows, and of what's allowed only theirs: else the time of a nudge would tell of a workspace that's off.
   mark(ws) {
-    const of = (f) => { try { const s = fs.statSync(f); return [s.ino, s.size, s.mtimeMs]; } catch { return null; } };
-    return JSON.stringify([of(commandsFile(this.home, ws)), of(allowedFile(this.home)), [...this.reads.engine.terminals.values()].filter((t) => t.live && String(t.labels[RUN_LABEL] ?? "").startsWith(`${ws}/`)).map((t) => [t.id, t.made, runs(t), this.stops.has(`${t.id} ${t.made}`), this.state(t).state, of(this.exitFile(t.id))])]);
+    const { all, on } = this.gate.look(), def = on.find((d) => d.id === ws);
+    if (!def || all.unsure) return this.was.get(ws);
+    const c = this.commands(ws), a = this.allowed().data, buttons = c.buttons.filter((b) => b.folderMode !== "fixed" || !this.fixed(def, b, all).off), keys = new Set(buttons.map((b) => runKey(ws, b.id)));
+    return sha([c.error, c.line, c.skipped, buttons.map((b) => [b, allowCheck(a, ws, b)]), [...this.reads.engine.terminals.values()].filter((t) => t.live && keys.has(t.labels[RUN_LABEL])).map((t) => [t.id, t.made, this.state(t), this.exit(t)])]);
   }
   stop() { clearInterval(this.clock); this.clock = null; this.was.clear(); }
 }

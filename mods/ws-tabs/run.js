@@ -251,6 +251,13 @@ async function stopOrRestart(a, ws, b, live, cx) {
   const missing = await folderMissing(b, own, where);
   if (missing) return toast(`${b.name} didn't restart`, missing);
   if (!(await allowed(ws, b, own, a.action, a.at))) return;
+  // Held from before the stop until it runs again: a phone would find the button free in between.
+  const held = own?.machine ? null : await takeLock(ws, b);
+  if (held === false) return;
+  try { await restart(b, live, own, where, cx); } finally { await held?.free(); }
+}
+
+async function restart(b, live, own, where, cx) {
   if (!(await stop(live, own, cx))) return toast(`${b.name} didn't restart`, "It didn't stop, so it wasn't started again. Look in its tab.");
   await ackExit(live.terminal);
   // hc send waits while someone has typed at that prompt: this waits 5 s at most, and the send goes on
@@ -262,6 +269,7 @@ async function stopOrRestart(a, ws, b, live, cx) {
   if (r === null) toast(`${b.name} restarts once its prompt is free`, "Something is typed at its prompt: it runs after that line.");
   else if (!r) toast(`${b.name} didn't restart`, "Its command couldn't be typed into its tab.");
   showRun(live);
+  for (let i = 0; r && i < 15 && !isRunning(terminals().find((t) => t.address === live.terminal)); i++) await wait(cx, 200);
 }
 
 // Where a button runs from a space (the shown one for a start, a run's own for a restart): { dir } or
@@ -317,6 +325,15 @@ async function folderMissing(b, space, where) {
 // button idle and open a second tab (F7). It drops the click instead.
 const starting = new Set();
 const lock = holdBy({ exec, file: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-once`, none: () => window()?.platform === "windows" }, "window");
+// One start of a button at a time, whoever starts it: a phone takes the same lock. false: somebody has it, and only a phone is spoken
+// of; null: none can be taken here, so it starts as if it were alone.
+async function takeLock(ws, b) {
+  try { return await lock({ ws, card: lockName(b.id) }); } catch (e) {
+    if (!(e instanceof Held)) return null;
+    if (e.by === "phone") toast(`${b.name} is being started from a phone`);
+    return false;
+  }
+}
 
 // Starts a button's command, and labels its terminal: on this computer in a new tab of the bottom terminal
 // panel named after it (drawer.js startRun(); the view shown above stays), labelled ws.run and, for a
@@ -332,10 +349,8 @@ async function start(ws, b, space, action = "click", askedAt = null, view = null
   starting.add(key); // before the first await; from the tab being made on, STARTING says it
   let held = null, made = null;
   try {
-    // One start of a button at a time, whoever starts it: a phone takes the same lock. Only a phone's is spoken of; where none can
-    // be taken it starts as if it were alone.
-    if (!space?.machine) try { held = await lock({ ws, card: lockName(b.id) }); }
-    catch (e) { if (e instanceof Held) return e.by === "phone" ? toast(`${b.name} is being started from a phone`) : undefined; }
+    if (!space?.machine) held = await takeLock(ws, b);
+    if (held === false) return;
     // It may have been started from a phone since the click.
     const there = action === "click" && held ? stateHere(ws, b, space).runs.find((r) => r.running) : null;
     if (there) return showRun(there);

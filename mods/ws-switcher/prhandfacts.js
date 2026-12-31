@@ -15,6 +15,7 @@
 
 import { wakeText } from "./prfacts.js";
 import { handOn, agentWord } from "./notif.js";
+import { OTHERS, behindWords } from "./handfacts.js";
 
 // The pull request labels (prfacts.js chip) whose row has Hand to agent.
 export const NEEDS = new Set(["Checks failing", "Changes requested", "Conflicts"]);
@@ -61,17 +62,19 @@ export function dirtyFiles(porcelain) {
 // and to push to the same branch without asking.
 //   id: the card (with its repo for a spec card's other pull request); repo: owner/name; f: the pull request's facts
 //   (prfacts.js facts); branch: its head branch; dirty: dirtyFiles() of the worktree; differs: its local branch isn't
-//   origin's and couldn't be fast-forwarded to it (ahead, or both moved).
-export function handText({ id, repo, f, branch, dirty = [], differs = false }) {
+//   origin's and couldn't be fast-forwarded to it (ahead, or both moved); behind: { n, base, ref } when it's handed over for that too.
+export function handText({ id, repo, f, branch, dirty = [], differs = false, behind = null }) {
   const lines = wakeText({ id }, repo, f, wakesOf(f)).split("\n");
   const last = lines.pop();
   return [
     ...lines,
+    ...(behind ? [`- It ${behindWords(behind.n, behind.base)}. Run git fetch, then git merge ${behind.ref}, settle any conflicts keeping what each side meant, and commit the merge.`] : []),
     `Check the pull request first (\`gh pr view ${f.number} --repo ${repo}\`): if none of this is wrong any more (it was fixed meanwhile, or merged), change nothing, push nothing and say so.`,
     ...(differs ? [`The local branch ${branch} isn't the same as origin/${branch}: settle that first (look at both, then pull or rebase onto origin/${branch}) before you change anything.`] : []),
     ...(dirty.length ? [`This worktree has ${plural(dirty.length, "uncommitted file")} (${list(dirty)}). They aren't yours to throw away: don't reset, check out, stash or delete them; leave them as they are and commit only what you change for this.`] : []),
     last,
     `Push to ${branch || "its branch"} without asking first.`,
+    OTHERS,
   ].join("\n");
 }
 

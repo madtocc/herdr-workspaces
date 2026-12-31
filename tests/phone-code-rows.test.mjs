@@ -17,6 +17,7 @@ const ROWS = [
   ["hand-over", P, "checks+conflicts", `Handed failing checks and conflicts of ${P} to an agent`],
   ["file", `${S}: docs/plan.md`, "save", `Changed docs/plan.md in ${S}`], ["file", `${S}: docs/plan.md`, "back", `Put docs/plan.md in ${S} back`], ["file", `${S}: AGENTS.md`, "save-steers", `Changed AGENTS.md in ${S}, which agents follow`],
   ["file", `${S}: AGENTS.md`, "back-steers", `Put AGENTS.md in ${S} back, which agents follow`], ["file", "docs/a · b: c.md", "save", "Changed docs/a · b: c.md in Shop", "Shop"],
+  ["button", "Web", "start", "Started Web in Shop · feat/cart", S], ["button", "Web", "stop", "Stopped Web"], ["button", "Web", "again", "Started again: Web in Shop", "Shop"], ["button", "Web", "allow", "Allowed and started Web"],
 ];
 test("each press is a row while it runs, says what it did, and is none when nothing was done", () => {
   const d = fs.mkdtempSync(`${os.tmpdir()}/p7-rows.`), file = `${d}/looked.json`, now = Date.now();

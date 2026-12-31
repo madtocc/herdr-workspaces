@@ -1,11 +1,14 @@
 // pullhand.js: Hand to agent on a Pull git refused (syncfacts.js pullHandMessage), the way Worktrees hands a merge
 // over (ws-worktrees/main.js hand(), handfacts.js): the agent running in the checkout gets one message with hc send;
 // with none there, the board's agent starts in it, in a tab of the checkout's space, else in a space of its own.
+// Whoever is told or started has it (handtake.js), and a second press, or one on a phone, is refused until that's over.
 import { spaces, panes, terminals, agents, knownAgents, hc, shared, notify, window } from "herdr";
 import { exec } from "./posix.js";
 import { workspaceOf } from "./prdialog.js";
 import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
 import { pullHandMessage } from "./syncfacts.js";
+import { gitKey } from "./handbook.js";
+import { takeHand, noteHand, dropHand, madeOf } from "./handtake.js";
 
 const inside = (p, dir) => Boolean(p && dir) && (p === dir || p.startsWith(dir + "/"));
 const slashes = (p) => String(p ?? "").replace(/\\/g, "/").replace(/(.)\/+$/, "$1");
@@ -53,11 +56,21 @@ export async function handPull({ root, on }, note, key, checkouts) {
   };
   // This computer's terminals have a bare address, another machine's "<machine>/<id>".
   const there = (address) => (on ? String(address ?? "").startsWith(`${on}/`) : !String(address ?? "").includes("/"));
+  // Another machine's checkouts have no record: no phone and no other screen hands those over.
+  let held = null;
+  const takes = async (who, terminal = null) => {
+    if (on) return null;
+    const now = Date.now(), real = folders.get(root) ?? root;
+    const rec = { key: gitKey(real), kinds: [note.kind === "push-failed" ? "push" : "pull"], ws: def?.id ?? "", at: now, by: "window", state: terminal ? "sent" : "starting", agent: who, ...(terminal && { terminal, made: madeOf(terminal), since: now }) };
+    const no = await takeHand(rec);
+    if (!no) held = rec;
+    return no;
+  };
   const handedTo = (who) => ({ kind: "handed", text: `Handed to ${who}`, tone: "quiet", head: note.head });
   try {
     const ps = panes(), sp = spaces().filter((s) => (s.machine ?? null) === (on ?? null));
     const placeOf = (s) => ps.find((p) => p.cwd && (s.tabs ?? []).some((c) => c.id === p.tab))?.cwd || s.folder || "";
-    folders = await realPaths([...terminals().filter((x) => there(x.address)).map((x) => x.cwd), ...sp.map(placeOf)], on);
+    folders = await realPaths([root, ...terminals().filter((x) => there(x.address)).map((x) => x.cwd), ...sp.map(placeOf)], on);
     const all = terminals(), ag = agents();
     const a = agentHere(all.filter((x) => x.cwd && there(x.address) && mine(x.cwd)), ag);
     const ended = new Set(all.filter(atShell).map((x) => String(x.address)));
@@ -66,7 +79,10 @@ export async function handPull({ root, on }, note, key, checkouts) {
     if (plan.wait) return failed("The agent it started isn't ready yet. Go to its tab.");
     if (plan.send) {
       const who = a && String(a.address) === plan.send ? a.app || "its agent" : "the agent it started";
+      const no = await takes(who, plan.send);
+      if (no) return failed(no);
       const r = await hc(["send", "--", plan.send, text]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+      if (r.code !== 0 && held) await dropHand(held);
       if (r.code !== 0) return failed(`Couldn't hand it over: ${firstLine(r.stderr, r.stdout) || "hc send failed"}`);
       notify({ title: `Asked ${who} to merge ${note.upstream} into ${note.branch}`, level: "info", action: { name: "agent.focus", args: { terminal: plan.send } } });
       return handedTo(who);
@@ -74,15 +90,19 @@ export async function handPull({ root, on }, note, key, checkouts) {
     // The launcher and a preset's own file are this computer's: another machine gets the agent's plain command.
     const launch = startPlan({ def, presets: presetsOf(shared("workspaces.presets"), def?.id) ?? [], known: await knownAgents().catch(() => []),
       text, launcher: !on && shared("workspaces.launcher") === true, platform: on ? null : window()?.platform });
+    const no = await takes(launch.name);
+    if (no) return failed(no);
     const task = launch.task ? { task: launch.task } : {}, tab = `Merge ${note.upstream}`;
     const homes = sp.filter((s) => mine(placeOf(s)));
     const space = homes.find((s) => s.active) ?? homes[0] ?? null;
     const made = space
       ? await herdrDo("tab.new", { space: space.id, name: tab, folder: root, argv: launch.argv, ...task })
       : await herdrDo("space.new", { folder: root, tab, argv: launch.argv, ...task, ...(on ? { machine: on } : {}) });
+    if (held && made?.terminal) await noteHand(held, { terminal: String(made.terminal), since: Date.now(), made: madeOf(made.terminal) });
+    else if (held) await dropHand(held);
     if (made?.terminal) HANDED.set(key, { terminal: String(made.terminal), at: Date.now(), seen: false }); else HANDED.delete(key);
     notify({ title: `Started ${launch.name} to merge ${note.upstream} into ${note.branch}`, level: "info",
       ...(made?.terminal ? { action: { name: "agent.focus", args: { terminal: String(made.terminal) } } } : {}) });
     return handedTo(launch.name);
-  } catch (e) { return failed(`Couldn't start an agent: ${firstLine(e?.message ?? e)}`); }
+  } catch (e) { if (held) await dropHand(held); return failed(`Couldn't start an agent: ${firstLine(e?.message ?? e)}`); }
 }

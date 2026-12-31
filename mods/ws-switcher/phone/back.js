@@ -59,7 +59,7 @@ const failedOf = (tries) => tries.items.filter((x) => x.failed && !x.checked);
 const whole = (r) => Boolean(r) && ACT.test(r.act) && (OPEN.has(r.state) || ENDS.has(r.state)) && Number.isFinite(r.at) && typeof r.phone === "string" && typeof r.ws === "string" && [r.sums, r.files, r.pics].every(Array.isArray);
 
 // A line for lives.js that no phone is on.
-class Quiet {
+export class Quiet {
   constructor() { Object.assign(this, { over: false, ends: [] }); }
   onEnd(fn) { if (this.over) fn(); else this.ends.push(fn); }
   send() {} say() {} put() {}

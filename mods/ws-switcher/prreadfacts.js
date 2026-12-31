@@ -12,9 +12,9 @@ const HUNK = 12, NOTES = 20;
 
 const CHECK = `fragment C on StatusCheckRollupContext { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } ... on StatusContext { context state createdAt targetUrl } }`;
 const HEAD = `number url title state isDraft mergeable reviewDecision headRefOid headRefName baseRefName isCrossRepository isInMergeQueue updatedAt author { login } reviewRequests { totalCount }`;
-const checks = (n) => `last: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${n}) { totalCount nodes { ...C } } } } } }`;
+const checks = (n, more = "") => `last: commits(last: 1) { nodes { commit { ${more}statusCheckRollup { contexts(first: ${n}) { totalCount nodes { ...C } } } } } }`;
 const REPO = `nameWithOwner viewerPermission viewerDefaultMergeMethod squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed deleteBranchOnMerge`;
-const FULL = `${HEAD} mergeStateStatus autoMergeRequest { enabledAt } isMergeQueueEnabled mergeQueueEntry { position } ${checks(CHECKS)}`;
+const FULL = `${HEAD} mergeStateStatus autoMergeRequest { enabledAt } isMergeQueueEnabled mergeQueueEntry { position } ${checks(CHECKS, "oid messageHeadline committedDate ")}`;
 const LIMIT = `viewer { login } rateLimit { remaining resetAt }`;
 
 // Of up to 20 repos at once: r0, r1, … in the answer. vars: { o0, n0, … }.
@@ -44,6 +44,10 @@ export const repoOf = (node) => (node ? parseRepo(asRepo(node)) : null);
 // --- as a phone gets it ---
 
 const time = (t) => Date.parse(t ?? "") || 0;
+// A link that a phone may open: https, and to the very host the repo's remote names. Else none.
+export function linkOf(url, host) { try { const u = new URL(url); return u.protocol === "https:" && u.host === String(host).toLowerCase() && !u.username && !u.password ? { url: u.href } : {}; } catch { return {}; } }
+// The commit that would be merged: its first line and when it was made. None when GitHub's last one isn't the head yet.
+export const lastOf = (node) => { const c = node?.last?.nodes?.[0]?.commit; return c?.oid && c.oid === node.headRefOid ? { last: { subject: clean(c.messageHeadline, 200), at: time(c.committedDate) } } : {}; };
 const by = (n) => clean(n?.author?.login ?? "ghost", 60);
 // Someone else's text over several lines: what would turn a line around or can't be seen goes, its lines and tabs stay.
 export function words(s, max) {
@@ -68,8 +72,8 @@ const SAID = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "c
 const LETTER = { ADDED: "A", DELETED: "D", RENAMED: "R", COPIED: "A" }, ORDER = ["failed", "running", "passed", "skipped"];
 const more = (key, list, had) => (list?.totalCount > had ? { [`${key}_more`]: true } : {});
 const noteOf = (n) => ({ by: by(n), ...words(n.body, BODY), at: time(n.createdAt) });
-// A page's pull request: contract "pr". key, full: how its repo is called.
-export function pageOf(node, { key, full }) {
+// A page's pull request: contract "pr". key, full: how its repo is called. host: where it is.
+export function pageOf(node, { key, full, host }) {
   const { mine: _mine, ...its } = common(node), rows = checkRows(rollup(node)), text = words(node.body, TEXT);
   const reviews = (node.reviews?.nodes ?? []).filter((r) => r && SAID[r.state] && (r.state !== "COMMENTED" || r.body)).map((r) => ({ by: by(r), is: SAID[r.state], ...words(r.body, BODY), at: time(r.submittedAt) }));
   const comments = (node.comments?.nodes ?? []).filter(Boolean).map(noteOf);
@@ -79,7 +83,7 @@ export function pageOf(node, { key, full }) {
       hunk: words(String(notes[0]?.diffHunk ?? "").split("\n").slice(-HUNK).join("\n"), BODY).text, notes: notes.map(noteOf), ...more("notes", t.comments, notes.length) };
   }).sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)));
   const files = (node.files?.nodes ?? []).filter(Boolean).map((f) => ({ path: String(f.path), letter: LETTER[f.changeType] ?? "M", add: f.additions, del: f.deletions }));
-  const pr = { repo: key, full, ...its, head: String(node.headRefOid), created: time(node.createdAt), ...(node.mergedAt && { merged: time(node.mergedAt) }), text: text.text, ...(text.cut && { cut: true }),
+  const pr = { repo: key, full, ...linkOf(node.url, host), ...its, head: String(node.headRefOid), created: time(node.createdAt), ...(node.mergedAt && { merged: time(node.mergedAt) }), text: text.text, ...(text.cut && { cut: true }),
     checks: ORDER.flatMap((is) => rows.filter((r) => r.is === is)), ...more("checks", contexts(node), CHECKS), reviews, ...more("reviews", node.reviews, node.reviews?.nodes.length), comments, ...more("comments", node.comments, comments.length),
     threads, ...more("threads", node.reviewThreads, threads.length), files, ...more("files", node.files, files.length), add: node.additions, del: node.deletions, count: node.changedFiles, commits: node.commits?.totalCount ?? 0,
     ...(node.isInMergeQueue && { queued: node.mergeQueueEntry?.position ? { place: node.mergeQueueEntry.position } : {} }), ...(node.autoMergeRequest && { auto: true }) };

@@ -5,8 +5,7 @@
 //
 //   herdr-phone act 1             what it's for, and the version
 //   do allow                      allow (an automation's check and script), read (an agent's one-time read), run (with words of the person's own), task (Start on a task),
-//                                 listen (make a spec's episode), button (allow a run button's command and run it), and of a pull request or a worktree: merge, ready, open, remove
-//                                 listen (make a spec's episode), of a pull request or a worktree: merge, ready, open, remove,
+//                                 listen (make a spec's episode), button (allow a run button's command and run it), of a pull request or a worktree: merge, ready, open, remove,
 //                                 and file (a changed file that tells agents what to do, or its text from before)
 //   ws acme                       the workspace
 //   item own daily-review         the automation: own <name>, or every <name> for one that every workspace has. read: the request, rq-…

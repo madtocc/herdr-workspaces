@@ -210,4 +210,11 @@ export const panelArgv = (command, script, runId) => ["sh", "-c", PANEL_WRAP, sc
 export const STOP_GRACE = [8000, 3000, 2000];
 
 // The name of a button's lock (bin/herdr-ws-once `card`, by cardhold.js): one start of a button at a time, whoever starts it.
-export const lockName = (id) => `run-${encodeURIComponent(id)}`;
+// It's a file's name, so of a long id only the beginning is in it, and a number made of the whole.
+export const lockName = (id) => {
+  const all = encodeURIComponent(id);
+  if (all.length <= 150) return `run-${all}`;
+  let a = 5381, b = 52711;
+  for (const c of all) { a = Math.imul(a, 33) ^ c.charCodeAt(0); b = Math.imul(b, 31) + c.charCodeAt(0) | 0; }
+  return `run-${all.slice(0, 120)}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+};

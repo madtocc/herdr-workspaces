@@ -28,3 +28,20 @@ test("a run from a phone, in a folder that has a space by now, is the button's t
   assert.equal(await look(real), 0, "a click shows it");
   assert.equal(await look("/real/of/another"), 1, "a click starts one here");
 });
+test("a Restart has the button's lock from before the stop, and stops nothing while a phone has it", async () => {
+  const runs = { address: "t90", id: "t90", state: "live", argv: ["sh"], cwd: "/x", pid: 10, foreground: { pid: 11, name: "node", argv: ["node"] }, created_ms: 1 };
+  const restart = async (take) => {
+    const probe = await bar(), sp = probe.host.state.spaces.find((x) => x.active), labels = { "ws.drawer": "acme", "ws.run": "acme/web", "ws.run.space": sp.id };
+    const s = await bar({ terminals: [{ ...runs, labels }], programs: { "herdr-ws-once card take": take, "herdr-ws-once card free": "", "hc keys": "" } });
+    await s.wait(1000);
+    await s.right("run-web");
+    await s.press(s.controls.find((c) => /Restart/.test(`${c.words} ${c.tip}`)).id);
+    for (let i = 0; i < 5; i++) await s.wait(5000);
+    return s.asked().map((a) => `${a.kind} ${a.text} ${a.full ?? ""}`).join("\n");
+  };
+  const all = await restart(""), at = [/once card take acme run-web/, /keys.*t90.*ctrl\+c/, /once card free acme run-web/].map((x) => all.search(x));
+  assert.ok(at.every((n) => n >= 0) && at[0] < at[1] && at[1] < at[2], `${at} ${all.slice(-3000)}`);
+  const none = await restart({ code: 75, stdout: `phone preparing ${Date.now()} -\n` });
+  assert.match(none, /Web is being started from a phone/);
+  assert.doesNotMatch(none, /ctrl\+c/);
+});

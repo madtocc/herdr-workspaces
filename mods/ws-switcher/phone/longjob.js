@@ -21,6 +21,8 @@ import { started } from "../listen/files.js";
 import { clean } from "../mergefacts.js";
 import { GIT_SH } from "../syncfacts.js";
 import { masked } from "./does.js";
+import { REMOVE, UPDATE } from "./treejobs.js";
+import { OPEN_TREE } from "./treeopen.js";
 import { MERGE } from "./prmergejob.js";
 import { GIT } from "./gitsteps.js";
 import { OPEN } from "./opensteps.js";
@@ -32,6 +34,9 @@ const LOCKED = 5000;                // ms that another git's lock is waited for
 const GO = 'IFS= read -r go && [ "$go" = go ] || exit 125; exec "$@" < /dev/null';
 
 export const JOBS = {
+  "tree-update": UPDATE,
+  "tree-remove": REMOVE,
+  "tree-open": OPEN_TREE,
   "pr-merge": MERGE,
   ...GIT,
   ...OPEN,

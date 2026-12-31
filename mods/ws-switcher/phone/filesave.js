@@ -1,7 +1,6 @@
 // A file out of Files that a phone changes: a Markdown or a plain text that's there already, whole, and Put it back.
 //
 //   file_edit { ws, place, path }                  the whole text and its sum, or why it can't be changed here
-//   file_differs { ws, place, path, with }         what differs between the Mac's text and the phone's. Changes nothing
 //   file_save { ws, act, place, path, was, with }  or signed { ws, text, sig, with }: actsigned.js do file
 //   file_back { ws, act, place, path, was, to }    or signed { ws, text, sig }. to: the press whose text goes
 //
@@ -17,7 +16,7 @@ import path from "node:path";
 import * as A from "../actsigned.js";
 import * as S from "../steerfacts.js";
 import { unbase64 } from "../signfacts.js";
-import { opened, dress, sumOf, linesOf, sameLines, EDIT_MOST } from "./texts.js";
+import { opened, dress, sumOf, EDIT_MOST } from "./texts.js";
 import { TextPut, Stop, bytesOf, printOf } from "./textput.js";
 import { isSecretName, isSecretPage, mask } from "./secret.js";
 import { inside, inOf, isGit, holds, same } from "./fence.js";
@@ -32,8 +31,9 @@ const FOR = 300000;          // ms a signed press counts
 const SLOW = 2000;           // ms an answer may take
 const SOON = 700;            // ms the read answer waits for whether it may be changed
 const NAMED = 500;           // ms to find out what the files for agents take in,
-const DEEP = 5, FILES = 50, BYTES = 1 << 20, WORDS = 2000; // and how much of it. Beyond that it isn't sure
-const ROWS = 2000, AROUND = 3; // of what differs
+const DEEP = 5, FILES = 300, BYTES = 1 << 20, WORDS = 2000; // and how much of it. Beyond that it isn't sure
+const LISTED = 1200;         // ms to find these files in its repo,
+const LISTS = 10000;         // and how long that list counts
 const TRIES = 3;
 const SUM = /^[0-9a-f]{64}$/;
 const io = fs.promises;
@@ -52,45 +52,11 @@ export function byName({ asked, path: rel, at }) {
   return line(asked) && line(rel) ? null : "mac";
 }
 
-// Two texts as git shows a change: rows with a space, "-" (the first) or "+" (the second) before them, and [number in the first,
-// number in the second, how many rows] of each piece.
-export function changesOf(a, b) {
-  const A = linesOf(a), B = linesOf(b), from = sameLines(A, B), all = [], put = (sign, text, i, j) => {
-    all.push({ sign, text: `${sign}${text.replace(/\n$/, "")}`, i, j });
-    if (!text.endsWith("\n")) all.push({ sign, text: "\\ No newline at end of file", i, j, end: true });
-  };
-  let i = 0, news = [];
-  const flush = (to) => { while (i < to) put("-", A[i], i++, news[0] ?? null); for (const j of news) put("+", B[j], i, j); news = []; };
-  for (let j = 0; j < B.length; j++) {
-    if (from[j] < 0) { news.push(j); continue; }
-    flush(from[j]);
-    put(" ", A[i], i++, j);
-  }
-  flush(A.length);
-  const rows = [], pieces = [];
-  let more = false;
-  for (let k = 0, old = 0, now = 0; k < all.length && !more;) {
-    // The next one that differs, from three before it to three behind the last one that has no more than six between.
-    let first = k, last;
-    while (first < all.length && all[first].sign === " ") first++;
-    if (first === all.length) break;
-    for (let q = last = first; q < all.length && q - last <= 2 * AROUND; q++) if (all[q].sign !== " ") last = q;
-    const begin = Math.max(k, first - AROUND), end = Math.min(all.length, last + AROUND + 1), count = (l, sign) => l.filter((r) => !r.end && r.sign !== sign).length;
-    old += count(all.slice(k, begin), "+"); now += count(all.slice(k, begin), "-");
-    const piece = all.slice(begin, Math.min(end, begin + ROWS - rows.length)), o = count(piece, "+"), n = count(piece, "-");
-    more = piece.length < end - begin;
-    if (piece.length) pieces.push([old + (o ? 1 : 0), now + (n ? 1 : 0), piece.length]);
-    rows.push(...piece.map((r) => r.text));
-    old += o; now += n; k = end;
-  }
-  return { changes: rows.join("\n"), pieces, ...(more && { more }) };
-}
-
 export class FileSave {
   // reads: reads.js. does: does.js. before: the one Before there is. dir: ~/.herdr/phone. between: a test's, once the file was opened.
   constructor({ reads, does, before, dir, now = Date.now, log = () => {}, waits, between }) {
     const { gate, homes, files } = reads;
-    Object.assign(this, { reads, does, before, gate, homes, files, fence: files.fence, now, log, between, writer: new TextPut({ dir, homes, before, log, waits }), words: new Map(), asking: new Map(), left: new WeakMap(), owed: new Set(), from: { gate, homes } });
+    Object.assign(this, { reads, does, before, gate, homes, files, fence: files.fence, now, log, between, writer: new TextPut({ dir, homes, before, log, waits }), steering: new Map(), words: new Map(), asking: new Map(), left: new WeakMap(), owed: new Set(), from: { gate, homes } });
     const file = this.fence.kind(), named = (args, on) => (on?.args ? { ...args, ...on.args } : args), here = (ws, now) => now.on.some((d) => d.id === ws);
     // A press names its file in what's signed, when it's signed.
     gate.kind("filesave", {
@@ -102,7 +68,6 @@ export class FileSave {
       may: (args, now, on) => (on.bad || on.says ? here(args.ws, now) : !on.none && file.may(named(args, on), now, on)),
     });
     gate.add("file_edit", "file", (phone, args, _line, on) => this.edit(phone, args, on), (_line, ok, _word, args) => this.shown(ok, args))
-      .add("file_differs", "file", (_phone, args, _line, on) => this.differs(args, on))
       .add("file_save", "filesave", (phone, args, _line, on) => this.press(phone, args, on, false), null, false, null, true)
       .add("file_back", "filesave", (phone, args, _line, on) => this.press(phone, args, on, true), null, false, null, true);
     does.kind("file-save", { judge: (x) => this.judge(x), tells: (x) => this.tells(x), nows: (x) => this.nows(x) });
@@ -229,24 +194,41 @@ export class FileSave {
     }
     return out.filter(Boolean);
   }
-  // { named, sure }: whether an AGENTS.md, CLAUDE.md or the like on the way down to it leads to it, or takes it in.
+  // { named, sure }: whether an AGENTS.md, CLAUDE.md or the like on the way down to it, or anywhere in its repo, leads to it or takes it in.
   async takenIn(it) {
-    try { return await within(this.reaches(it), NAMED, { sure: false }); } catch { return { sure: false }; }
+    const others = await within(this.elsewhere(it), LISTED, null).catch(() => null);
+    try {
+      const r = await within(this.reaches(it, others ?? []), NAMED, { sure: false });
+      return others || r.named ? r : { sure: false };
+    } catch { return { sure: false }; }
   }
-  async reaches({ ground, at, stat }) {
+  // Those of its whole repo, by git's own list; null: nobody can say. Kept for a moment, since a save asks more than once.
+  elsewhere({ ws, ground, place }) {
+    const key = `${ws} ${place}`, had = this.steering.get(key);
+    if (had) return had;
+    const names = this.files.reader.ask({ fn: "steering", ground, args: { place } }, { within: SLOW }).then((r) => r.ok?.names ?? null);
+    this.steering.set(key, names);
+    const drop = () => { if (this.steering.get(key) === names) this.steering.delete(key); };
+    names.then((l) => { if (!l) drop(); }, drop);
+    setTimeout(drop, LISTS).unref();
+    return names;
+  }
+  async reaches({ ground, at, stat }, others) {
     const seen = new Set(), unsure = { sure: false }, dirs = [];
     let next = [], files = 0, bytes = 0, words = 0;
     for (let d = path.dirname(at); inside(ground, d); d = path.dirname(d)) { dirs.push(d, `${d}/.claude`); if (d === "/") break; }
     for (const d of dirs) {
       try { next.push(...(await io.readdir(d)).filter(S.isName).map((n) => `${d}/${n}`)); } catch (e) { if (!missing(e)) return unsure; }
     }
+    next = [...new Set([...next, ...others])];
     for (let deep = 0; next.length; deep++) {
       const more = [];
       for (const f of next) {
         let real, st;
         try { real = await io.realpath(f); st = await io.stat(real, { bigint: true }); } catch (e) { if (missing(e)) continue; return unsure; }
         if (st.ino === stat.ino && st.dev === stat.dev) return { named: [at] };
-        if (seen.has(real) || !st.isFile() || !inside(ground, real)) continue; // what's elsewhere isn't looked into
+        if (seen.has(real) || !st.isFile()) continue;
+        if (!inside(ground, real)) { if (deep) continue; return unsure; } // what's elsewhere isn't looked into, so what such a link takes in isn't known
         seen.add(real);
         bytes += Number(st.size);
         if (deep > DEEP || ++files > FILES || bytes > BYTES) return unsure;
@@ -295,18 +277,8 @@ export class FileSave {
     this.left.delete(args);
     if (ok && it) this.gate.looked?.note({ ...it, what: "show", of: "text" });
   }
-  async differs({ place, path: rel, with: mine }, on) {
-    if (on.says) return on.says;
-    if (typeof mine !== "string" || !mine.isWellFormed() || mine.includes("\0")) throw stop("failed", "file_differs: no text");
-    if (size(mine) > EDIT_MOST) throw stop("too_long");
-    const { says, it } = await this.open(on.ws, place, rel, on.until);
-    if (says) return says;
-    on.at = it.at;
-    const now = this.now_(it, await this.may(it));
-    return now.edit !== true ? { ...this.head(it), ...now } : { state: "here", ...now, ...changesOf(now.text, mine) };
-  }
-  // The file as a phone gets it beside a refusal.
-  now_(it, { edit, sign }) { return edit === true ? { sum: it.o.sum, text: it.o.text, edit, ...(sign && { sign }) } : { edit }; }
+  // The file beside a refusal. Never its text: that's file_edit's alone, which tells of what looks like a key and writes it down as shown.
+  now_(it, { edit, sign }) { return edit === true ? { sum: it.o.sum, edit, ...(sign && { sign }) } : { edit }; }
   // What Put it back would bring, while nobody changed the file since; and never nothing: no file is taken away from here.
   back(it, { sign }) {
     const b = this.before.of(it.at, it.bytes), old = b && this.before.take(b.act, it.at)?.bytes, o = old && opened(old);

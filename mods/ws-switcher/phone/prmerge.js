@@ -1,7 +1,7 @@
 // Merging a pull request from a phone, without Herdr's window: what the worker does of it. The job is prmergejob.js.
 //
 //   pr_merge { ws, repo, number, act, text, sig }   text: actsigned.js `merge`, over what pr_look showed
-//     { is: "in", result: "merged", already?, cards, held? } | { is: "in", result: "queued", auto? } | { is: "no", why, … } | running | unsure
+//     { is: "in", result: "merged", already?, into?, cards, held? } | { is: "in", result: "queued", auto? } | { is: "no", why, … } | running | unsure
 //
 // What was signed has to be what GitHub says at that moment (prs.js look()), and the job names that very commit to GitHub. After a merge the cards
 // that name it go on, by the rule the window has (prmergedfacts.js), in every workspace that's on for phones: cardowed.js. One that's in a queue, or of which
@@ -14,7 +14,7 @@ import { cardAfterMerge, foldersOf, holdAt, holdOf } from "../prmergedfacts.js";
 import { prUnits, sliceRows } from "../slicetable.js";
 import { LOOK_QUERY } from "../prreadfacts.js";
 import { GIT_SH } from "../syncfacts.js";
-import { MERGE, factsOf } from "./prmergejob.js";
+import { MERGE, elsewhere, factsOf } from "./prmergejob.js";
 import { readJson, writeJson } from "./longjob.js";
 import { itemOf } from "./prs.js";
 import { gh, read, toolEnv } from "./tools.js";
@@ -41,7 +41,7 @@ export class PrMerge {
         if (Date.now() - x.at < JUST) this.pulls.changed(ws, await this.remotes.find(ws, x.by.repo), x.by.number);
       },
     });
-    reads.gate.add("pr_merge", "one", (phone, a, _line, [def]) => (def.error ? reads.files.broken(def) : this.merge(phone, def.id, a)));
+    reads.gate.add("pr_merge", "one", (phone, a, _line, [def]) => (def.error ? reads.files.broken(def) : this.merge(phone, def.id, a)), null, false, null, true);
   }
   // What pr_look says of it now, or null when that can't be said.
   async shown({ ws, phone, by }) { try { const l = await this.pulls.look({ id: phone }, ws, { repo: by.repo, number: by.number }); return l.trouble ? null : l; } catch { return null; } }
@@ -59,7 +59,7 @@ export class PrMerge {
       if (now.seen !== p.seen || now.head !== p.head || now.into !== p.into || !now.can || !now.methods.includes(p.method)) return no("changed", { now });
       return this.longs.go(run, {
         ws, keys, job: { ref, head: p.head, base: p.into, method: p.method, rows: this.rows(item, now.branch), ...here },
-        look: { what: WHAT, on: `${repo.name} #${number} · ${now.branch}`.slice(0, 120), how: now.queue ? "queue" : p.method }, by: { repo: key, number, head: p.head },
+        look: { what: WHAT, on: `${repo.name} #${number} · ${now.branch}`.slice(0, 120), how: now.queue ? "queue" : p.method }, by: { repo: key, number, head: p.head, into: p.into },
       });
     });
   }
@@ -73,8 +73,8 @@ export class PrMerge {
       if (r.node.state === "MERGED" && end) {
         const { headRefOid: head, headRefName: branch, isCrossRepository: fork } = r.node, ref = { key: item, host: repo.host, repo: repo.repo, number }, env = toolEnv(this.home, this.dir);
         const facts = await factsOf({ ref, head, branch, fork, rows: this.rows(item, branch), ...(await this.here(x.by.repo)) }, (args) => gh(args, { home: this.home, dir: this.dir }), (cwd, args) => read("/bin/sh", ["-c", GIT_SH, "git", ...args], { env, cwd }));
-        const { stands: _was, auto: _auto, ...rest } = end;
-        writeJson(`${this.longs.at(x)}/end.json`, { ...(head === x.by.head ? { ...rest, is: "in", result: "merged" } : end), card: "owed", facts });
+        const { stands: _was, auto: _auto, ...rest } = end, into = x.by.into && elsewhere(r.node, x.by.into);
+        writeJson(`${this.longs.at(x)}/end.json`, { ...(head === x.by.head ? { ...rest, is: "in", result: "merged", ...(into && { into }) } : end), card: "owed", facts });
         await this.cards(x);
         this.reads.gate.nudge("code", x.ws);
       }

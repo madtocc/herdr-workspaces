@@ -31,8 +31,10 @@ export const AUTOS = ["actsigned.js", "phoneasks.js", "autoread.js", "when.js", 
   "accounts/cli.js"]; // the plans' numbers
 // A spec's episode: what makes one (herdr-ws-listen) and what speaks it. Came later still.
 export const LISTEN = ["bin/herdr-ws-listen", "listen/", "listen/brave/", "listen/voices/brave", "playfacts.js"];
-// Pull requests, git's own steps and worktrees, by the rules the windows go by. Came later still.
-export const CODE = ["steerfacts.js", "buttonfacts.js", "drawerfacts.js", "runbutton.sh", "sync.js", "prprompt.js", "prlearntfacts.js", "mergefacts.js", "syncfacts.js", "prcreatefacts.js", "prreadfacts.js", "mergeloop.js", "prmergedfacts.js"];
+// Pull requests, git's own steps, worktrees and run buttons, by the rules the windows go by. Came later still.
+export const CODE = ["handbook.js", "prhandfacts.js", "treemake.js", "sync.js", "prprompt.js", "prlearntfacts.js", "prmergedfacts.js", "mergefacts.js", "syncfacts.js", "prcreatefacts.js", "prreadfacts.js", "mergeloop.js", "treesfacts.js", "treeupdate.js",
+  "buttonfacts.js", "drawerfacts.js", "runbutton.sh",
+  "steerfacts.js"]; // a file that's changed from a phone
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",

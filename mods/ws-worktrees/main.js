@@ -51,14 +51,18 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, terminals, agents, knownAgents, hc, run, theme, settings, shared, setShared, props, openOverlay, closeOverlay, home, readTextFile, writeTextFile, notify, checking, window } from "herdr";
 import { exec, onWindows } from "./posix.js";
 import * as fs from "fs/promises";
-import { parseList, parseRefs, parsePrs, kindOf, labelOf, canMarkReady, readyArgs, markLabel, MARK_TIP, markBarTip, markReserve, keepReadied, markFailed, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason,
-  baseOf, fetchDue, behindChip, baseShort, updateButton, DIRTY_WHY, firstLine, mergeOutcome, unmergedOf, conflictTip, failLine, conflictStale,
+import { parseList, parsePrs, kindOf, labelOf, canMarkReady, readyArgs, markLabel, MARK_TIP, markBarTip, markReserve, keepReadied, markFailed, finished, ago, inside, unsaved, dotTip, removeLabel, removeReserve, readAgo, readAgain, opensLink, repoInfo, repoName, lockedReason,
+  fetchDue, behindChip, baseShort, updateButton, firstLine, conflictTip, failLine, conflictStale,
   prConflictChip, prHandButton, prHandState, prHandRefusal, realCwd, prBase as prBaseOf, prBaseRef, prHandBlock, sharedPrHand, sharedLine, mergeButton, MERGE_TEXT,
   duBytes, sizeText, sizeSum, SIZE_TIP, totalText, removeFinishedLabel } from "./facts.js";
+import * as facts from "./facts.js";
+import { readBase, readCounts, shaOf, updateTree } from "./treeupdate.js";
 import { MERGE_KEY, mergeOverlay, withMerged, closedId } from "./mergefacts.js";
 import { loadScripts, saveScripts, allowScripts, runScript, markSetUp } from "./treescripts.js";
 import { canOpenPr, baseName as prBase } from "./prcreatefacts.js";
 import { handMessage, prHandMessage, porcelainFiles, agentHere, atShell, handPlan, presetsOf, startPlan, defaultAgent, pendingAgent, sendGuard } from "./handfacts.js";
+import { gitKey, prKey } from "./handbook.js";
+import { takeHand, noteHand, dropHand, madeOf } from "./handtake.js";
 import { moreLine, earlierLine, pressMore, pressEarlier } from "./longlistfacts.js";
 import { treesDraw } from "./treelistfacts.js";
 
@@ -106,41 +110,6 @@ async function reposOf(def) {
   return mains;
 }
 
-// A repo's base branch (origin/HEAD's, else origin/main or origin/master, as Push & PR… takes it,
-// else a local main or master), what its rows count "behind" against and what a fetch brings in
-// for it (facts.js baseOf).
-async function readBase(main) {
-  const head = await git(main, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  let baseRef = head.ok ? head.out : null;
-  if (!baseRef) for (const b of ["main", "master"]) {
-    if ((await git(main, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${b}`])).ok) return { base: `origin/${b}`, ...baseOf({ base: `origin/${b}`, originHead: true }) };
-  }
-  if (!baseRef) for (const b of ["main", "master"]) if ((await git(main, ["show-ref", "--verify", "--quiet", `refs/heads/${b}`])).ok) { baseRef = b; break; }
-  if (!baseRef || head.ok) return { base: baseRef, ...baseOf({ base: baseRef, originHead: head.ok }) };
-  // A local base: the remote branch it follows, if any.
-  const remote = (await git(main, ["config", "--get", `branch.${baseRef}.remote`])).out;
-  const merge = (await git(main, ["config", "--get", `branch.${baseRef}.merge`])).out;
-  const there = remote && remote !== "." && merge
-    ? (await git(main, ["show-ref", "--verify", "--quiet", `refs/remotes/${remote}/${merge.replace(/^refs\/heads\//, "")}`])).ok : false;
-  return { base: baseRef, ...baseOf({ base: baseRef, remote, merge, upstreamThere: there }) };
-}
-
-// Each branch's last commit time, commits ahead of the base and behind it (facts.js parseRefs).
-async function readCounts(main, baseRef, behindRef) {
-  const ab = baseRef ? `%09%(ahead-behind:${baseRef})${behindRef && behindRef !== baseRef ? `%09%(ahead-behind:${behindRef})` : ""}` : "";
-  let refs = await git(main, ["for-each-ref", `--format=%(refname:short)%09%(committerdate:unix)${ab}`, "refs/heads"]);
-  // An older git has no ahead-behind: the dates alone (no counts, so no chips and no Update).
-  if (!refs.ok) refs = await git(main, ["for-each-ref", "--format=%(refname:short)%09%(committerdate:unix)", "refs/heads"]);
-  return parseRefs(refs.out);
-}
-
-// The commit the base counted against stands at now (a conflict remembers it: facts.js conflictStale).
-async function shaOf(main, ref) {
-  if (!ref) return null;
-  const r = await git(main, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
-  return r.ok ? r.out : null;
-}
-
 // When each repo's base was fetched last (its main checkout -> ms), for every copy of the screen:
 // a fetch reaches the network, so the layout's screen does it at most once every 5 minutes per repo.
 const FETCHED = new Map();
@@ -186,68 +155,16 @@ const SIZE_LIMIT = 30e3; // ms one `du` may take; a 14 GB checkout took 3.6 s
 const PR_HANDING = new Set(); // the paths whose press is under way
 const PR_PRESSED_AGAIN = new Set(); // the paths pressed again while their press was under way
 
-// Update on a row: the base fetched, then merged into the worktree's branch with `git merge --no-edit`,
-// never a rebase, and nothing pushed. Refused when the worktree has uncommitted files now (they may have
-// come since the row was drawn), a merge is already under way there, or another branch is checked out.
-// A merge that stops (files in conflict, a hook) is taken back with `git merge --abort`, so HEAD is where
-// it was before the press and no merge is left under way.
-// { kind: "merged" | "current" (nothing to merge) | "conflict", files | "failed", line, dirty? }
-async function updateTree(tree, repo) {
-  const p = tree.path;
-  const fail = (line, extra = {}) => ({ kind: "failed", line, ...extra });
-  // Nothing uncommitted (untracked included), no merge under way that isn't this one's to take back,
-  // and the row's branch checked out. Asked at the press and again right before the merge: a fetch
-  // can take a while, and an agent or a person can save a file meanwhile.
-  const guard = async () => {
-    const st = await git(p, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], 60000);
-    if (!st.ok) return fail(firstLine(st.err) || "git status failed");
-    const dirty = st.out.split("\n").filter(Boolean).length;
-    if (dirty) return fail(DIRTY_WHY, { dirty });
-    if ((await git(p, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).ok) return fail("a merge is already under way in it");
-    const on = await git(p, ["symbolic-ref", "--short", "-q", "HEAD"]);
-    if (!on.ok || on.out !== tree.branch) return fail(on.ok && on.out ? `it has ${on.out} checked out now, not ${tree.branch}` : "it has no branch checked out now");
-    return null;
-  };
-  const first = await guard();
-  if (first) return first;
-  const before = await git(p, ["rev-parse", "HEAD"]);
-  if (!before.ok) return fail(firstLine(before.err) || "git rev-parse failed");
-  if (repo.fetch) {
-    const f = await fetchBase(repo.main, repo.fetch, 120000);
-    if (!f.ok) return fail(firstLine(f.err, f.out) || "git fetch failed");
-    FETCHED.set(repo.main, Date.now());
-  }
-  // Read again: a repo's first fetch makes the remote branch a local base follows.
-  const ref = (await readBase(repo.main)).behindRef;
-  if (!ref) return fail("its repo has no base branch");
-  const n = await git(p, ["rev-list", "--count", `HEAD..${ref}`]);
-  if (!n.ok) return fail(firstLine(n.err) || "git rev-list failed");
-  if (Number(n.out) === 0) return { kind: "current" };
-  const again = await guard();
-  if (again) return again;
-  // HEAD moved meanwhile (a commit during the fetch): the merge would be onto something not looked at.
-  const still = await git(p, ["rev-parse", "HEAD"]);
-  if (still.out !== before.out) return fail(`its branch moved while ${baseShort(repo.base) || "the base"} was fetched: press Update again`);
-  const baseSha = await shaOf(repo.main, ref);
-  const m = await git(p, ["merge", "--no-edit", ref], 600000);
-  if (m.ok) return { kind: "merged" };
-  const u = await git(p, ["-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U"]);
-  const out = mergeOutcome({ code: 1, unmerged: unmergedOf(u.out), out: m.out, err: m.err });
-  if ((await git(p, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).ok) {
-    const a = await git(p, ["merge", "--abort"]);
-    if (!a.ok) return fail(`the merge stopped and couldn't be taken back (${firstLine(a.err) || "git merge --abort failed"}): run git merge --abort in ${tilde(p)}`);
-  }
-  const after = await git(p, ["rev-parse", "HEAD"]);
-  if (after.out !== before.out) return fail(`its branch moved during the merge: check ${tilde(p)}`);
-  return out.kind === "conflict" ? { ...out, head: before.out, base: baseSha } : out;
-}
+// Update on a row (treeupdate.js, which a phone goes by too): { kind: "merged" | "current" (nothing to merge) | "conflict", files |
+// "failed", line, dirty? }
+const UPDATE = { git, facts, fetch: fetchBase, fetched: (main) => FETCHED.set(main, Date.now()), tilde };
 
 // One repo: its base branch and its linked worktrees, most recently committed first.
 async function readRepo(main) {
   const list = await git(main, ["worktree", "list", "--porcelain"]);
-  const { base: baseRef, behindRef, fetch } = await readBase(main);
-  const facts = await readCounts(main, baseRef, behindRef);
-  const baseSha = await shaOf(main, behindRef);
+  const { base: baseRef, behindRef, fetch } = await readBase(UPDATE, main);
+  const facts = await readCounts(UPDATE, main, baseRef, behindRef);
+  const baseSha = await shaOf(UPDATE, main, behindRef);
   // Where setup has run: the worktrees whose own git folder holds the mark.
   const gitDir = main.endsWith("/.bare") ? main : `${main}/.git`;
   const done = await exec("sh", ["-c", 'for d in "$1"/worktrees/*/; do [ -e "$d/herdr-setup" ] && cat "$d/gitdir"; done; true', "sh", gitDir]).catch(() => ({ stdout: "" }));
@@ -480,9 +397,9 @@ export default class Worktrees extends View {
           && fetchDue({ force, seen: this.seen(), last: FETCHED.get(r.main), now: Date.now() })).map(async (r) => {
           FETCHED.set(r.main, Date.now());
           if (!(await fetchBase(r.main, r.fetch)).ok || turn !== this.turn) return;
-          const b = await readBase(r.main);
-          const facts = await readCounts(r.main, b.base, b.behindRef);
-          const baseSha = await shaOf(r.main, b.behindRef);
+          const b = await readBase(UPDATE, r.main);
+          const facts = await readCounts(UPDATE, r.main, b.base, b.behindRef);
+          const baseSha = await shaOf(UPDATE, r.main, b.behindRef);
           if (turn !== this.turn) return;
           Object.assign(r, { base: b.base, behindRef: b.behindRef, baseSha, fetch: b.fetch });
           for (const x of r.trees) { const f = facts.get(x.branch); if (f) Object.assign(x, { ahead: f.ahead, behind: f.behind }); }
@@ -620,7 +537,7 @@ export default class Worktrees extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       let res;
-      try { res = await updateTree(tree, repo); } catch (e) { res = { kind: "failed", line: message(e) }; }
+      try { res = await updateTree(UPDATE, tree, repo); } catch (e) { res = { kind: "failed", line: message(e) }; }
       UPDATING.delete(path);
       delete busy[path];
       this.movedAt[path] = Date.now();
@@ -711,8 +628,15 @@ export default class Worktrees extends View {
     this.busy[path] = "hand";
     cx.notify();
     cx.spawn(async (cx) => {
-      let next = null;
+      let next = null, held = null;
       const now = () => Date.now();
+      // Whoever is told or started has it (handtake.js), for the bell, Needs you and phones too.
+      const takes = async (agent, terminal = null) => {
+        const rec = { key: prKey(pr.url) ?? gitKey(path), kinds: [...(pr.conflicts ? ["conflicts"] : []), "behind"], ws: def?.id ?? "", at: now(), by: "window", state: terminal ? "sent" : "starting", agent, number: pr.number, ...(terminal && { terminal, made: madeOf(terminal), since: now() }) };
+        const no = await takeHand(rec, [gitKey(path)]);
+        if (!no) held = rec;
+        return no;
+      };
       try {
         // The uncommitted files now, which the message names (F1); null: couldn't be read, so it says there may be some.
         const st = await git(path, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "status", "--porcelain"], 60000);
@@ -731,8 +655,11 @@ export default class Worktrees extends View {
           // hc's own guard from the core's word for it (handfacts.js sendGuard: --if idle only when that is "idle"; Herdr's
           // "idle" may be the core's "done"), else the look just above.
           const only = sendGuard(look.all.find((x) => String(x.address) === plan.send));
-          const r = await hc(["send", ...only, "--", plan.send, text]).catch((e) => ({ code: 1, stderr: message(e) }));
-          if (r.code !== 0) next = { fail: `Couldn't hand it over: ${firstLine(r.stderr, r.stdout) || "hc send failed"}`, failAt: now(), at: now() };
+          const no = await takes(who, plan.send);
+          const r = no ? null : await hc(["send", ...only, "--", plan.send, text]).catch((e) => ({ code: 1, stderr: message(e) }));
+          if (r && r.code !== 0) await dropHand(held);
+          if (no) next = { note: no, noteAt: now(), at: now() };
+          else if (r.code !== 0) next = { fail: `Couldn't hand it over: ${firstLine(r.stderr, r.stdout) || "hc send failed"}`, failAt: now(), at: now() };
           else {
             next = { agent: who, terminal: plan.send, how: "sent", at: now(), worked: false };
             notify({ title: `Asked ${who} to bring ${name} into #${pr.number}`, body: `${branch}${pr.title ? ` · ${pr.title}` : ""}`, level: "info",
@@ -741,23 +668,26 @@ export default class Worktrees extends View {
         } else {
           const launch = startPlan({ def, presets: presetsOf(shared("workspaces.presets"), def?.id) ?? [], known: await knownAgents().catch(() => []),
             text, launcher: shared("workspaces.launcher") === true, platform: window()?.platform });
+          const no = await takes(launch.name);
           const task = launch.task ? { task: launch.task } : {};
           const space = on?.spaces?.[0] ?? null;
           const tab = `Merge ${name}`;
           // focus false: the list stays in front, its row saying who took it (the toast's click shows the agent).
-          const made = space
+          const made = no ? null : space
             ? await herdrDo("tab.new", { space: space.id, name: tab, folder: path, argv: launch.argv, focus: false, ...task })
             : await herdrDo("space.new", { folder: path, tab, argv: launch.argv, focus: false, ...task });
           const t = made?.terminal ? String(made.terminal) : null;
           // No terminal back: nothing to follow, so it failed and the button is back (as the bell's start, F3).
-          if (!t) next = { fail: `${launch.name} didn't start: Herdr didn't say which terminal it made.`, failAt: now(), at: now() };
+          if (t) await noteHand(held, { terminal: t, since: now(), made: madeOf(t) }); else if (held) await dropHand(held);
+          if (no) next = { note: no, noteAt: now(), at: now() };
+          else if (!t) next = { fail: `${launch.name} didn't start: Herdr didn't say which terminal it made.`, failAt: now(), at: now() };
           else {
             next = { agent: launch.name, terminal: t, how: "started", at: now(), worked: false, handed: { terminal: t, at: now(), seen: false } };
             notify({ title: `Started ${launch.name} to bring ${name} into #${pr.number}`, body: `${branch}${pr.title ? ` · ${pr.title}` : ""}`, level: "info",
               action: { name: "agent.focus", args: { terminal: t } } });
           }
         }
-      } catch (e) { next = { fail: `Couldn't start an agent: ${firstLine(message(e))}`, failAt: now(), at: now() }; }
+      } catch (e) { if (held) await dropHand(held); next = { fail: `Couldn't start an agent: ${firstLine(message(e))}`, failAt: now(), at: now() }; }
       if (next && PR_PRESSED_AGAIN.has(path)) {
         const again = next.terminal ? prHandRefusal(next, { on: true, starting: next.how === "started" }) : null;
         if (again) Object.assign(next, { note: again, noteAt: now() });
@@ -787,6 +717,14 @@ export default class Worktrees extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       const text = handMessage({ ref: repo.behindRef || repo.base, branch, path, files: u.files });
+      // Whoever is told or started has it (handtake.js): a second press, or one on a phone, is refused until that's over.
+      let held = null;
+      const takes = async (agent, terminal = null) => {
+        const now = Date.now(), rec = { key: gitKey(path), kinds: ["update"], ws: def?.id ?? "", at: now, by: "window", state: terminal ? "sent" : "starting", agent, ...(terminal && { terminal, made: madeOf(terminal), since: now }) };
+        const no = await takeHand(rec, [prKey(tree.pr?.url)]);
+        if (!no) held = rec;
+        return no;
+      };
       try {
         const all = terminals(), ag = agents();
         const here = all.filter((x) => x.cwd && !String(x.address ?? "").includes("/") && inside(x.cwd, path));
@@ -800,24 +738,32 @@ export default class Worktrees extends View {
         if (plan.wait) Object.assign(u, { fail: "The agent it started isn't ready yet. Go to its tab.", failAt: Date.now() });
         else if (plan.send) {
           const who = a && String(a.address) === plan.send ? a.app || "its agent" : "the agent it started";
-          const r = await hc(["send", "--", plan.send, text]).catch((e) => ({ code: 1, stderr: message(e) }));
-          if (r.code !== 0) Object.assign(u, { fail: `Couldn't hand it over: ${firstLine(r.stderr, r.stdout) || "hc send failed"}`, failAt: Date.now() });
+          const no = await takes(who, plan.send);
+          const r = no ? null : await hc(["send", "--", plan.send, text]).catch((e) => ({ code: 1, stderr: message(e) }));
+          if (no) Object.assign(u, { fail: no, failAt: Date.now() });
+          else if (r.code !== 0) { await dropHand(held); Object.assign(u, { fail: `Couldn't hand it over: ${firstLine(r.stderr, r.stdout) || "hc send failed"}`, failAt: Date.now() }); }
           else notify({ title: `Asked ${who} to merge ${name} into ${branch}`, body: `${u.files.length} file${u.files.length === 1 ? "" : "s"} to resolve`, level: "info",
             action: { name: "agent.focus", args: { terminal: plan.send } } });
         } else {
           const launch = startPlan({ def, presets: presetsOf(shared("workspaces.presets"), def?.id) ?? [], known: await knownAgents().catch(() => []),
             text, launcher: shared("workspaces.launcher") === true, platform: window()?.platform });
+          const no = await takes(launch.name);
+          if (no) throw new Error(no);
           const task = launch.task ? { task: launch.task } : {};
           const space = on?.spaces?.[0] ?? null;
           const tab = `Merge ${name}`;
           const made = space
             ? await herdrDo("tab.new", { space: space.id, name: tab, folder: path, argv: launch.argv, ...task })
             : await herdrDo("space.new", { folder: path, tab, argv: launch.argv, ...task });
+          if (made?.terminal) await noteHand(held, { terminal: String(made.terminal), since: Date.now(), made: madeOf(made.terminal) }); else await dropHand(held);
           u.handed = made?.terminal ? { terminal: String(made.terminal), at: Date.now(), seen: false } : null;
           notify({ title: `Started ${launch.name} to merge ${name} into ${branch}`, body: `${u.files.length} file${u.files.length === 1 ? "" : "s"} to resolve`, level: "info",
             ...(made?.terminal ? { action: { name: "agent.focus", args: { terminal: String(made.terminal) } } } : {}) });
         }
-      } catch (e) { Object.assign(u, { fail: `Couldn't start an agent: ${firstLine(message(e))}`, failAt: Date.now() }); }
+      } catch (e) {
+        if (held) await dropHand(held);
+        Object.assign(u, { fail: held ? `Couldn't start an agent: ${firstLine(message(e))}` : firstLine(message(e)), failAt: Date.now() });
+      }
       delete busy[path];
       this.movedAt[path] = Date.now();
       cx.notify();

@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { world, mac, endAll, number, sha, until, BEN } from "./phone-code-world.mjs";
 import { SWAP } from "../mods/ws-switcher/phone/put.js";
-import { changesOf } from "../mods/ws-switcher/phone/filesave.js";
 import { kept, thingWords } from "../mods/ws-settings/phonelists.js";
 
 after(endAll);
@@ -36,10 +35,9 @@ test("read, saved, put back, and put back again; the mode stays and nothing is l
   eq(await x.save({ was: sha(NEW) }), { is: "in", same: true, sum: sha(NEW), bytes: Buffer.byteLength(NEW) });
   const lines = fs.readFileSync(`${x.w.dir}/sets.jsonl`, "utf8"); for (const t of ["Checkout", x.w.h]) assert.ok(!lines.includes(t), t);
 });
-test("changed since: nothing is written, what's there comes along; Keep mine is a new press on that one", async () => {
+test("changed since: nothing is written, the sum of what's there comes along; Keep mine is a new press on that one", async () => {
   const x = await up(), act = number(); fs.writeFileSync(x.f, OTHER);
-  eq(await x.save({ act }), no("changed", { now: { sum: sha(OTHER), text: OTHER, edit: true } })); eq(x.read(), OTHER);
-  eq(await x.m.ask("file_differs", { ...x.at, with: NEW }), { state: "here", sum: sha(OTHER), text: OTHER, edit: true, changes: " # Plan\n \n-- Cart, done\n-- Checkout\n+- Cart\n+- Checkout with Apple Pay", pieces: [[1, 1, 6]] });
+  eq(await x.save({ act }), no("changed", { now: { sum: sha(OTHER), edit: true } })); eq(x.read(), OTHER);
   fs.rmSync(x.f); eq(await x.m.did(act), no("changed", { now: null })); fs.writeFileSync(x.f, OTHER);
   eq((await x.save({ was: sha(OTHER) })).is, "in"); eq(x.read(), NEW); eq(x.books().length, 1);
 });
@@ -71,7 +69,7 @@ for (const [when, mark] of [["right before the swap", "# compared\n"], ["in the 
   const x = await up(), code = SWAP.code; SWAP.code = code.replace(mark, () => `${mark}{ open(my $h, ">", "$at.mac"); print $h "${OTHER}"; close($h); rename("$at.mac", $at); }\n`);
   let r; try { r = await x.save(); } finally { SWAP.code = code; }
   const now = x.read(); eq(now, OTHER); eq(x.left(), []);
-  if (r.is === "in") eq(x.books().length, 1); else eq([r.why, r.now.text], ["changed", OTHER]); // by what's there
+  if (r.is === "in") eq(x.books().length, 1); else eq([r.why, r.now.sum], ["changed", sha(OTHER)]); // by what's there
 });
 test("two phones at once: one is in, the other hears of it", async () => {
   const x = await up(), r = await Promise.all([x.save(), x.save({ with: OTHER }, { l: x.m.line(), who: BEN })]);
@@ -91,6 +89,8 @@ test("a key in it is told of, and that it was seen is written down", async () =>
   const x = await up(), key = `sk-ant-${"api03-MadeUp0ForThisExample1Only2".repeat(2)}`; fs.writeFileSync(x.f, `${key}\n`);
   eq((await x.m.ask("file_edit", x.at)).keys, [[0, key.length]]);
   eq(x.m.worker.looked.things.filter((e) => e.what === "show").map((e) => [e.on, e.of]), [["shop/docs/plan.md", "text"]]);
+  // No other answer has it: a refusal says that it's another text, and file_edit is where it's read.
+  const act = number(); for (const r of [await x.save({ act }), await x.m.did(act)]) { eq([r.why, r.now.sum], ["changed", sha(`${key}\n`)]); assert.ok(!JSON.stringify(r).includes("MadeUp0")); }
 });
 test("a worktree's row has its repo and branch, one that did nothing has none", async () => {
   const x = await up(), tree = x.shop.trees[0].place; fs.writeFileSync(`${x.w.cart}/a.md`, OLD);
@@ -110,10 +110,4 @@ for (const [when, wrote, is] of [["before the swap", null, "never"], ["after it"
   if (is === "in") eq([r.sum, r.bytes, r.back.act], [sha(NEW), Buffer.byteLength(NEW), act]);
   eq(x.books().length, is === "never" ? 0 : 1);
   n.worker.looked.write(); eq(kept(fs.readFileSync(`${x.w.dir}/looked.json`, "utf8")).things.filter((e) => e.what === "file").map((e) => e.unsure === true), is === "never" ? [] : [is === "unsure"]);
-});
-test("what differs, as git shows it", () => {
-  const n = (k) => Array.from({ length: k }, (_, i) => `${i + 1}`), text = (l) => `${l.join("\n")}\n`, a = n(30), b = a.slice(); b[4] = "five"; b.splice(20, 1); b.push("31");
-  const r = changesOf(text(a), text(b)); eq(r.pieces, [[2, 2, 8], [18, 18, 7], [28, 27, 4]]); eq(r.changes.split("\n").length, 19);
-  eq(changesOf("", "a\n"), { changes: "+a", pieces: [[0, 1, 1]] }); eq(changesOf("a", "a\n").changes, "-a\n\\ No newline at end of file\n+a"); eq(changesOf(OLD, OLD), { changes: "", pieces: [] });
-  eq(changesOf("", text(n(2500))).more, true);
 });

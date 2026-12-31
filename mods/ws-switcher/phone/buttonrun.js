@@ -17,7 +17,7 @@ import { unbase64 } from "../signfacts.js";
 import { RUN_LABEL, RUN_SPACE, RUN_AT, RUN_ACT, STOP_GRACE, allowedFile, allowCheck, exitFacts, lockName, panelArgv, runKey, seenText, withAllowed } from "../buttonfacts.js";
 import { labelsFor, nextOrder, LABEL, ORDER } from "../drawerfacts.js";
 import { Held } from "../cardhold.js";
-import { runs } from "./buttons.js";
+import { going, runs } from "./buttons.js";
 import { Front } from "./front.js";
 import { sumOfText } from "./keptexts.js";
 import { put, seen as onDisk, swap } from "./put.js";
@@ -31,7 +31,7 @@ const NONE = new Set(["not_found", "refused", "invalid_params", "spawn_failed"])
 export class ButtonRun {
   // buttons: buttons.js. texts: keptexts.js. lock(ws, name): cardstarts.js lock(). script: runbutton.sh beside the copy. grace: a test's own times.
   constructor({ reads, does, buttons, texts, lock, script, home, wait, grace = STOP_GRACE, front = (pid) => new Front(pid), signal = (group, sig) => process.kill(-group, sig), now = Date.now, log = () => {} }) {
-    Object.assign(this, { reads, does, buttons, texts, lock, script, home, wait, grace, front, signal, now, log, made: new Map(), turns: new Map(), settling: new Map() });
+    Object.assign(this, { reads, does, buttons, texts, lock, script, home, wait, grace, front, signal, now, log, made: new Map(), turns: new Map(), settling: new Map(), lates: new Map() });
     does.kind("button", { judge: (x) => this.judged(x), tells: (x) => this.tells(x), nows: (x) => this.nows(x), nevers: (x) => this.nevers(x) });
     reads.gate.add("button_do", "one", (phone, a, _l, [d]) => this.press(phone, a, d), null, false, null, true);
   }
@@ -64,15 +64,19 @@ export class ButtonRun {
     const refuse = (why, more) => no(why, { ...more, ...(stopped && { stopped: true }) });
     try {
       try { wire = await buttons.dial(); } catch { /* said below, once the rest is known */ }
-      let list = wire ? await wire.list().catch(() => null) : null, old = null, key = it.place;
+      let list = null, old = null, key = it.place;
       if (again) {
+        list = await wire?.list().catch(() => null);
         if (!list) return no("engine");
         const w = await buttons.whole(d, button, null);
         if (w.state !== "here") return no(w.state);
         old = buttons.runsOf(d, w.b, w.places, list).find((r) => r.run.session === it.session && r.run.made === it.made);
         if (!old) return no("gone");
         key = old.run.place;
-      } else try { held = await this.take(d.id, button); } catch (e) { return await this.beaten(e, d, button, key, wire); }
+      } else {
+        try { held = await this.take(d.id, button); } catch (e) { return await this.beaten(e, d, button, key, wire); }
+        list = await wire?.list().catch(() => null); // only now: whoever had the lock until this moment may have started it
+      }
       const w = await buttons.whole(d, button, key), page = async () => ({ now: await buttons.page(d, { button, place: key, ...(again && { session: it.session, made: it.made }) }) });
       if (w.state !== "here") return no(w.state);
       if (!w.where?.at) return no("folder");
@@ -97,9 +101,11 @@ export class ButtonRun {
       }
       const refused = (why, more) => refuse(why, { ...more, ...(allows && { allowed: true }) });
       if (again) {
-        if (runs(old.t)) {
+        if (await this.up(old.t)) {
           run.step("stops");
-          if (!await this.turn(old.t, () => this.halt(wire, old.t))) return no("stayed", { run: this.runOf(run.entry.ws, button, old.t) });
+          const is = await this.turn(old.t, () => this.halt(wire, old.t));
+          if (is === null) return null;
+          if (!is) return no("stayed", { run: this.runOf(run.entry.ws, button, old.t) });
           stopped = true;
         }
         run.step("starts");
@@ -120,7 +126,7 @@ export class ButtonRun {
       try {
         const r = await wire.call("terminal.run", { argv: panelArgv(command, this.script, act), cwd: w.where.at, keep: true, no_parent: true, no_notify: true, labels });
         if (typeof r?.address === "string") t = { id: r.address, made: r.created_ms };
-      } catch (e) { if (NONE.has(e?.kind)) return refused("engine"); return null; } // no answer says nothing: judged() looks
+      } catch (e) { if (NONE.has(e?.kind)) return refused("engine"); this.lates.set(act, { list: this.reads.engine.listedAt, at: null }); this.reads.engine.list(); return null; } // no answer says nothing: judged() looks
       if (!t) return null;
       this.made.set(act, { id: t.id, made: t.made, labels, live: true, pid: null, front: null });
       await this.listed(wire, act, t);
@@ -154,7 +160,7 @@ export class ButtonRun {
       if (t) {
         this.made.set(act, t);
         since ??= this.now();
-        if (runs(t) || exitFacts(this.buttons.exit(t).text).ended || this.now() - since >= SETTLES) return;
+        if (runs(t) || this.buttons.over(t) || this.now() - since >= SETTLES) return;
       } else if (wire.over) return;
       await pause(LOOKS);
     }
@@ -180,9 +186,20 @@ export class ButtonRun {
       if (!t || !(this.reads.gate.sessionAt(t.id, t.made)?.ws === d.id || this.now() - t.made < YOUNG)) return no("gone");
       const b = this.buttons.commands(d.id).buttons.find((x) => x.id === button);
       run.begin({ look: { what: "button", on: b ? this.buttons.nameOf(b) : button.slice(0, 120), how: "stop" }, by: { do: "stop", button, session, made, at: this.now() } });
-      if (runs(t) && !await this.turn(t, () => this.halt(wire, t))) return no("stayed", { run: this.runOf(d.id, button, t) });
-      return { is: "in" };
+      const is = !await this.up(t) || await this.turn(t, () => this.halt(wire, t));
+      return is === null ? null : is ? { is: "in" } : no("stayed", { run: this.runOf(d.id, button, t) });
     } finally { wire.close(); }
+  }
+  // Whether it runs, by what's in front of its terminal now: the engine's word is up to half a second old. One that has just begun gets
+  // its moment to come to the front. Once its code is written, what's in front is somebody's own.
+  async up(t) {
+    const front = this.front(t.pid);
+    for (const end = this.now() + SETTLES; ; await pause(LOOKS)) {
+      if (this.buttons.over(t)) return false;
+      const f = await front.look();
+      if (f ? f.group > 1 && f.group !== t.pid : runs(t)) return true;
+      if (this.now() >= end || this.buttons.state(t).state !== "starts") return false;
+    }
   }
   // One stop at a time of each terminal; a second one finds it stopped.
   async turn(t, fn) {
@@ -191,23 +208,25 @@ export class ButtonRun {
     this.buttons.stops.add(key);
     try { return await mine; } finally { if (this.turns.get(key) === mine) { this.turns.delete(key); this.buttons.stops.delete(key); } }
   }
-  // Ctrl+C as typed there, then SIGTERM, then SIGKILL to the group in front, never to the terminal's own shell. Whether it stopped.
+  // Ctrl+C as typed there, then SIGTERM, then SIGKILL to the group in front, never to the terminal's own shell. Whether it stopped; null when the
+  // engine went away meanwhile: what has the terminal's number then may be somebody else's, so nothing more is sent.
   async halt(wire, t) {
     const front = this.front(t.pid);
     // The group in front that isn't the shell's; 0: none, it stopped; null: nobody can tell now.
     const group = async () => { const f = await front.look(); return !f ? null : f.group === t.pid || f.group <= 1 ? 0 : f.group; };
-    const gone = async () => { if (await group() === 0) return true; try { const g = await wire.get(t.id); return !g.live || g.made !== t.made; } catch (e) { return e?.kind === "not_found"; } };
-    const until = async (ms) => { for (const end = this.now() + ms; this.now() < end;) { await pause(LOOKS); if (await gone()) return true; } return false; };
-    const kill = async (sig) => { const g = await group(); if (g) try { this.signal(g, sig); } catch { /* it ended just now */ } };
+    const gone = async () => { if (this.buttons.over(t) || await group() === 0) return true; try { const g = await wire.get(t.id); return !g.live || g.made !== t.made; } catch (e) { return e?.kind === "not_found"; } };
+    const until = async (ms) => { for (const end = this.now() + ms; this.now() < end;) { await pause(LOOKS); if (await gone()) return true; if (wire.over) return null; } return false; };
+    const kill = async (sig) => { const g = await group(); if (g && !wire.over) try { this.signal(g, sig); } catch { /* it ended just now */ } };
     // The engine says so up to half a second later, and the answer goes by what it says.
     const over = async () => { this.see(t); for (const end = this.now() + SETTLES; this.now() < end && this.going({ session: t.id, made: t.made });) await pause(LOOKS); return true; };
     if (await gone()) return over();
     try { const s = await wire.still(t.id); s.write(Buffer.from("\x03")); await wire.get(t.id); s.close(); } catch (e) { this.log("Ctrl+C for a run button:", e?.kind ?? e?.name); }
-    if (await until(this.grace[0])) return over();
-    await kill("SIGTERM");
-    if (await until(this.grace[1])) return over();
-    await kill("SIGKILL");
-    return await until(this.grace[2]) ? over() : false;
+    for (const [i, next] of ["SIGTERM", "SIGKILL", null].entries()) {
+      const is = await until(this.grace[i]);
+      if (is !== false) return is && over();
+      if (next) await kill(next);
+    }
+    return false;
   }
   // Its failure counts as seen: its button isn't red any more. Never over what was written since.
   see(t) {
@@ -233,7 +252,7 @@ export class ButtonRun {
   // What was allowed stays allowed, also when nobody remembers any more why it didn't run.
   nows(x) { return !x.more && x.why === "engine" && x.by?.text ? { allowed: true } : {}; }
   nevers(x) { return x.by?.do === "again" && !this.going(x.by) ? { stopped: true } : {}; }
-  going(by) { const t = this.terminals().find((x) => x.id === by.session && x.made === by.made); return Boolean(t && runs(t)); }
+  going(by) { const t = this.terminals().find((x) => x.id === by.session && x.made === by.made); return Boolean(t && going(t, this.buttons.exit(t).text)); }
   // The exit files name the starts they're of.
   noted(act) {
     const dir = `${this.home}/.herdr/cache/run-buttons`;
@@ -247,6 +266,13 @@ export class ButtonRun {
     if (!known) return { is: "unsure", later: true };
     if (by.do === "stop") return { is: this.going(by) ? "never" : "in" };
     if (this.now() - by.at < YOUNG) return { is: "unsure", later: true };
+    // The engine never answered, and may still do it once it's awake: until it has given a new list, and a moment more to tell of it.
+    const late = this.lates.get(x.act);
+    if (late) {
+      if (late.at === null && this.reads.engine.listedAt !== late.list) late.at = this.now();
+      if (late.at === null || this.now() - late.at < SETTLES) return { is: "unsure", later: true };
+      this.lates.delete(x.act);
+    }
     if (!by.text) return { is: "never" };
     const p = partsOf(unbase64(by.text)), all = this.buttons.allowed().data?.[runKey(x.ws, by.button)];
     return typeof all === "string" && sumOfText(all) === p.command ? no("engine") : { is: "never" };

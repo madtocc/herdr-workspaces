@@ -65,6 +65,28 @@ test("a commit pushed between look and press, and one between the Mac's look and
   assert.equal((await again.m.did(b.act)).now.head, "c".repeat(40), "also after a new start");
 });
 
+test("its base becomes another branch: nothing is merged; in the very last moment, it's said where it went", LONG, async () => {
+  const { w, m } = await start(), l = await m.look(), { longs } = m.worker, go = longs.go.bind(longs);
+  longs.go = (...a) => { w.gh.pull(12, { baseRefName: "release" }); return go(...a); };
+  const r = await m.send(m.press(l)); longs.go = go;
+  assert.deepEqual([r.is, r.why, r.now?.into, deeds(w)], ["no", "changed", "release", []]);
+  w.gh.pull(12, { baseRefName: "main" });
+  w.gh.set((g) => { g.before = { "pr merge": { repo: "acme/shop", number: 12, set: { baseRefName: "release" } } }; });
+  const s = m.press(await m.look()); await m.send(s);
+  const { is, result, into } = await m.ends(s.act);
+  assert.deepEqual([is, result, into, deeds(w)], ["in", "merged", "release", ["merge 12 --squash"]]);
+});
+
+for (const [name, said] of [["the line breaks", "error connecting to api.github.com"], ["GitHub stumbles", "HTTP 502: Bad Gateway (https://api.github.com/graphql)"]]) test(`${name} after it merged, and GitHub still says open: running, never a no`, LONG, async () => {
+  const w = world(); task(w, "acme", "ACM-1", card("ACM-1", "review", `pr: ${URL12}\n`));
+  const { m } = await start(w), s = m.press(await m.look()), heard = [];
+  w.gh.set((g) => { g.after = { fails: said }; g.late = 2; });
+  const first = m.send(s).then((r) => heard.push(r.is));
+  await until(async () => { const r = await m.did(s.act); heard.push(r.is); return r.is !== "running"; }, "the end", 45000); await first;
+  assert.ok(!heard.includes("no"), heard.join());
+  assert.deepEqual([(await m.ends(s.act)).result, deeds(w), status(read(w, "acme", "ACM-1"))], ["merged", ["merge 12 --squash"], "done"]);
+});
+
 test("GitHub says it late: running until then, and never merged before", LONG, async () => {
   const { w, m } = await start(), l = await m.look();
   w.gh.set((g) => { g.late = 3; });

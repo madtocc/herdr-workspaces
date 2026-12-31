@@ -65,7 +65,9 @@ import { PrMerge } from "./prmerge.js";
 import { GitDo } from "./gitdo.js";
 import { PrOpen } from "./propen.js";
 import { Remotes } from "./remotes.js";
+import { Trees } from "./trees.js";
 import { Pulls } from "./prs.js";
+import { Trouble } from "./trouble.js";
 import { Reads1 } from "./reads1.js";
 import { Tasks } from "./tasks.js";
 import { AlwaysChat } from "./alwayschat.js";
@@ -184,11 +186,14 @@ export class Worker {
     this.fileSave = new FileSave({ reads: this.reads, does: this.does, before: this.settings.changes.before, dir: d.dir, now: this.d.now, log: this.d.log, ...d.fileSave });
     this.remotes = new Remotes({ files: this.reads.files, home: this.reads.home, dir: d.dir });
     this.longs = new Longs({ gate: this.gate, does: this.does, remotes: this.remotes, dir: d.dir, home: this.reads.home, log: this.d.log, ...d.longs });
+    this.trees = new Trees({ hand: (...a) => this.troubles?.hand(...a) ?? null, reads: this.reads, remotes: this.remotes, longs: this.longs, does: this.does, socket, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.trees });
+    this.starting.leaves = (at) => this.trees.leaves(at);
     this.cardOwed = new CardOwed({ reads: this.reads, put: this.owes.put, log: this.d.log }); // what a merge or a new pull request leaves to be written on a card
     this.pulls = new Pulls({ reads: this.reads, remotes: this.remotes, longs: this.longs, home: this.reads.home, dir: d.dir, agents: (top) => this.gitDo?.agents(top) ?? { agents: [], unsure: true }, hand: async (ws, phone, what) => this.troubles?.hand(ws, phone, what) ?? null, now: this.d.now, log: this.d.log, ...d.pulls });
     this.merges = new PrMerge({ reads: this.reads, does: this.does, longs: this.longs, remotes: this.remotes, pulls: this.pulls, cardOwed: this.cardOwed, home: this.reads.home, dir: d.dir, log: this.d.log });
     this.gitDo = new GitDo({ reads: this.reads, does: this.does, longs: this.longs, dir: d.dir, home: this.reads.home, hand: async (...a) => (await this.troubles?.hand(...a)) ?? null, now: this.d.now, log: this.d.log });
     this.prOpen = new PrOpen({ reads: this.reads, does: this.does, longs: this.longs, git: this.gitDo, owed: this.cardOwed, pulls: this.pulls, runs: this.autos.runs, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log });
+    this.troubles = this.starting.troubles = new Trouble({ reads: this.reads, home: this.reads.home, pulls: this.pulls, remotes: this.remotes, starts: this.starts, picks: (who, name) => this.cardStarts.picks(who, name), does: this.does, lives: this.lives, start: this.starting, longs: this.longs, trees: this.trees, now: this.d.now, log: this.d.log }); // who has a pull request's or a checkout's trouble in hand: troubles.hand()
     new Reads1({ gate: this.gate, reads: this.reads, does: this.does, rows: (ws) => this.settings.accounts.rows(ws), now: this.d.now, log: this.d.log });
     this.tasks = new Tasks({ reads: this.reads, does: this.does, starts: this.starts, home: this.reads.home, log: this.d.log, ...d.tasks });
     this.chats = new AlwaysChat({ reads: this.reads, does: this.does, tasks: this.tasks, home: this.reads.home });
@@ -273,6 +278,7 @@ export class Worker {
     this.compacts.stop();
     this.listens.stop();
     this.longs.stop();
+    this.trees.stop();
     this.pulls.stop();
     this.reads.stop();
     this.left.stop();
@@ -334,6 +340,7 @@ export class Worker {
     this.looked.look(() => openNow({ lines: this.lines, gate: this.gate, ties: this.reads.ties, phone: (id) => this.phone(id) }));
     this.lives.look();
     this.owes.look();
+    this.troubles.tick();
     this.pictures.look(list); // a removed phone's go, and what's too old
     this.backs.look(rest);
     this.agentNumbers.look();

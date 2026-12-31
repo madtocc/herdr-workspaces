@@ -20,37 +20,34 @@
 //     the row says so and goes to its tab, and nothing else is started meanwhile.
 // The message (prhandfacts.js handText) is the wake lines the card's agent gets, plus checking first (F6) and the
 // worktree's uncommitted files to keep (F1). One hand per card and pull request at a time (F4): a press is taken or
-// refused before anything waits, so a second one, from either view, is told it's already handed. The hands are kept in
-// ~/.herdr/runner/prhands.json too, so a restart doesn't forget one that's starting (prhandfacts.js restoredHand).
+// refused before anything waits, so a second one, from either view, is told it's already handed. Who has it is written in one
+// record for the whole Mac (handbook.js, ~/.herdr/hands), taken before anyone is told or started, so a Worktrees row, Changes and a
+// phone see it, and theirs stand here as `theirs`, drawn like the switcher's own. A restart doesn't forget one that's starting
+// (prhandfacts.js restoredHand). ~/.herdr/runner/prhands.json is from before that: it's read once and moved over.
 
 import { agents, terminals, spaces, panes, shared, setShared, readTextFile, writeTextFile, hc, notify, home, appHome, knownAgents, window } from "herdr";
 import { exec } from "./posix.js";
 import { runnerDir, exists, split, field, withFields, folderPath, expand, tilde, message, Store } from "./automations.js";
-import { HANDS_KEY, handKeyOf, agentWord } from "./notif.js";
+import { HANDS_KEY, handKeyOf, handOn, agentWord } from "./notif.js";
 import { atShell, agentHere, presetsOf, startPlan, defaultAgent, pendingAgent, sendGuard } from "./handfacts.js";
 import { setUp } from "./treescripts.js";
-import { pressPlan, tickPlan, refusedPlan, needsOf, keptHands, herePlan, handText, dirtyFiles, firstLine, plainBranch, treePath, worktreeOf } from "./prhandfacts.js";
+import { prKey, gitKey, standing, recordOf, handFrom, prsKeyOf, sameHand } from "./handbook.js";
+import { book, sessionsNow, madeOf, takeHand, dropHand } from "./handtake.js";
+import { pressPlan, tickPlan, refusedPlan, needsOf, keptHands, herePlan, handText, wakesOf, dirtyFiles, firstLine, plainBranch } from "./prhandfacts.js";
+import { rootFrom, gitRepo, makeTree, differs as differsFrom } from "./treemake.js";
 
 const base = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d === "/" ? d : `${d}/`));
 // A card's file, from its pull request's key in workspaces.prs (the file, or "<file>#<repo>|<branch>").
 const fileOf = (key) => { const at = key.indexOf(".md#"); return at >= 0 ? key.slice(0, at + 3) : key; };
+const LOOKS = 1000; // between two looks at the records
+const KIND = { checks: "checks", reviews: "changes", conflicts: "conflicts" }; // prhandfacts.js wakesOf's words as handbook.js'
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-// Where Herdr's worktree menu puts new worktrees: `worktrees.directory` in settings.json, else ~/.herdr/worktrees
-// (a copy of ws-board/main.js worktreeRoot: change both).
-async function worktreeRoot() {
-  const userHome = home().replace(/\\/g, "/").replace(/\/$/, "");
-  const fallback = `${userHome}/.herdr/worktrees`;
-  const raw = await readTextFile(`${appHome()}/settings.json`).catch(() => null);
-  let d = "~/.herdr/worktrees";
-  if (raw) { try { d = JSON.parse(raw)?.worktrees?.directory ?? d; } catch {} }
-  if (typeof d !== "string" || !d.trim()) return fallback;
-  let p = d.trim().replace(/\\/g, "/");
-  if (p === "~" || p.startsWith("~/")) p = userHome + p.slice(1);
-  if (!p.startsWith("/") && !/^[A-Za-z]:\//.test(p)) return fallback;
-  return p.replace(/\/+$/, "");
-}
+// Where new worktrees go (treemake.js rootFrom), from Herdr's settings.json.
+const worktreeRoot = async () => rootFrom(await readTextFile(`${appHome()}/settings.json`).catch(() => null), home());
+// Git and a look at a folder, as treemake.js asks for them.
+const TREES = { git: (cwd, args, timeout) => exec("git", ["-C", cwd, ...args], { timeout }), exists, named: tilde };
 
 // Folders as their real paths (symlinks resolved: a terminal says /tmp/x where git says /private/tmp/x), in one call;
 // a folder that can't be resolved stays as it was.
@@ -84,28 +81,34 @@ export function spaceFor(ws, folder) {
   return best;
 }
 
-// The repo a folder is a checkout of: { repo: its main folder, name } (a bare repo hidden beside its worktrees,
-// <project>/.bare, is named after its project), or null when it isn't one.
-async function gitRepo(folder) {
-  const r = await exec("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 15000 }).catch(() => null);
-  if (!r || r.code !== 0) return null;
-  const commonDir = r.stdout.trim().replace(/\/+$/, "");
-  const repo = commonDir.endsWith("/.git") ? commonDir.slice(0, -5) : commonDir;
-  return { repo, name: base(repo) === ".bare" ? base(repo.slice(0, -6)) : base(repo) };
-}
-
 export class PrHands {
   constructor() {
+    this.taking = new Set();  // hands whose record is being taken
     this.sending = new Set(); // hands whose message is being typed in
     this.store = new Store("prhands");
     this.loaded = false;
+    this.recs = new Map(); // hand -> its record (handbook.js), once it's taken
+    this.turns = new Map(); // hand -> the last write to its record, so they go in order
   }
 
   all() { return shared(HANDS_KEY) ?? {}; }
-  // The hands, shared for both views and kept in the runner file (once it's been read).
+  // The hands, shared for both views; each of its own that changed is written into its record.
   set(next) {
+    const was = this.all();
     setShared(HANDS_KEY, next);
-    if (this.loaded) this.store.write(next);
+    for (const k of new Set([...Object.keys(was), ...Object.keys(next)])) if (next[k] !== was[k] && !next[k]?.theirs && !was[k]?.theirs) this.write(k, next[k] ?? null);
+  }
+  write(k, h) {
+    const rec = this.recs.get(k);
+    if (!rec) return;
+    const cleared = { terminal: null, made: null, asking: null, worked: null, since: null };
+    if (!h) this.recs.delete(k);
+    this.turns.set(k, (this.turns.get(k) ?? Promise.resolve()).then(async () => {
+      if (!h) return dropHand(rec);
+      const { at, key, kinds, ...more } = recordOf(h, `https://${rec.key.slice(3).replace("#", "/pull/")}`) ?? {};
+      // Somebody else has it by now (it had failed here, or was over): the next look shows theirs.
+      if (!(await book().set(rec, { ...cleared, ...more })) && this.recs.get(k) === rec) { this.recs.delete(k); this.put(k, null); }
+    }).catch((e) => console.log(`ws-switcher: who has a pull request couldn't be written: ${message(e)}`)));
   }
   // At start: the hands the runner file kept (Herdr restarted), under those already shared (a reload of this mod keeps
   // them; a press can come before the file is read).
@@ -113,12 +116,63 @@ export class PrHands {
     if (this.loading) return;
     this.loading = true;
     cx.spawn(async () => {
-      const kept = (await this.store.read().catch(() => null)) ?? {};
-      const next = keptHands(kept, this.all());
-      if (next) setShared(HANDS_KEY, next);
+      const prs = shared("workspaces.prs"), kept = {}, old = (await this.store.read().catch(() => null)) ?? {};
+      try {
+        for (const [k, h] of Object.entries({ ...old, ...this.all() })) {
+          const rec = h?.key && !h.theirs && !this.recs.has(k) && handOn(h) ? recordOf(h, prs?.[h.key]?.url) : null;
+          if (rec && !(await book().of(rec.key))) await book().take(rec, () => false);
+        }
+        for (const { rec } of await book().all()) {
+          if (rec.by !== "window" || !rec.win?.key) continue;
+          const k = handKeyOf(rec.win.key, rec.number);
+          if (this.recs.has(k)) continue; // a press that came first
+          this.recs.set(k, rec);
+          kept[k] = handFrom(rec, rec.win.key);
+        }
+      } catch (e) { console.log(`ws-switcher: who has the pull requests can't be read: ${message(e)}`); }
+      const next = keptHands({ ...old, ...kept }, this.all());
       this.loaded = true;
-      this.store.write(this.all());
+      if (next) this.set(next);
+      this.store.write({});
+      setShared("workspaces.hands", 1); // from here on only the records count (phone/trouble.js)
     });
+  }
+  // What a phone, a Worktrees row or another window has in hand on a card's pull request: shared as a hand of theirs until it's over.
+  look(cx) {
+    const now = Date.now();
+    if (this.looking || now - (this.lookedAt ?? 0) < LOOKS) return;
+    this.looking = true; this.lookedAt = now;
+    cx.spawn(async () => {
+      try {
+        const all = await book().all(), prs = shared("workspaces.prs"), sessions = sessionsNow(), theirs = {};
+        for (const { rec } of all) {
+          const key = rec.key.startsWith("pr:") ? prsKeyOf(rec, prs) : null, k = key && handKeyOf(key, prs?.[key]?.number ?? rec.number);
+          if (!k || sameHand(this.recs.get(k), rec)) continue;
+          const state = standing(rec, sessions, Date.now());
+          if (state) theirs[k] = { ...handFrom(rec, key), theirs: true, ...(state === "asks" && rec.state === "starting" ? { asking: true } : {}) };
+          // One of the window's that nobody looks after any more goes; a phone's is the phone's part to take away.
+          else if (rec.by === "window" && rec.state !== "failed") await dropHand(rec);
+        }
+        const cur = this.all(), next = Object.fromEntries(Object.entries(cur).filter(([k, h]) => !h?.theirs || theirs[k]));
+        for (const [k, h] of Object.entries(theirs)) if (!handOn(cur[k]) || cur[k].theirs) next[k] = h;
+        if (JSON.stringify(next) !== JSON.stringify(cur)) setShared(HANDS_KEY, next);
+      } catch (e) { console.log(`ws-switcher: who has the pull requests can't be read: ${message(e)}`); }
+      finally { this.looking = false; }
+    });
+  }
+  // The record, before anyone is told or started: true, or it's somebody else's and the row says whose. Asked for the pull request and for
+  // the checkout its branch lies in.
+  async takes(k, entry, cx) {
+    const h = this.all()[k];
+    if (!h) return false;
+    const facts = await this.facts(h.key), url = prKey(entry.url) ? entry.url : facts ? `https://github.com/${facts.repo}/pull/${h.number}` : null;
+    if (!url) { this.fail(k, "Its pull request hasn't been read yet. Try again in a minute."); return false; }
+    const head = split((await readTextFile(fileOf(h.key)).catch(() => null)) ?? "").head, tree = await this.ownTree(head, entry);
+    const rec = recordOf(h, url, wakesOf(facts?.f).map((w) => KIND[w.kind])), no = await takeHand(rec, tree ? [gitKey((await realPaths([tree]))[0])] : []);
+    if (!no) { this.recs.set(k, rec); return true; }
+    this.lookedAt = 0;
+    this.fail(k, no);
+    return false;
   }
   // One hand set (null: gone), over what's there now.
   put(k, h) {
@@ -155,6 +209,7 @@ export class PrHands {
     const entry = (shared("workspaces.prs") ?? {})[key] ?? null;
     const k = handKeyOf(key, number);
     const agent = entry ? this.cardAgent(entry) : null;
+    if (this.taking.has(k)) return { state: "failed", why: "Already handing it over." };
     const hand0 = this.all()[k] ?? null;
     const rec = hand0?.terminal ? terminals().find((x) => String(x.address) === String(hand0.terminal)) : null;
     const plan = pressPlan({ hand: hand0, entry, number, agent, handLive: Boolean(rec && rec.state === "live" && !atShell(rec)) });
@@ -163,19 +218,23 @@ export class PrHands {
     if (!def) return { state: "failed", why: "Its workspace isn't there any more." };
     const now = Date.now();
     const hand = { key, number, ws: entry.ws, taskId: entry.taskId ?? base(fileOf(key)).replace(/\.md$/, ""), at: now };
-    if (plan.start) {
-      this.put(k, { ...hand, state: "starting", agent: defaultAgent(def) });
-      this.start(k, key, entry, def, cx);
-    } else {
-      this.put(k, { ...hand, state: "waiting", agent: agentWord(agent), terminal: String(agent.address), tab: agent.tab ?? null });
-      if (plan.send) this.tell(k, cx);
-    }
+    this.recs.delete(k); // one that failed is over
+    if (plan.start) this.put(k, { ...hand, state: "starting", agent: defaultAgent(def) });
+    else this.put(k, { ...hand, state: "waiting", agent: agentWord(agent), terminal: String(agent.address), made: madeOf(agent.address), tab: agent.tab ?? null });
+    this.taking.add(k);
+    cx.spawn(async () => {
+      let mine = false;
+      try { mine = await this.takes(k, entry, cx); } catch (e) { this.fail(k, firstLine(message(e))); } finally { this.taking.delete(k); }
+      if (!mine) return;
+      if (plan.start) this.start(k, key, entry, def, cx); else if (plan.send) this.tell(k, cx);
+    });
     return { state: "done", why: null };
   }
 
   // Every 500 ms (main.js): each hand looked at again (prhandfacts.js tickPlan).
   tick(cx) {
     if (!this.loaded) return this.load(cx);
+    this.look(cx);
     const all = this.all();
     const keys = Object.keys(all);
     if (!keys.length) return;
@@ -187,8 +246,9 @@ export class PrHands {
     let changed = false;
     for (const k of keys) {
       const h = all[k];
+      if (h?.theirs || this.taking.has(k)) continue;
       const t = h?.terminal != null ? String(h.terminal) : null;
-      const agent = t && !ended.has(t) ? ag.find((x) => String(x.address) === t && (!h.tab || x.tab === h.tab)) ?? null : null;
+      const agent = t && !ended.has(t) ? ag.find((x) => String(x.address) === t && (!h.tab || x.tab === h.tab) && (h.made == null || (madeOf(t) ?? h.made) === h.made)) ?? null : null;
       // Not known yet (the watch hasn't published since the start, no entry for it) leaves the hand as it is.
       const needs = needsOf(prs, h?.key, h?.number);
       const out = tickPlan(h, { agent, live: Boolean(t && live.has(t)), shell: Boolean(t && ended.has(t)), needs, now });
@@ -233,49 +293,6 @@ export class PrHands {
     return folderPath(def, field(head, "folder"));
   }
 
-  // A worktree for the pull request's branch: the one git already has it checked out in (another card's, the
-  // orchestrator's, the repo folder itself) when its folder is there; else one where the board's Start makes them
-  // (ws-board/main.js makeWorktree), taken as it is when that folder is there, else made: the branch fetched from
-  // origin and checked out from there (tracking it) when it isn't local. A worktree git lists at a folder that's gone is
-  // cleared first (git worktree prune). Throws with git's first line (F2).
-  //   { path, made, fetched (origin's branch was just fetched), local (a local branch was checked out), repo, name }
-  async makeTree(folder, branch) {
-    const git = (args, timeout = 600000) => exec("git", ["-C", folder, ...args], { timeout });
-    const where = await gitRepo(folder);
-    if (!where) throw new Error(`${tilde(folder)} isn't a git repository`);
-    const { repo, name } = where;
-    const got = await git(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]).catch((e) => ({ code: 1, stderr: message(e) }));
-    const fetched = got.code === 0;
-    const list = await git(["worktree", "list", "--porcelain"], 15000).catch(() => null);
-    const there = list?.code === 0 ? worktreeOf(list.stdout, branch) : null;
-    if (there && !there.missing && (await exists(there.path))) return { path: there.path, made: false, fetched, local: false, repo, name };
-    if (there) await git(["worktree", "prune"], 30000).catch(() => null);
-    const path = treePath(await worktreeRoot(), name, branch);
-    if (await exists(path)) return { path, made: false, fetched, local: false, repo, name };
-    const local = (await git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], 15000).catch(() => ({ code: 1 }))).code === 0;
-    if (!local && !fetched) throw new Error(firstLine(got.stderr, got.stdout) || `couldn't fetch ${branch} from origin`);
-    const args = local ? ["worktree", "add", path, branch] : ["worktree", "add", "--track", "-b", branch, path, `origin/${branch}`];
-    let r = await git(args).catch((e) => ({ code: 1, stderr: message(e) }));
-    // Listed at this same folder, gone, and not marked prunable yet: cleared, then once more.
-    if (r.code !== 0 && /missing but already registered worktree/i.test(String(r.stderr))) {
-      await git(["worktree", "prune"], 30000).catch(() => null);
-      r = await git(args).catch((e) => ({ code: 1, stderr: message(e) }));
-    }
-    if (r.code !== 0) throw new Error(firstLine(r.stderr, r.stdout) || "git worktree add failed");
-    return { path, made: true, fetched, local, repo, name };
-  }
-
-  // Whether the worktree's branch lacks what origin's has (behind it, or both moved), so a push would be refused: its
-  // handText line. A local branch just checked out into a new worktree is fast-forwarded to origin's first (ff).
-  // fetched: origin's branch was fetched already, else it's fetched here. False whenever git can't say.
-  async differs(path, branch, { fetched = false, ff = false } = {}) {
-    const git = (args, timeout = 60000) => exec("git", ["-C", path, ...args], { timeout }).catch(() => null);
-    if ((await git(["rev-parse", "--abbrev-ref", "HEAD"], 15000))?.stdout?.trim() !== branch) return false;
-    if (!fetched && (await git(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], 600000))?.code !== 0) return false;
-    if (ff) await git(["merge", "--ff-only", `origin/${branch}`]);
-    return (await git(["merge-base", "--is-ancestor", `origin/${branch}`, "HEAD"], 15000))?.code === 1;
-  }
-
   // The uncommitted files in a folder (F1); none when git can't say.
   async dirty(path) {
     if (!path) return [];
@@ -310,14 +327,14 @@ export class PrHands {
         let path = await this.ownTree(head, entry), differs = false, found = Boolean(path);
         if (!path) {
           if (!branch) throw new Error(`couldn't tell pull request #${f.number}'s branch`);
-          const t = await this.makeTree(await this.repoFolder(def, head, entry, facts.folder), branch);
+          const t = await makeTree(TREES, { folder: await this.repoFolder(def, head, entry, facts.folder), branch, root });
           path = t.path;
           found = !t.made;
-          differs = await this.differs(path, branch, { fetched: t.fetched, ff: t.made && t.local });
+          differs = await differsFrom(TREES, path, branch, { fetched: t.fetched, ff: t.made && t.local });
           // AC5: the card says where its worktree is from now on (not for a spec card's other repo, nor the repo's own
           // folder, which the card's Remove worktree mustn't take for one).
           if (!entry.repo && path !== t.repo) await this.update(file, { worktree: tilde(path) });
-        } else if (branch) differs = await this.differs(path, branch);
+        } else if (branch) differs = await differsFrom(TREES, path, branch);
         // A worktree it didn't make, or the card's own, may have an agent in it already (an orchestrator's implementer, a
         // helper, one Worktrees' Hand to agent started): working, or still starting (an agent's program that isn't an
         // agent yet), nothing starts; free or asking, it's told instead, as Worktrees' Hand to agent does.
@@ -333,7 +350,7 @@ export class PrHands {
           if (plan) {
             const cur = this.all()[k];
             if (cur?.state !== "starting") return;
-            this.put(k, { ...cur, state: "waiting", agent: agentWord(a), terminal: String(a.address), tab: a.tab ?? null });
+            this.put(k, { ...cur, state: "waiting", agent: agentWord(a), terminal: String(a.address), made: madeOf(a.address), tab: a.tab ?? null });
             if (plan.send) this.tell(k, cx);
             return;
           }
@@ -344,7 +361,7 @@ export class PrHands {
         const [realPath, realRoot] = await realPaths([path, root]);
         if (under(realPath, realRoot)) {
           stage = "setup";
-          const where = await gitRepo(path);
+          const where = await gitRepo(TREES, path);
           if (where) await setUp({ home, readTextFile, writeTextFile, exec }, { ws: def.id, repo: where.name, path, main: where.repo, branch: branch ?? f.branch });
         }
         stage = "start";
@@ -359,7 +376,7 @@ export class PrHands {
           ? await herdrDo("tab.new", { space: space.id, name: tab, folder: path, argv: launch.argv, ...task, focus: false })
           : await herdrDo("space.new", { folder: path, tab, argv: launch.argv, ...task, focus: false });
         if (!made?.terminal) throw new Error("Herdr didn't say which terminal it made");
-        this.patch(k, { agent: launch.name, terminal: String(made.terminal), tab: made.tab ?? null, startedAt: Date.now() });
+        this.patch(k, { agent: launch.name, terminal: String(made.terminal), tab: made.tab ?? null, made: madeOf(made.terminal), startedAt: Date.now() });
       } catch (e) {
         const why = firstLine(message(e)) || "it stopped";
         this.fail(k, stage === "worktree" ? `Couldn't make its worktree: ${why}` : stage === "setup" ? `Its worktree's setup didn't finish: ${why}` : `${name} didn't start: ${why}`);

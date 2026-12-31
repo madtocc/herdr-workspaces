@@ -7,11 +7,12 @@ import crypto from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { screen } from "../mods/ws-switcher/phone/buttons.js";
+import { readFront } from "../mods/ws-switcher/phone/front.js";
 import { sumOfText } from "../mods/ws-switcher/phone/keptexts.js";
 import { messageOf, partsOf } from "../mods/ws-switcher/actsigned.js";
 import { part as world, PHONES, until } from "./phone-buttons-world.mjs";
 import { fits } from "./phone-buttons-fits.mjs";
-import { lockName, runsOf } from "../mods/ws-tabs/buttonfacts.js";
+import { lockName, panelArgv, runsOf } from "../mods/ws-tabs/buttonfacts.js";
 
 const HC = (() => { try { return execFileSync("/bin/sh", ["-c", "command -v hc"], { encoding: "utf8" }).trim(); } catch { return null; } })();
 const WORLD = fileURLToPath(new URL("./phone-buttons-world.mjs", import.meta.url));
@@ -52,6 +53,8 @@ test.after(async () => {
 });
 const it = (what, fn) => test(what, { skip: !HC && "no hc here", timeout: 60000 }, async () => { try { await fn(); } finally { await Promise.all(parts.splice(0).map((p) => p.over())); await clear(); } });
 
+// A press that fails right away, once it has: until then it runs, and a busy Mac takes its time. The same press again only asks.
+const failed = (p, a) => until(async () => { const r = await p.ask("button_do", a); return (r.is !== "in" || r.run?.state === "failed") && r; });
 const WEB = { id: "web", name: "Web", command: LOOP, folderMode: "space" };
 it("one is listed, started, stopped and started again", async () => {
   set([WEB, { id: "docs", name: "Docs", command: "pwd; exit 3", folderMode: "fixed", folder: "shop" }, { id: "no" }]);
@@ -77,8 +80,8 @@ it("one is listed, started, stopped and started again", async () => {
   assert.equal(s.run.state, "ended");
   assert.ok(!JSON.stringify([l, r, page, g, s]).includes(h), "no path in an answer");
   // One that fails at once was started all the same, and its page has what it said.
-  const f = await p.ask("button_do", { act: num(), button: "docs", do: "start", seen: l.buttons[1].sum });
-  assert.deepEqual([f.is, f.run?.state, f.run?.code], ["in", "failed", 3]);
+  const b = { act: num(), button: "docs", do: "start", seen: l.buttons[1].sum }, f = await failed(p, b);
+  assert.deepEqual([f.is, f.run.code], ["in", 3]);
   assert.ok((await p.ask("button", { button: "docs" })).lines.length);
 });
 
@@ -205,6 +208,99 @@ it("a folder that isn't there runs nothing", async () => {
   assert.equal((await p.ask("button", { button: "web", place })).there, false);
 });
 
+// --- who else is at it: the bar's window, the person at the Mac, the engine ---
+const SH = fileURLToPath(new URL("../mods/ws-tabs/runbutton.sh", import.meta.url));
+const byWindow = async (b = WEB) => (await call("terminal.run", { argv: panelArgv(b.command, SH, 1), cwd: `${h}/work/acme`, keep: true, no_parent: true, labels: { "ws.drawer": "acme", "ws.run": `acme/${b.id}`, "ws.run.at": `${h}/work/acme` } })).result;
+const running = async () => (await live()).filter((t) => t.foreground && t.foreground.pid !== t.pid).length;
+const settled = async () => { await pause(1200); return running(); };
+it("a window's start that ends right before the phone gets the lock is seen", async () => {
+  set([WEB]);
+  const p = await part(), place = await shop(p), seen = (await p.ask("buttons")).buttons[0].sum, real = p.run.lock;
+  p.run.lock = async (...a) => { await byWindow(); await until(async () => (await live()).length === 1); return real(...a); };
+  assert.equal((await p.ask("button_do", { act: num(), button: "web", do: "start", place, seen })).why, "runs");
+  assert.equal((await live()).length, 1);
+});
+it("a stop and an again of a run the engine hasn't seen running yet", async () => {
+  set([WEB]);
+  const p = await part(), place = await shop(p), seen = (await p.ask("buttons")).buttons[0].sum;
+  assert.ok(place);
+  for (const what of ["stop", "again", "stop", "again"]) {
+    const t = await byWindow();
+    const r = await p.ask("button_do", { act: num(), button: "web", do: what, session: t.address, made: t.created_ms, ...(what === "again" && { seen }) });
+    assert.equal(r.is, "in", JSON.stringify([r, p.logs]));
+    assert.equal(await settled(), what === "again" ? 1 : 0, what);
+    await clear();
+  }
+});
+it("what the person started in an ended run's terminal is left alone", async () => {
+  const quick = { ...WEB, id: "quick", name: "Quick", command: "true" };
+  set([quick]);
+  const p = await part(), place = await shop(p), seen = (await p.ask("buttons")).buttons[0].sum, sent = [];
+  p.run.signal = (...a) => sent.push(a);
+  const { run } = await p.ask("button_do", { act: num(), button: "quick", do: "start", place, seen }), its = { button: "quick", session: run.session, made: run.made };
+  const wire = await p.buttons.dial(), st = await wire.still(run.session);
+  await pause(500);
+  st.write(Buffer.from("sleep 777\r"));
+  await until(async () => await running() === 1);
+  await until(() => p.reads.engine.terminals.get(run.session)?.front !== p.reads.engine.terminals.get(run.session)?.pid);
+  assert.deepEqual((({ state, code }) => [state, code])((await p.ask("buttons")).buttons[0].runs[0]), ["ended", 0]);
+  assert.equal((await p.ask("button_do", { act: num(), do: "stop", ...its })).is, "in");
+  const g = await p.ask("button_do", { act: num(), do: "again", ...its, seen });
+  assert.equal(g.is, "in", JSON.stringify([g, p.logs]));
+  assert.notEqual(g.run.session, run.session);
+  assert.equal(await settled(), 1, "it runs on");
+  assert.deepEqual(sent, []);
+  wire.close();
+});
+it("a stop sends nothing more once the engine is gone", async () => {
+  set([WEB]);
+  const p = await part(), place = await shop(p), seen = (await p.ask("buttons")).buttons[0].sum, sent = [], dial = p.buttons.dial.bind(p.buttons);
+  const { run } = await p.ask("button_do", { act: num(), button: "web", do: "start", place, seen });
+  p.run.signal = (...a) => sent.push(a);
+  p.run.front = () => ({ look: async () => ({ group: 999999, shell: false }) });
+  p.buttons.dial = async () => { const w = await dial(), still = w.still.bind(w); w.still = async (...a) => { const s = await still(...a); s.write = () => setTimeout(() => w.close(), 50); return s; }; return w; };
+  assert.equal((await p.ask("button_do", { act: num(), button: "web", do: "stop", session: run.session, made: run.made })).is, "never");
+  assert.deepEqual(sent, []);
+});
+test("nobody can tell what's in front once a terminal's own program is gone", () => {
+  assert.equal(readFront("  900   900   900 vim notes", 500), null);
+  assert.equal(readFront("  500   500   900 -zsh\n  900   900   900 vim notes", 500).group, 900);
+});
+it("a start the engine never answered is unsure until the engine has listed anew", async () => {
+  set([WEB]);
+  let skew = 0;
+  const p = await part({ now: () => Date.now() + skew }), place = await shop(p), seen = (await p.ask("buttons")).buttons[0].sum, act = num(), dial = p.buttons.dial.bind(p.buttons), { engine } = p.reads, list = engine.list.bind(engine);
+  engine.list = async () => {};
+  p.buttons.dial = async () => { const w = await dial(), c = w.call.bind(w); w.call = (m, a, t) => (m === "terminal.run" ? Promise.reject(Object.assign(new Error("late"), { kind: "late" })) : c(m, a, t)); return w; };
+  assert.equal((await p.ask("button_do", { act, button: "web", do: "start", place, seen })).is, "running");
+  skew = 15000;
+  assert.equal((await p.ask("act_did", { act })).is, "running");
+  await list();
+  assert.equal((await p.ask("act_did", { act })).is, "running", "a moment more");
+  skew += 1100;
+  assert.equal((await p.ask("act_did", { act })).is, "never");
+});
+it("nobody who follows is told when something happens in a workspace that's off", async () => {
+  const far = { ...WEB, id: "far", name: "Far", folderMode: "fixed", folder: "~/work/blog/shop" };
+  set([WEB, far]);
+  const p = await part({ off: ["blog"] }), told = [];
+  await shop(p);
+  await p.ask("buttons", { follow: true });
+  p.gate.nudge = (what, ws) => told.push(`${what} ${ws}`);
+  const all = { "acme/web": LOOP, "acme/far": "old", "blog/deploy": "make deploy" };
+  put(okFile, all);
+  await byWindow(far);
+  await pause(2500);
+  assert.deepEqual(told, []);
+  put(okFile, { ...all, "acme/web": "old" });
+  await until(() => told.includes("buttons acme"), 2500);
+});
+test("a lock's name fits a file's, and is another one for each button", () => {
+  const a = lockName("ü".repeat(200)), b = lockName(`${"ü".repeat(199)}o`);
+  assert.ok(a.length < 200 && a !== b && a === lockName("ü".repeat(200)));
+  assert.equal(lockName("web 1"), "run-web%201");
+});
+
 // --- each answer that the app was built against, made for real ---
 const seed = { id: "seed-db", name: "Seed DB", command: "sleep 30\nsleep 31", folderMode: "space" }, keyed = { id: "sync", name: "Sync", command: "API_KEY=q8Zr4LmT9wXc2VbN7kPd1Hs sleep 1", folderMode: "space" };
 const start = (p, place, o) => p.ask("button_do", { act: num(), button: "web", do: "start", place, ...o });
@@ -251,7 +347,7 @@ it("a press answers as the contract has it", async () => {
   fits("act_did.button-in", await p.ask("act_did", { act }));
   fits("button_do.no-number", await start(p, place, { act, seen: "0".repeat(64) }));
   fits("button_do.no-runs", await start(p, place, { seen }));
-  fits("button_do.start-ended-at-once", await start(p, place, { button: "bad", seen: l.buttons[1].sum }));
+  fits("button_do.start-ended-at-once", await failed(p, { act: num(), button: "bad", do: "start", place, seen: l.buttons[1].sum }));
   fits("button.failed", await p.ask("button", { button: "bad", place }));
   fits("button_do.no-gone", await start(p, place, { button: "old", seen }));
   fits("button_do.no-changed", await start(p, null, { place: (await p.ask("buttons")).places.root.place, button: "bad", seen: "0".repeat(64) }));
@@ -290,9 +386,11 @@ it("what goes wrong answers as the contract has it", async () => {
   p.run.signal = () => {};
   const front = p.run.front;
   p.run.front = () => ({ look: async () => ({ group: 999999, shell: false }) });
+  p.buttons.dial = async () => { const w = await dial(), still = w.still.bind(w); w.still = async (...x) => Object.assign(await still(...x), { write() {} }); return w; };
   fits("button_do.no-stayed", await p.ask("button_do", { act: num(), button: "web", do: "stop", session, made }));
   Object.assign(p.run, { signal, front });
-  ({ session, made } = (await again()).run); // its Ctrl+C was a real one
+  p.buttons.dial = dial;
+  ({ session, made } = (await again()).run);
   p.buttons.dial = refusing;
   fits("button_do.again-only-stopped", await again());
   p.buttons.dial = dial;

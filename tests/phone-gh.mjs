@@ -28,7 +28,7 @@ const full = (s, repo, p) => ({
   files: list((p.files ?? []).map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions, changeType: { added: "ADDED", removed: "DELETED", renamed: "RENAMED" }[f.status] ?? "MODIFIED" }))),
 });
 const checks = (p) => (p.checks ?? []).map((c) => ({ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS", startedAt: WHEN, completedAt: WHEN, detailsUrl: "https://github.com/x", ...c }));
-const node = (s, repo, p) => ({ ...full(s, repo, p), last: { nodes: [{ commit: { statusCheckRollup: { contexts: list(checks(p)) } } }] } });
+const node = (s, repo, p) => ({ ...full(s, repo, p), last: { nodes: [{ commit: { oid: p.headRefOid ?? "a".repeat(40), messageHeadline: p.last ?? p.title ?? "A change", committedDate: WHEN, statusCheckRollup: { contexts: list(checks(p)) } } }] } });
 const repoNode = (s, repo) => { const r = s.repos[repo], m = r.methods ?? ["squash", "rebase"]; return { nameWithOwner: r.name ?? repo, parent: r.parent ? { nameWithOwner: r.parent } : null, viewerPermission: r.viewerPermission ?? "WRITE", viewerDefaultMergeMethod: r.preferred ?? "SQUASH", squashMergeAllowed: m.includes("squash"), mergeCommitAllowed: m.includes("merge"), rebaseMergeAllowed: m.includes("rebase"), deleteBranchOnMerge: r.deletes === true }; };
 
 function gh(dir, args) {
@@ -90,7 +90,7 @@ function gh(dir, args) {
     say("deeds", { do: queue ? "queue" : "merge", repo, number: Number(n), head, how: args.find((a) => ["--squash", "--merge", "--rebase"].includes(a)) });
     if (queue && s.repos[repo].queue !== "quiet") process.stderr.write(`✓ Pull request ${repo}#${n} will be added to the merge queue for main when ready\n`);
     while (fs.existsSync(`${dir}/hold`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
-    if (s.after) { change(dir, (g) => { g.down = g.after.down; delete g.after; }); if (s.after.fails) return err("error connecting to api.github.com"); }
+    if (s.after) { change(dir, (g) => { g.down = g.after.down; delete g.after; }); if (s.after.fails) return err(s.after.fails === true ? "error connecting to api.github.com" : s.after.fails); }
     return 0;
   }
   return err(`unknown command "${what}"`);

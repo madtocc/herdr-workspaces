@@ -16,9 +16,11 @@ const put = (f, t) => { fs.mkdirSync(f.slice(0, f.lastIndexOf("/")), { recursive
 const all = (top) => Object.fromEntries(fs.readdirSync(top, { recursive: true }).filter((f) => !/^(e-|\.herdr\/phone|\.herdr\/runner|work\/acme\/shop\/home\/(?!x\.md))/.test(f)).map((f) => { const s = fs.lstatSync(`${top}/${f}`, { throwIfNoEntry: false }); return [f, s?.isSymbolicLink() ? `-> ${fs.readlinkSync(`${top}/${f}`)}` : s?.isFile() ? fs.readFileSync(`${top}/${f}`, "latin1") : "dir"]; }));
 const w = world(), m = await mac(w);
 const places = (await m.ask("files")).projects, shop = places.find((p) => p.name === "shop").place;
-const save = (path, { signed = false, place = shop, old = OLD, ws = "acme" } = {}) => signed
+// "busy" and "slow" say nothing of the file: on a busy Mac the list of whose folders are whose isn't there within two seconds. Then a phone asks again.
+const sure = (ask) => until(async () => { const r = await ask(); return r?.why !== "busy" && r?.error !== "busy" && r?.state !== "slow" && r; }, "an answer that says something", 20000);
+const save = (path, { signed = false, place = shop, old = OLD, ws = "acme" } = {}) => sure(() => signed
   ? m.ask("file_save", { ws, ...m.signed({ do: "file", item: `${place} ${path}`, seen: sha(old), to: sha(NEW), back: "-" }, { ws }), with: NEW })
-  : m.ask("file_save", { ws, act: number(), place, path, was: sha(old), with: NEW });
+  : m.ask("file_save", { ws, act: number(), place, path, was: sha(old), with: NEW }));
 
 // A folder and a file elsewhere, and links in the project that lead there.
 const away = `${w.h}/elsewhere`;
@@ -105,7 +107,7 @@ test("by the name, by a folder, by what names it, and when it isn't sure", () =>
 test("AGENTS.md takes a signature, and so does what CLAUDE.md leads to or takes in; a README doesn't", async () => {
   const c = `${w.shop}/CLAUDE.md`, a = `${w.shop}/docs/agents-guide.md`, b = `${w.shop}/docs/more.md`;
   put(a, "# Guide\n\n@more.md\n"); put(b, OLD); fs.symlinkSync("docs/agents-guide.md", c); put(`${w.shop}/AGENTS.md`, OLD);
-  const says = async (path) => { const { edit, sign, steers: why } = await m.ask("file_edit", { place: shop, path }); return [edit, sign, why]; };
+  const says = async (path) => { const { edit, sign, steers: why } = await sure(() => m.ask("file_edit", { place: shop, path })); return [edit, sign, why]; };
   eq(await says("AGENTS.md"), [true, true, "name"]); eq(await says("docs/agents-guide.md"), [true, true, "named"]); eq(await says("docs/more.md"), [true, true, "named"]); eq(await says("README.md"), [true, undefined, undefined]);
   eq((await m.ask("file", { place: shop, path: "docs/more.md" })).sign, true);
   eq(await save("docs/more.md"), { is: "no", why: "sign", sign: true, steers: "named" }); eq(fs.readFileSync(b, "utf8"), OLD);
@@ -119,6 +121,15 @@ test("AGENTS.md takes a signature, and so does what CLAUDE.md leads to or takes 
   try { eq(await save("docs/more.md"), { is: "no", why: "sign", sign: true, steers: "named" }); } finally { m.worker.fileSave.between = undefined; fs.rmSync(c); }
   eq(fs.readFileSync(b, "utf8"), OLD);
 });
+test("and what one elsewhere in the repo takes in, and all of them while one leads out of the workspace", async () => {
+  const says = async (path) => { m.worker.fileSave.steering.clear(); const { edit, sign, steers: why } = await sure(() => m.ask("file_edit", { place: shop, path })); return [edit, sign, why]; };
+  const c = `${w.shop}/apps/web/CLAUDE.md`, top = `${w.shop}/CLAUDE.md`; put(`${w.shop}/docs/rules-of-pay.md`, OLD); put(c, "@../../docs/rules-of-pay.md\n");
+  eq(await says("docs/rules-of-pay.md"), [true, true, "named"]); eq((await save("docs/rules-of-pay.md")).why, "sign"); eq(await says("README.md"), [true, undefined, undefined]);
+  w.git(w.shop, "add", "apps/web/CLAUDE.md"); eq(await says("docs/rules-of-pay.md"), [true, true, "named"]); w.git(w.shop, "rm", "-qf", "apps/web/CLAUDE.md");
+  eq(await says("docs/rules-of-pay.md"), [true, undefined, undefined]);
+  put(`${away}/CLAUDE.md`, `@${w.shop}/docs/rules-of-pay.md\n`); fs.symlinkSync(`${away}/CLAUDE.md`, top);
+  try { eq(await says("docs/rules-of-pay.md"), [true, true, "unsure"]); eq((await save("docs/rules-of-pay.md")).why, "sign"); } finally { fs.rmSync(top); }
+});
 test("a card, a note, a spec and a decision open on their own pages", async () => {
   const own = `${w.h}/.herdr/workspaces/acme`;
   for (const d of ["tasks", "notes"]) { fs.mkdirSync(`${w.shop}/kept/${d}`, { recursive: true }); fs.symlinkSync(`${w.shop}/kept/${d}`, `${own}/${d}`); }
@@ -126,7 +137,7 @@ test("a card, a note, a spec and a decision open on their own pages", async () =
   const { papers } = m.worker.reads, had = papers.kept.get("acme");
   papers.kept.set("acme", { ...had, failed: false, decisions: [{ file: `${w.shop}/adr/0001.md`, r: { id: "shop/ADR-0001" } }], specs: had?.specs ?? [] });
   try {
-    const cart = (await m.ask("files")).projects.find((p) => p.name === "shop").trees[0].place, says = async (path, place = shop) => { const { edit, item, note } = await m.ask("file_edit", { place, path }); return [edit, item ?? note]; };
+    const cart = (await m.ask("files")).projects.find((p) => p.name === "shop").trees[0].place, says = async (path, place = shop) => { const { edit, item, note } = await sure(() => m.ask("file_edit", { place, path })); return [edit, item ?? note]; };
     eq(await says("kept/tasks/ACM-1.md"), ["card", "ACM-1"]); eq(await says("kept/notes/a.md"), ["note", "a"]);
     eq(await says("adr/0001.md"), ["decision", "shop/ADR-0001"]); eq(await says("adr/0001.md", cart), ["decision", "shop/ADR-0001"]); // its copy in a worktree
     for (const signed of [false, true]) { eq((await save("adr/0001.md", { signed })).edit, "decision"); eq((await save("kept/notes/a.md", { signed })).edit, "note"); }

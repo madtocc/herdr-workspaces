@@ -26,12 +26,20 @@ pinfacts.js ws-switcher ws-automations ws-presets ws-always
 # and Needs you's pull request rows (the switcher's prhands.js), and on a Pull git refused in Changes.
 handfacts.js ws-worktrees ws-switcher ws-spaces ws-changes
 
+# Who has a pull request's or a checkout's trouble in hand: one record for these rows, Changes, a Worktrees row and a phone.
+handbook.js ws-switcher ws-changes ws-worktrees
+handtake.js ws-switcher ws-changes ws-worktrees
+
 # Start and skip permissions in the + menu, and herdr-ws-agent --skip-permissions, add the same flag for each agent.
 skipfacts.js ws-new-menu ws-switcher
 
 # The board, and Hand to agent on a pull request row (the switcher's prhands.js), run a repo's setup script with the
 # file the Worktrees tab writes them with.
 treescripts.js ws-worktrees ws-board ws-switcher
+
+# Worktrees on a phone: what git and GitHub say of one, when it's finished, and Update, by the screen's own rules.
+= mods/ws-worktrees/facts.js mods/ws-switcher/treesfacts.js
+treeupdate.js ws-worktrees ws-switcher
 
 # One start at a time on a card: the board, the assistant and the part for phones take its lock by one rule. A run button's start takes one too.
 cardhold.js ws-switcher ws-board ws-tabs

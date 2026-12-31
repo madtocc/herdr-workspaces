@@ -52,9 +52,9 @@ export function world() {
   return { gh, h, dir, shop, blog, tools, cart, git, repo, put: (f, v, mode) => put(`${h}/${f}`, v, mode), off: (...ids) => put(`${dir}/options.json`, { v: 1, off: ids }) };
 }
 
-// One start of the Mac's part over that home. o: more of what Worker takes.
+// One start of the Mac's part over that home. o: more of what Worker takes, and Engine: a stand-in that does more.
 export async function mac(w, o = {}) {
-  const { h, dir } = w, logs = [], e = await new StandIn(`${h}/e-${number()}.sock`).open(), lines = [];
+  const { h, dir } = w, logs = [], e = await new (o.Engine ?? StandIn)(`${h}/e-${number()}.sock`).open(), lines = [];
   const worker = new Worker({ dir, keysFile: `${h}/keys`, settingsFile: `${h}/.herdr/settings.jsonc`, user: "sam", hostKey: () => "", around: async () => ({}), socket: () => e.file, log: (...a) => logs.push(a.map(String).join(" ")), ...o, longs: { keeps: () => {}, times: { tick: 40, again: 200 }, ...o.longs } });
   worker.refuse = () => null;
   await worker.settings.start(); // the books every press looks at, as worker.start() loads them
