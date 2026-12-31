@@ -55,7 +55,7 @@ export class Changes {
   }
   async list(phone, args, def) {
     if (def.error) return this.files.broken(def);
-    const ws = def.id, ok = await this.files.steady(ws, Date.now() + SLOW, async (ground, until) => (ground && (await this.short(ws, "changes", { ...pick(args, "since"), follow: args.follow === true }, ground, until))?.ok) || { n: 0, at: this.now(), all: true, state: "reading", looked: 0, rows: [] });
+    const ws = def.id, ok = await this.files.steady(ws, Date.now() + SLOW, async (ground, until) => (ground && (await this.short(ws, "changes", { ...pick(args, "since"), follow: args.follow === true, clean: args.clean === true }, ground, until))?.ok) || { n: 0, at: this.now(), all: true, state: "reading", looked: 0, rows: [], ...(args.clean === true && { clean: [] }) });
     this.saidTo.set(args, ok.n);
     if (ok.rows && !ok.none) this.leaves(args, () => this.gate.looked?.at({ phone, ws, what: "changes" }));
     return ok;
@@ -168,6 +168,13 @@ export class Changes {
     const { fence } = this.files, def = this.gate.look().on.find((d) => d.id === ws);
     if (def && !def.error) fence.old(fence.tops(def));
     this.news(ws);
+  }
+  // Something was done to the checkouts with these git folders, and it's over (longs.js): the next answer reads them anew, whatever the watch heard.
+  done(ws, gits) {
+    if (!gits.length) return;
+    this.reader.past(ws, gits);
+    this.anew(ws);
+    this.nudge(ws);
   }
   // The workspaces the process watches, when they're others than before.
   told() {

@@ -50,6 +50,11 @@ export function isSecretName(path) {
   return name !== "" && !CODE.test(name) && !EXAMPLE.test(name.replace(/application_default_credentials/i, "credentials")) && NAMES.some((r) => r.test(name));
 }
 
+// Whether a path says anywhere that it holds secrets: one of these in a file's or a folder's name, also grown together with others (dbPassword.txt). For writing alone: isSecretName takes
+// many of them for a page about secrets, to be read. path: from its place on, for a project may well be called so.
+const SAYS = /secret(?!ar)|credential|password(?!less)|passwd|(?<!\p{L})(?:passphrases?|creds|token)(?!\p{L})|(?<!\p{L})tokens(?!\p{L})[^/]*\.txt$|(?:private|api|access|ssh)[-_. ]*keys?(?!\p{L})|(?:recovery|backup)[-_. ]*codes?(?!\p{L})|\.env(?:rc)?(?!\p{L})/iu;
+export const saysSecret = (path) => nfc(String(path ?? "")).split("/").some((n) => SAYS.test(n));
+
 // --- keys in a text ---
 //
 // No pattern here may take longer than the text is long, whatever stands in it: no repeat inside a repeat, and after one

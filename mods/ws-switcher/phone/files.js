@@ -51,6 +51,7 @@ export class Files {
       .add("files_tell", "file", (_phone, args, _line, on) => this.told(args, on))
       .add("files_share", "from", (phone, args, _line, on) => this.share(phone, args, on));
     this.colors = null; // (args, on, part): the colours beside a part of a file, by changes.js
+    this.edits = null;  // (args, on, ok): whether that file may be changed from a phone, by filesave.js
     this.bytes = new Bytes({ gate, kind: "from", log }).from("file", (args, on, phone) => this.whole(phone, args, on));
     gate.onOff((on) => this.onOff(on));
   }
@@ -126,6 +127,7 @@ export class Files {
   async read(fn, phone, args, on, sees = () => false) {
     const ok = on.says ?? (await this.ask(fn, args, on, this.later(on.ws))) ?? { place: args.place, path: args.path, state: "slow" };
     if (fn === "file" && ok.text !== undefined) Object.assign(ok, await this.colors?.(args, on, ok));
+    if (fn === "file") Object.assign(ok, await this.edits?.(args, on, ok));
     const { opened = false, ...says } = ok, content = says.text !== undefined || says.hits !== undefined || (says.kind !== undefined && says.mark !== undefined);
     this.leaves(args, { ws: on.ws, ok: says, at: [on.at ?? []].flat()[0] ?? null, ground: on.ground }, () => {
       if (sees(says)) this.gate.looked?.at({ phone, ws: on.ws, what: "files" });

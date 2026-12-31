@@ -1147,8 +1147,9 @@ export default class Changes extends View {
   hand(cx) {
     const note = this.notes.get(this.whereKey());
     if (!note?.hand || !this.syncReady()) return;
-    const key = this.whereKey(), checkouts = this.flat.map((c) => c.path), root = this.root, on = this.on ?? null;
-    this.startSync("hand", note.branch, () => handPull({ root, on }, note, key, checkouts), cx);
+    const key = this.whereKey(), checkouts = this.flat.map((c) => c.path), root = this.root, on = this.on ?? null, s = this.prState;
+    const pr = s && s.root === root && s.on === on && s.branch === note.branch && s.pr?.state === "OPEN" ? s.pr.url : null;
+    this.startSync("hand", note.branch, () => handPull({ root, on }, note, key, checkouts, pr), cx);
     this.notes.set(key, { ...note, fail: null });
   }
 

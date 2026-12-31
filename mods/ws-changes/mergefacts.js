@@ -89,7 +89,8 @@ export function mergeArgs(ref, { method, head }) {
 // cancelled; cancelled, skipped and neutral ones neither pass nor fail.
 const FAILED = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"]);
 const checkName = (s) => clean(String(s ?? "").replace(/[\x60<>]/g, "'"));
-export function checksOf(rollup) {
+// Each as a row: { name, is: "failed" | "running" | "passed" | "skipped", how, secs?, url? }. how: GitHub's own word, in small letters.
+export function checkRows(rollup) {
   const latest = new Map();
   for (const c of rollup ?? []) {
     const name = c.__typename === "StatusContext" ? c.context : [c.workflowName, c.name].filter(Boolean).join(" / ");
@@ -97,16 +98,16 @@ export function checksOf(rollup) {
     const old = latest.get(name);
     if (!old || at >= old.at) latest.set(name, { at, c });
   }
-  const failed = [], pending = [];
-  let passed = 0;
-  for (const [name, { c }] of latest) {
-    const status = c.__typename === "StatusContext";
-    const result = status ? c.state : c.conclusion;
-    if (status ? ["PENDING", "EXPECTED"].includes(c.state) : c.status !== "COMPLETED") pending.push(checkName(name));
-    else if (FAILED.has(result)) failed.push(checkName(name));
-    else if (result === "SUCCESS") passed++;
-  }
-  return { total: latest.size, passed, failed, pending };
+  return [...latest].map(([name, { at, c }]) => {
+    const status = c.__typename === "StatusContext", result = status ? c.state : c.conclusion;
+    const runs = status ? ["PENDING", "EXPECTED"].includes(c.state) : c.status !== "COMPLETED", end = Date.parse(c.completedAt ?? "") || 0, url = String(c.detailsUrl ?? c.targetUrl ?? "");
+    return { name: checkName(name), is: runs ? "running" : FAILED.has(result) ? "failed" : result === "SUCCESS" ? "passed" : "skipped",
+      how: String((runs && !status ? c.status : result) ?? "").toLowerCase(), ...(at > 0 && end >= at && { secs: Math.round((end - at) / 1000) }), ...(/^https?:\/\//.test(url) && { url }) };
+  });
+}
+export function checksOf(rollup) {
+  const rows = checkRows(rollup), names = (is) => rows.filter((r) => r.is === is).map((r) => r.name);
+  return { total: rows.length, passed: names("passed").length, failed: names("failed"), pending: names("running") };
 }
 
 // `gh pr view`'s answer, or null when it isn't one.
@@ -246,16 +247,24 @@ export function gaveUp(e) {
   return { code: /took longer|timed? ?out/i.test(said) ? null : 127, stdout: "", stderr: said };
 }
 
-// gh itself couldn't ask GitHub: the one line that says why and what to do, or null when it's something else.
-// r: { code, stdout, stderr } of the call (or gaveUp() of what exec threw).
-export function ghProblem(r, again = "open this again") {
+// What stopped gh itself, in one word, or null when it's something else: no_gh, signed_out, slow, offline, or limit (GitHub
+// asks it to wait). r: { code, stdout, stderr } of the call (or gaveUp() of what exec threw).
+export function ghWhy(r) {
   const s = `${r?.stderr ?? ""}\n${r?.stdout ?? ""}`;
-  if (/ENOENT|No such file or directory|\bgh not found|not found: gh|executable file not found|cannot find the file|couldn't start|could not start/i.test(s) || (r?.code === 127 && /not found/i.test(s))) return `gh isn't installed. Install GitHub's command line, then ${again}.`;
-  if (r?.code === 4 || /gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(s)) return `gh isn't signed in. Run gh auth login, then ${again}.`;
-  if (/took longer than|timed? ?out|deadline exceeded/i.test(s)) return `GitHub gave no answer in time. Check the connection, then ${again}.`;
-  if (/error connecting to|could not resolve host|no such host|dial tcp|connection (refused|reset)|network is unreachable|proxyconnect|TLS handshake|check your internet connection/i.test(s)) return `Couldn't reach GitHub. Check the connection, then ${again}.`;
-  return null;
+  if (/ENOENT|No such file or directory|\bgh not found|not found: gh|executable file not found|cannot find the file|couldn't start|could not start/i.test(s) || (r?.code === 127 && /not found/i.test(s))) return "no_gh";
+  if (r?.code === 4 || /gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(s)) return "signed_out";
+  if (/took longer than|timed? ?out|deadline exceeded/i.test(s)) return "slow";
+  if (/error connecting to|could not resolve host|no such host|dial tcp|connection (refused|reset)|network is unreachable|proxyconnect|TLS handshake|check your internet connection/i.test(s)) return "offline";
+  return /(API|secondary) rate limit|rate limit exceeded/i.test(s) ? "limit" : null;
 }
+// The same as the one line that says why and what to do, or null: what GitHub says of its limit is its own sentence.
+const PROBLEMS = {
+  no_gh: (again) => `gh isn't installed. Install GitHub's command line, then ${again}.`,
+  signed_out: (again) => `gh isn't signed in. Run gh auth login, then ${again}.`,
+  slow: (again) => `GitHub gave no answer in time. Check the connection, then ${again}.`,
+  offline: (again) => `Couldn't reach GitHub. Check the connection, then ${again}.`,
+};
+export const ghProblem = (r, again = "open this again") => PROBLEMS[ghWhy(r)]?.(again) ?? null;
 
 // Why the dialog couldn't read the pull request or its repo: always a line.
 export function readProblem(r) {

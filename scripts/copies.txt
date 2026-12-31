@@ -26,6 +26,10 @@ pinfacts.js ws-switcher ws-automations ws-presets ws-always
 # and Needs you's pull request rows (the switcher's prhands.js), and on a Pull git refused in Changes.
 handfacts.js ws-worktrees ws-switcher ws-spaces ws-changes
 
+# Who has a pull request's or a checkout's trouble in hand: one record for these rows, Changes, a Worktrees row and a phone.
+handbook.js ws-switcher ws-changes ws-worktrees
+handtake.js ws-switcher ws-changes ws-worktrees
+
 # Start and skip permissions in the + menu, and herdr-ws-agent --skip-permissions, add the same flag for each agent.
 skipfacts.js ws-new-menu ws-switcher
 
@@ -33,8 +37,12 @@ skipfacts.js ws-new-menu ws-switcher
 # file the Worktrees tab writes them with.
 treescripts.js ws-worktrees ws-board ws-switcher
 
-# One start at a time on a card: the board, the assistant and the part for phones take its lock by one rule.
-cardhold.js ws-switcher ws-board
+# Worktrees on a phone: what git and GitHub say of one, when it's finished, and Update, by the screen's own rules.
+= mods/ws-worktrees/facts.js mods/ws-switcher/treesfacts.js
+treeupdate.js ws-worktrees ws-switcher
+
+# One start at a time on a card: the board, the assistant and the part for phones take its lock by one rule. A run button's start takes one too.
+cardhold.js ws-switcher ws-board ws-tabs
 
 # The board's GitHub view and the watcher of taken cards read GitHub by the same rules.
 ghfacts.js ws-switcher ws-board
@@ -102,6 +110,10 @@ alphafacts.js ws-agents ws-pane ws-changes ws-settings ws-vault
 # tells by them whether a workspace's PR rules, instructions or brief say anything.
 prdrafter.js ws-changes ws-specs ws-switcher
 
+# Push and Pull's git runs, and what a pull request's title and text are written from: Changes, and the part for phones.
+sync.js ws-changes ws-switcher
+prprompt.js ws-switcher ws-changes
+
 # A workspace's settings on a phone: the switcher's part for phones runs from a copy of ws-switcher alone, and reads the
 # projects and says Specs' choices by the same rules as the Mac.
 projfacts.js ws-spaces ws-switcher
@@ -144,8 +156,10 @@ edit.svg ws-tabs ws-vault
 menufacts.js ws-agents ws-history
 
 # Push & PR (Changes), and Open PR in Worktrees, on an agent's menu and in the command palette (the tab bar's), show by the
-# same rule; the last two look for an agent's pull request the same way.
-prcreatefacts.js ws-changes ws-worktrees ws-agents ws-tabs
+# same rule; the last two look for an agent's pull request the same way. What a phone pushes goes by them and by those of
+# Push and Pull in Changes.
+prcreatefacts.js ws-changes ws-worktrees ws-agents ws-tabs ws-switcher
+syncfacts.js ws-changes ws-switcher
 agentpr.js ws-agents ws-tabs
 
 # Merge…: the switcher merges (mergerun.js), the dialog in Changes asks, and the Worktrees rows and the board's cards
@@ -201,7 +215,12 @@ splitfacts.js ws-pane ws-switcher
 compacted.svg ws-agents ws-pane ws-history
 
 # The bottom terminal panel: ws-tabs' controller, the panel's header and the status bar's Terminal ask and read it by the same rules.
-drawerfacts.js ws-tabs ws-terminal ws-status
+# A run button started from a phone is a terminal of that panel (phone/buttonrun.js).
+drawerfacts.js ws-tabs ws-terminal ws-status ws-switcher
+
+# Run buttons: the bar and the part for phones start, stop and list them by the same rules, through the same script.
+buttonfacts.js ws-tabs ws-switcher
+runbutton.sh ws-tabs ws-switcher
 
 # A workspace's group in Workspace settings (ws-spaces) follows the switcher's own rules: the name typed, the
 # "group" line and its note, and the menu's order after a change.

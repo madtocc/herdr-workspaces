@@ -17,7 +17,7 @@ import { liveDir, ASSIGNED_FILE, parseRecord, liveOf } from "../windowfacts.js";
 
 const MOST = 900 * 1024; // of one workspace's records in one answer
 const GONE = 500;        // how many that went are remembered; a phone that missed more gets the whole list
-const NAMES = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", agy: "Antigravity", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", gemini: "Gemini" };
+export const NAMES = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", agy: "Antigravity", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", gemini: "Gemini" };
 const ASKS = ["permission", "question", "auth"];
 const PLACES = ["ws.drawer", "herdr.space", "ws.run", "ws.phone", "ws.phone.name"]; // the labels that place a session (places.js)
 const STEPS = 20;        // up from a helper to those that started it

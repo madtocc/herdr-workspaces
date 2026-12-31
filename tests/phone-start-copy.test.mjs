@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { AGENTS, BOARD, START, Updates, install } from "../mods/ws-switcher/phone/install.js";
+import { AGENTS, AUTOS, AWAY, BOARD, CODE, HANDING, LISTEN, START, Updates, install } from "../mods/ws-switcher/phone/install.js";
 import { phoneView } from "../mods/ws-settings/phonefacts.js";
 
 const MODS = fileURLToPath(new URL("../mods", import.meta.url)), OTHERS = ["ws-history", "ws-new-menu", "ws-agents"];
@@ -126,6 +126,23 @@ async function updatedByOneFromBefore(w) {
   return { ready: u.ready, why: u.why, now: fs.readlinkSync(`${w.dir}/app/current`), page: phoneView({ on: true, alive: true, now: Date.now(), home: w.home, phones: [], ui: {}, state: { trouble: { update: u.why } } }).boxes.find((b) => b.id === "update")?.body };
 }
 const temps = () => fs.readdirSync(TEMP).filter((n) => n.startsWith("herdr-ws-phone-rest-"));
+
+// An updater from before copies this folder's own files with none of what later lists bring, and tries that copy. So whatever it starts then may
+// name none of those at its top: import such a file where it's used.
+test("what the first copy starts needs no file that only a later list brings", () => {
+  const root = `${MODS}/ws-switcher`, later = [START, BOARD, AWAY, HANDING, AUTOS, LISTEN, CODE].flat(), bad = [], from = new Map();
+  const isLater = (n) => later.some((x) => (x.endsWith("/") ? n.startsWith(x) : n === x));
+  const walk = (f, by) => {
+    if (from.has(f)) return;
+    from.set(f, by);
+    if (isLater(path.relative(root, f))) { const way = []; for (let x = f; x; x = from.get(x)) way.push(path.relative(root, x)); return bad.push(way.join(" <- ")); }
+    // Of an import over several lines too, and of one without names.
+    for (const m of fs.readFileSync(f, "utf8").matchAll(/^(?:import|export)\s(?:[^;"']*?\sfrom\s*)?["'](\.[^"']+)["']/gm)) walk(path.resolve(path.dirname(f), m[1]), f);
+  };
+  for (const n of ["phone/main.js", "phone/filereader.js", "connectors/cli.js", "bin/herdr-ws-spec"]) walk(`${root}/${n}`, null);
+  assert.ok(from.size > 30 && from.has(`${root}/phone/git.js`), `${from.size} files`);
+  assert.deepEqual(bad, []);
+});
 
 test("an updater from before takes the first copy when the rest can be brought", async () => {
   const w = await made(), had = temps(), r = await updatedByOneFromBefore(w);

@@ -12,10 +12,11 @@ import { h_flex, v_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { spaces, terminals, focused, exec, hc, run, window, openOverlay, closeOverlay, shared, setShared, props, notify, home, appHome, readTextFile, writeTextFile, pickFolder, watchFolder, keys as herdrKeys } from "herdr";
 import { pushAsk } from "./views.js";
 import { openFloating } from "./floatfile.js";
+import { holdBy, Held } from "./cardhold.js";
 import * as Drawer from "./drawer.js";
 import {
-  RUN_LABEL, RUN_SPACE, runKey, loadCommands, saveButton, deleteButton, checkDraft, resolveFolder, folderAsWritten, whereWords, readBack,
-  runsOf, stateOf, runToShow, isRunning, runArgv, panelArgv, restartLine, settleStarts, exitCodeOf, liveRunIds, badSubfolder,
+  RUN_LABEL, RUN_SPACE, RUN_AT, STOP_GRACE, lockName, runKey, loadCommands, saveButton, deleteButton, checkDraft, resolveFolder, folderAsWritten, whereWords, readBack,
+  runsOf, runSpaceOf, stateOf, runToShow, isRunning, runArgv, panelArgv, restartLine, settleStarts, exitCodeOf, liveRunIds, badSubfolder,
   runningElsewhere, failedExit, seenText, runTerminals, exitLookKey, exitsUnsure, focusSeen, allowCheck, allowCommand, readAllowed,
   commandsFile, EMPTY_FILE, STARTING_MS, tipWords, failedClick, allowDuplicate, commandLines, commandRows, rowsBelow, belowWords, CMD_ROWS_MAX,
   moveButton, canMove, altArrowsFree, buttonWidth, btnKey, playDot, playTip, PLAY_W,
@@ -25,6 +26,7 @@ export const STORE = "workspaces.run.buttons";   // { [ws]: { text, buttons, err
 export const ASK = "workspaces.run.ask";         // what a click asked of the bar's main copy
 export const STARTING = "workspaces.run.starting"; // { "<ws>/<id>/<space>": { at, terminal } }: a click's run until its terminal shows up labelled
 export const EXITS = "workspaces.run.exits";       // { terminal: its exit file's text }: run terminals here whose command isn't running
+export const PLACES = "workspaces.run.places";     // { folder: its real path }: of the spaces shown while a run from a phone has no space of its own
 export const MENU_W = 320, ITEM_W = 240, DIALOG_W = 460, ALLOW_W = 460;
 
 const io = { home, readTextFile: (p) => readTextFile(p), writeTextFile };
@@ -88,7 +90,7 @@ export function watchButtons(view, ws, cx) {
 
 // A button's runs and state here.
 export function stateHere(ws, b, space = shownSpace(), terms = terminals()) {
-  const runs = runsOf(terms, ws, b, space?.id ?? null, shared(EXITS) ?? {});
+  const runs = runsOf(terms, ws, b, space?.id ?? null, shared(EXITS) ?? {}, space && !space.machine ? shared(PLACES)?.[space.folder] ?? null : null);
   return { runs, state: stateOf(runs, shared(STARTING)?.[startKey(ws, b.id, b.folderMode === "fixed" ? "" : space?.id)] ?? null) };
 }
 
@@ -96,7 +98,17 @@ export function stateHere(ws, b, space = shownSpace(), terms = terminals()) {
 
 const exitFile = (terminal) => `${home()}/.herdr/cache/run-buttons/${terminal}.exit`;
 const recent = new Map(); // terminal -> when a run was started or restarted in it (exitsUnsure())
-export const exitKey = () => exitLookKey(terminals(), shared(STARTING));
+// A run from a phone may have no space yet, only the real folder it was started for (runsOf()): then the shown space's folder counts too.
+const spaceless = () => terminals().some((t) => t.state === "live" && t.labels?.[RUN_LABEL] && t.labels[RUN_AT] && !runSpaceOf(t));
+const folderToLook = () => { const s = shownSpace(); return s && !s.machine && s.folder && spaceless() ? s.folder : null; };
+export const exitKey = () => `${exitLookKey(terminals(), shared(STARTING))} ${folderToLook() ?? ""}`;
+// The real path of the shown space's folder, looked up once for each.
+async function lookPlace() {
+  const folder = folderToLook();
+  if (!folder || shared(PLACES)?.[folder]) return;
+  const r = await exec("sh", ["-c", 'cd "$1" && pwd -P', "sh", folder], { timeout: 10000 }).catch(() => null), at = r?.code === 0 ? r.stdout.replace(/\n$/, "") : null;
+  if (at) setShared(PLACES, { ...(shared(PLACES) ?? {}), [folder]: at });
+}
 export const failedTerminals = () => Object.entries(shared(EXITS) ?? {}).filter(([, x]) => failedExit(x)).map(([a]) => a);
 // The failed run's terminal focus just moved to (its failure is seen), or null.
 export const focusAck = (prev, now) => focusSeen(prev, now, failedTerminals());
@@ -106,6 +118,7 @@ export const focusAck = (prev, now) => focusSeen(prev, now, failedTerminals());
 // done, so its run never flashes red. Returns true while a run started or restarted lately has no code yet
 // (a quick command the core may never have seen running): the caller looks again once, a little later.
 export async function lookExits() {
+  await lookPlace();
   const was = shared(EXITS) ?? {};
   const next = {};
   for (const t of runTerminals(terminals())) {
@@ -222,7 +235,8 @@ export async function doAsk(a, cx, view = null) {
 // to and the machine its restart line is typed for are that space's (F6, AC6). A Restart checks all of it
 // first (its folder, the allow list) and refuses before it stops anything.
 async function stopOrRestart(a, ws, b, live, cx) {
-  const own = spaces().find((s) => localId(s.id) === live.space) ?? null;
+  const at = live.space ? null : terminals().find((t) => t.address === live.terminal)?.labels?.[RUN_AT];
+  const own = spaces().find((s) => (at ? !s.machine && shared(PLACES)?.[s.folder] === at : localId(s.id) === live.space)) ?? null;
   // A Fixed folder run in the bottom panel belongs to no space: it restarts in its own folder.
   const loose = !own && live.drawer && b.folderMode === "fixed";
   // A stopped run is never a failure, whatever code the stop gave it: its exit file is marked seen.
@@ -237,6 +251,13 @@ async function stopOrRestart(a, ws, b, live, cx) {
   const missing = await folderMissing(b, own, where);
   if (missing) return toast(`${b.name} didn't restart`, missing);
   if (!(await allowed(ws, b, own, a.action, a.at))) return;
+  // Held from before the stop until it runs again: a phone would find the button free in between.
+  const held = own?.machine ? null : await takeLock(ws, b);
+  if (held === false) return;
+  try { await restart(b, live, own, where, cx); } finally { await held?.free(); }
+}
+
+async function restart(b, live, own, where, cx) {
   if (!(await stop(live, own, cx))) return toast(`${b.name} didn't restart`, "It didn't stop, so it wasn't started again. Look in its tab.");
   await ackExit(live.terminal);
   // hc send waits while someone has typed at that prompt: this waits 5 s at most, and the send goes on
@@ -248,6 +269,7 @@ async function stopOrRestart(a, ws, b, live, cx) {
   if (r === null) toast(`${b.name} restarts once its prompt is free`, "Something is typed at its prompt: it runs after that line.");
   else if (!r) toast(`${b.name} didn't restart`, "Its command couldn't be typed into its tab.");
   showRun(live);
+  for (let i = 0; r && i < 15 && !isRunning(terminals().find((t) => t.address === live.terminal)); i++) await wait(cx, 200);
 }
 
 // Where a button runs from a space (the shown one for a start, a run's own for a restart): { dir } or
@@ -302,6 +324,16 @@ async function folderMissing(b, space, where) {
 // still checking the folder and the allow list, before STARTING says "starting": that copy would see the
 // button idle and open a second tab (F7). It drops the click instead.
 const starting = new Set();
+const lock = holdBy({ exec, file: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-once`, none: () => window()?.platform === "windows" }, "window");
+// One start of a button at a time, whoever starts it: a phone takes the same lock. false: somebody has it, which is said (its first
+// start may be in another space, where nothing of it shows here); null: none can be taken here, so it starts as if it were alone.
+async function takeLock(ws, b) {
+  try { return await lock({ ws, card: lockName(b.id) }); } catch (e) {
+    if (!(e instanceof Held)) return null;
+    toast(e.by === "phone" ? `${b.name} is being started from a phone` : `${b.name} is still starting`);
+    return false;
+  }
+}
 
 // Starts a button's command, and labels its terminal: on this computer in a new tab of the bottom terminal
 // panel named after it (drawer.js startRun(); the view shown above stays), labelled ws.run and, for a
@@ -315,7 +347,13 @@ async function start(ws, b, space, action = "click", askedAt = null, view = null
   const key = startKey(ws, b.id, b.folderMode === "fixed" ? "" : space.id);
   if (starting.has(key)) return;
   starting.add(key); // before the first await; from the tab being made on, STARTING says it
+  let held = null, made = null;
   try {
+    if (!space?.machine) held = await takeLock(ws, b);
+    if (held === false) return;
+    // It may have been started from a phone since the click.
+    const there = action === "click" && held ? stateHere(ws, b, space).runs.find((r) => r.running) : null;
+    if (there) return showRun(there);
     const missing = await folderMissing(b, space, where);
     if (missing) return toast(`${b.name} didn't run`, missing);
     if (!(await allowed(ws, b, space, action, askedAt))) return;
@@ -324,7 +362,6 @@ async function start(ws, b, space, action = "click", askedAt = null, view = null
     const mark = (v) => { const s = { ...(shared(STARTING) ?? {}) }; if (v) s[key] = v; else delete s[key]; setShared(STARTING, s); };
     mark({ at, terminal: null });
     try {
-      let made;
       if (panel) {
         // `at` goes in as the run's id, so only this run's exit file can end its start (settleStarting()).
         const labels = { [RUN_LABEL]: runKey(ws, b.id), ...(b.folderMode === "fixed" ? {} : { [RUN_SPACE]: localId(space.id) }) };
@@ -346,6 +383,11 @@ async function start(ws, b, space, action = "click", askedAt = null, view = null
     }
   } finally {
     starting.delete(key);
+    // Given back once the terminal is listed: whoever comes next sees it.
+    if (held) {
+      for (let i = 0; cx && made?.terminal && i < 15 && !terminals().some((t) => t.address === made.terminal); i++) await wait(cx, 200);
+      await held.free();
+    }
   }
 }
 
@@ -364,7 +406,6 @@ export function showRun(r) {
 // Stops a run's command, as Ctrl+C in its tab does. A command still running 8 s later (a tool that cleans
 // up after Ctrl+C gets that long) gets SIGTERM, its whole job; 3 s after that SIGKILL. Its tab stays at the
 // shell's prompt. True once it stopped; false when it outlived all three (the caller says so).
-export const STOP_GRACE = [8000, 3000, 2000];
 async function stop(r, space, cx) {
   const fg = () => terminals().find((t) => t.address === r.terminal);
   const until = async (ms) => { for (let i = 0; i < ms / 200; i++) { await wait(cx, 200); if (!isRunning(fg())) return true; } return false; };

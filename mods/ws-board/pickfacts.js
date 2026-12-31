@@ -486,8 +486,14 @@ export function coversTask({ workspace, wsName, trees = [], out = false }) {
 }
 
 // The worktree folder for a branch, as the board names one (ws-board slug()): / and other
-// characters as -.
-export const treeSlug = (branch) => String(branch).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+// characters as -. A name without any other sign ("修复") gets one made of its sum: without a name of its own it would be the folder of all of them.
+export function treeSlug(branch) {
+  const s = String(branch), plain = s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (plain || !s) return plain;
+  let sum = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) sum = Math.imul(sum ^ s.charCodeAt(i), 0x01000193);
+  return `branch-${(sum >>> 0).toString(16).padStart(8, "0")}`;
+}
 
 // --- What the spec agent is told ---
 

@@ -1,13 +1,15 @@
 // What a pull request's state means for its board card: the facts worth keeping
 // from `gh pr view --json`, the one status a card shows, what to tell the card's
-// agent or the person, and the words for it. No imports: prs.js does the asking,
+// agent or the person, and the words for it. It imports one pure sibling: prs.js does the asking,
 // the sending and the files. The wake rules follow Compozy's pull request monitors.
 
 // What prs.js asks gh for.
-export const FIELDS = "number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,reviews,mergedAt";
+export const FIELDS = "number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,reviews,mergedAt,isCrossRepository,headRepository,headRepositoryOwner";
 // What it asks for a merged spec card's branch (`gh pr list --head <branch> --state all`): every pull request on it, so
 // a newer one holds the merge's rows back (slicetable.js syncRow).
 export const BRANCH_FIELDS = "number,url,state,mergedAt,headRefOid,headRefName";
+
+import { nameLines, quoted } from "./handfacts.js";
 
 export const QUIET = 120e3; // new reviews wait for this much quiet, so a burst is one message
 export const HOLD = 300e3;  // … but never longer than this
@@ -43,6 +45,7 @@ export function repoOfRemote(url) {
   return m ? m[1] : null;
 }
 
+const repoName = ({ headRepositoryOwner: who, headRepository: repo }) => (who?.login && repo?.name && /^[\w.-]+\/[\w.-]+$/.test(`${who.login}/${repo.name}`) ? `${who.login}/${repo.name}` : null);
 // gh's answer, cut down. Checks: each name's newest run counts (a rerun replaces
 // the run it cancelled); cancelled, skipped and neutral ones neither pass nor fail.
 export function facts(raw) {
@@ -68,6 +71,8 @@ export function facts(raw) {
     draft: Boolean(raw.isDraft),
     head: raw.headRefOid ?? "", branch: clean(raw.headRefName ?? ""), base: clean(raw.baseRefName ?? ""),
     mergedAt: raw.mergedAt ?? null,
+    // Its branch is in another repo (from: which one, when GitHub says it), so one of that name here is something else.
+    fork: Boolean(raw.isCrossRepository), from: raw.isCrossRepository ? repoName(raw) : null,
     // null: GitHub hasn't worked it out yet.
     mergeable: raw.mergeable === "MERGEABLE" ? true : raw.mergeable === "CONFLICTING" ? false : null,
     merge: raw.mergeStateStatus ?? "",
@@ -206,21 +211,24 @@ export function wakeLines(wakes, f) {
   });
 }
 
+// What may be pushed where for a pull request from a fork: its branch is in another repo, and one of that name in this one isn't it.
+export const forkWords = (repo, f) => `This pull request comes from a fork: its branch ${quoted(f.branch)} is in ${f.from ? quoted(f.from) : "another repo"}, not in ${repo}. Push nothing to ${repo}, to no branch of it, also not to one of the same name. When this checkout is on another branch, leave that as it is and bring the pull request's commits (refs/pull/${f.number}/head of ${repo}) into a worktree of their own. What you commit may go to the fork's own branch alone, and only when the fork is the person's or lets maintainers push (\`gh pr view ${f.number} --repo ${repo} --json headRepositoryOwner,headRefName,maintainerCanModify\`); else push nothing and say what has to change.`;
+
 // What the card's agent is sent. It names where to read the rest: the facts here
 // are GitHub's, so the agent reads logs and reviews itself.
 export function wakeText(task, repo, f, wakes) {
   const lines = wakes.map((w) => {
     if (w.kind === "checks") {
       const running = f.checks.pending.length ? ` (${f.checks.pending.length} still running)` : "";
-      return `- ${plural(f.checks.failed.length, "check")} failed on ${f.head.slice(0, 7)}${running}: ${list(f.checks.failed, 8)}. \`gh pr checks ${f.number} --repo ${repo}\` lists them with their links, and \`gh run view <run id> --repo ${repo} --log-failed\` shows why one failed.`;
+      return [`- ${plural(f.checks.failed.length, "check")} failed on ${f.head.slice(0, 7)}${running}. \`gh pr checks ${f.number} --repo ${repo}\` lists them with their links, and \`gh run view <run id> --repo ${repo} --log-failed\` shows why one failed. By the names they were given:`, ...nameLines(f.checks.failed)].join("\n");
     }
-    if (w.kind === "conflicts") return `- It conflicts with ${f.base}. Bring ${f.base} in (rebase or merge, as this repo does it), settle the conflicts and push.`;
+    if (w.kind === "conflicts") return `- It conflicts with ${quoted(f.base)}. Bring ${quoted(f.base)} in (rebase or merge, as this repo does it)${f.fork ? " and settle the conflicts" : ", settle the conflicts and push"}.`;
     return `- New reviews: ${list(reviewers(w.items ?? []), 8)}. Read them before changing anything: \`gh pr view ${f.number} --repo ${repo} --comments\` for the reviews, and \`gh api repos/${repo}/pulls/${f.number}/comments\` for the comments on lines.`;
   });
   return [
     `[Herdr] Pull request #${f.number} for ${task.id} (${f.url}) needs you:`,
     ...lines,
-    "Fix what is yours to fix and push to the same branch; say so if something needs a person. Herdr tells you here again when a check fails or a review arrives, so end your turn instead of waiting on them.",
+    `Fix what is yours to fix${f.fork ? "" : " and push to the same branch"}; say so if something needs a person. ${f.fork ? `${forkWords(repo, f)} ` : ""}Herdr tells you here again when a check fails or a review arrives, so end your turn instead of waiting on them.`,
   ].join("\n");
 }
 

@@ -185,6 +185,8 @@
 //
 //   workspaces.prs       task file -> its pull request's one status (prs.js), drawn by ws-board; a spec card's other
 //                        pull requests (its rows' other repos and branches) under "<task file>#<repo>|<branch>", with repo
+//   workspaces.hands     1: this window keeps who has a pull request in hand in ~/.herdr/hands (handbook.js, written by prhands.js once
+//                        it has moved runner/prhands.json there); the part for phones reads it (without it, that older file counts too)
 //   workspaces.prs.hands { [<key>@<number>]: { key, number, ws, taskId, state, agent, terminal, tab, why, at, … } }: Hand to
 //                        agent on the bell's and Needs you's pull request rows, one per card and pull request (key: its
 //                        key in workspaces.prs); state "starting" | "handed" | "sent" | "waiting" | "failed". This block

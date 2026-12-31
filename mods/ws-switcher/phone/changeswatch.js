@@ -127,6 +127,13 @@ export class Watches {
     if (moved || had !== names) this.due({ ws: w.ws, trees: common });
   }
 
+  // Something was done to the checkouts with these git folders, whether it's heard or not. The others of their repos are compared with what it may have moved.
+  past(ws, gits) {
+    const w = this.by.get(ws), all = [...(w?.spots.values() ?? [])], commons = all.filter((s) => gits.includes(s.git)).map((s) => s.common);
+    for (const s of all) if (commons.includes(s.common)) this.touch(w, s, null);
+    this.plan();
+  }
+
   // at: what changed in it, null for something of git's.
   touch(w, s, at) {
     const now = this.now();

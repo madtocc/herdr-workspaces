@@ -14,7 +14,8 @@
 
 import { shared, setShared, notify } from "herdr";
 import { exec } from "./posix.js";
-import { MERGE_KEY, MERGE_OPEN_KEY, MERGE_TIMEOUT, READ_TIMEOUT, CONFIRM_WAITS, prRef, viewArgs, mergeArgs, parsePull, gaveUp, outcome, lookAgain, asksToTake, atStart, pruned, dialogOpen, endToast } from "./mergefacts.js";
+import { mergeEnd } from "./mergeloop.js";
+import { MERGE_KEY, MERGE_OPEN_KEY, MERGE_TIMEOUT, prRef, mergeArgs, gaveUp, asksToTake, atStart, pruned, dialogOpen, endToast } from "./mergefacts.js";
 
 const gh = (args, timeout) => exec("gh", args, { timeout }).catch(gaveUp);
 
@@ -56,15 +57,8 @@ export class MergeRunner {
         if (!args) end = { result: "refused", line: "That pull request can't be merged from here." };
         else {
           const ran = resumed ? { code: null, stdout: "", stderr: "" } : await gh(args, MERGE_TIMEOUT);
-          let now = null;
-          for (const wait of CONFIRM_WAITS) {
-            if (wait) await cx.sleep(wait);
-            this.put(m, { state: "merging" }); // still at it (MERGING_KEEP)
-            const r = await gh(viewArgs(ref), READ_TIMEOUT);
-            now = (r.code === 0 ? parsePull(r.stdout) : null) ?? now;
-            if (!lookAgain({ ran, now })) break;
-          }
-          end = { ...outcome({ ask: m, ran, now, resumed }), ...(now?.state === "merged" && now.head ? { head: now.head } : {}) };
+          const { end: its, now } = await mergeEnd({ ask: m, ref, ran, gh, resumed, sleep: (ms) => cx.sleep(ms), beat: () => this.put(m, { state: "merging" }) }); // still at it (MERGING_KEEP)
+          end = { ...its, ...(now?.state === "merged" && now.head ? { head: now.head } : {}) };
         }
       } catch (e) {
         end = { result: "unconfirmed", line: `Merging it stopped half way (${String(e?.message ?? e)}). Look at it on GitHub.` };

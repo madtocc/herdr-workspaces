@@ -2,6 +2,8 @@
 //
 //   start { ws, text, task?, pics?, name?, sig? }   the start as startsigned.js writes it, in base64, and beside it what was typed,
 //                                     which pictures go with it, and the name it was given: the text has their sums
+//                                     hand: { of, what, seen }   what the task hands over (trouble.js), as trouble_look showed it. Nobody else has it from
+//                                     before the agent is asked for until it's over, and when none runs it's given back
 //   start_did { ws, act }             what became of the start with that number
 //
 // What the text says is compared with what's true here, right before it runs: its phone, its workspace, this Mac, what would
@@ -84,7 +86,7 @@ export class Start {
   // used(number): whether a check of an account had it. refuses(phone id): why it may not come in, or null. chat: chatlive.js. look: startlook.js's. times, shell: for a test.
   constructor({ reads, starts, presses, socket, book, dir, refuses, used = () => false, chat = null, look = lookOf, now = Date.now, log = () => {}, times = {}, shell = null }) {
     Object.assign(this, { reads, starts, presses, socket, book, dir, refuses, used, chat, lookOf: look, now, log, shell, times: { answer: ANSWER, early: EARLY, looks: LOOKS, each: EACH, ...times } });
-    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), waits: new Map(), judged: new WeakSet(), undoing: new WeakSet(), undone: new WeakSet(), aways: new WeakSet(), unclear: new WeakSet(), whys: new WeakMap(), stopped: false, pictures: null, shut: null, adds: null, locks: null, owes: null }); // pictures: picput.js, shut(id, made): whether a phone closed it (close.js), adds(ws id, a task's sum): back.js, locks: { whose(ws id, a task's sum): back.js, take(ws id, card): cardstarts.js }, owes: owes.js, all put there by the worker
+    Object.assign(this, { gate: reads.gate, tasks: `${dir}/tasks`, runs: new Map(), waits: new Map(), judged: new WeakSet(), undoing: new WeakSet(), undone: new WeakSet(), aways: new WeakSet(), unclear: new WeakSet(), whys: new WeakMap(), stopped: false, pictures: null, shut: null, adds: null, locks: null, owes: null, troubles: null }); // pictures: picput.js, shut(id, made): whether a phone closed it (close.js), adds(ws id, a task's sum): back.js, locks: { whose(ws id, a task's sum): back.js, take(ws id, card): cardstarts.js }, owes: owes.js, troubles: trouble.js, all put there by the worker
     // Whether a signature is this phone's for these bytes: (phone, bytes, sig) => null or why not (startsig.js). Without it
     // no signature counts, and what needs one can't start.
     this.verify = null;
@@ -109,10 +111,10 @@ export class Start {
 
   // --- a start ---
 
-  async start(phone, { text, task, pics, name, sig }, ws, line) {
+  async start(phone, { text, task, pics, name, sig, hand }, ws, line) {
     const until = clock() + this.times.answer, bytes = typeof text === "string" && text.length <= TEXT ? unbase64(text) : null, p = bytes && partsOf(bytes);
     if (!p) return no(bytes && otherVersion(bytes) ? "version" : "text");
-    const kind = this.more.get(p.do), bad = kind ? this.typed(p, task ?? null, pics ?? []) ?? this.named(p, name ?? null) : "text";
+    const kind = this.more.get(p.do), gives = hand ?? null, bad = !kind || (gives && (typeof gives !== "object" || p.do !== "start" || p.task === "-" || !this.troubles)) ? "text" : this.typed(p, task ?? null, pics ?? []) ?? this.named(p, name ?? null);
     if (bad) return no(bad);
     if (p.phone !== phone.id) return no("phone");
     if (p.ws !== ws.id) return no("text");
@@ -131,7 +133,7 @@ export class Start {
     const brings = { sums: p.pics === "-" ? [] : p.pics.split(","), pics: pics ?? [] }, lacks = this.presses.of(id) ? [] : this.brought(phone.id, ws.id, brings).lacks;
     if (lacks.length) return no("pictures", { pics: lacks });
     const typed = p.task === "-" ? "" : task;
-    const done = this.presses.once(id, ["start", text], (x) => this.make({ x, p, text, task: typed, name: (p.name ?? "-") === "-" ? null : name, brings, sig: signed ? sig : null, signed, key, kind, phone, lines: new Map(), wakes: new Set(), says: { is: "running", ...(stepped(kind) && { step: p.way?.startsWith("new ") ? "tree" : "begins", since: this.now() }) }, ranAt: null, over: false, card: kind.lock ? cardOf(p.card).name : null }));
+    const done = this.presses.once(id, ["start", text, ...(gives ? [gives] : [])], (x) => this.make({ x, p, text, hand: gives && { of: gives.of, what: gives.what, seen: gives.seen }, task: typed, name: (p.name ?? "-") === "-" ? null : name, brings, sig: signed ? sig : null, signed, key, kind, phone, lines: new Map(), wakes: new Set(), says: { is: "running", ...(stepped(kind) && { step: p.way?.startsWith("new ") ? "tree" : "begins", since: this.now() }) }, ranAt: null, over: false, card: kind.lock ? cardOf(p.card).name : null }));
     done.then((r) => { if (r.is === "no") this.log(`${phone.id}: a start didn't count: ${r.why}`); }, () => {});
     const run = this.runs.get(nameOf(id));
     return run?.text === text ? this.heard(run, line, until, done) : this.final(id, await done);
@@ -171,7 +173,7 @@ export class Start {
     let r = null;
     try {
       r = await this.tries(run);
-      if (r?.is === "no") x.more = { ...(r.said !== undefined && { said: r.said }), ...(r.code !== undefined && { code: r.code }), ...(r.open !== undefined && { open: r.open }), ...(r.pics && { pics: r.pics }), ...Object.fromEntries(["held", "status", "late", "off"].filter((k) => r[k] !== undefined).map((k) => [k, r[k]])) };
+      if (r?.is === "no") x.more = { ...(r.said !== undefined && { said: r.said }), ...(r.code !== undefined && { code: r.code }), ...(r.open !== undefined && { open: r.open }), ...(r.pics && { pics: r.pics }), ...Object.fromEntries(["held", "status", "late", "off", "hand", "now"].filter((k) => r[k] !== undefined).map((k) => [k, r[k]])) };
       if (r?.is === "no" && ["tree", "script"].includes(r.why)) run.kind.keeps?.(x, x.more);
       return r?.is === "no" && !(await this.takesBack(run, r.why)) ? null : r;
     } catch (e) {
@@ -182,6 +184,8 @@ export class Start {
       return null;
     } finally {
       run.wire?.close();
+      // Nobody has a trouble whose agent doesn't run. When that can't be told it stays in its hands (trouble.js tick()).
+      if (run.hand?.rec) await this.troubles.over(run.hand.rec, r?.is === "no" || x.state !== "begun");
       run.over = true;
       // When it isn't known whether one runs, the card's lock ends by itself.
       // While a script runs on without this program it stands on the script.
@@ -212,7 +216,9 @@ export class Start {
     if (await this.reads.engine.known() !== "running") return no("engine");
     try { run.wire = await new Wire(this.socket() ?? "").connect(); } catch { return no("engine"); }
     run.locked = Promise.resolve();
-    const held = own ? await kind.lock(run) : run.task && this.locks ? await this.holds(run) : null;
+    const taken = run.hand && await this.troubles.begins(run, this.on(x.ws));
+    if (taken) return taken;
+    const held = own ? await kind.lock(run) : (run.hand ? run.hand.card : run.task) && this.locks ? await this.holds(run) : null;
     if (held) return held;
     const as = (v, now, list) => v === (now ?? "-") || (list ?? []).includes(v);
     let def, f, made = null;
@@ -249,6 +255,8 @@ export class Start {
           made = r.made; f = null; i = -1; continue;
         }
       }
+      const other = run.hand && await this.troubles.still(run, def); // somebody may have come meanwhile
+      if (other) return other;
       try { await run.lock?.run(`tab:${run.tab ??= newId("tb")}`); } catch (e) { return !own ? no("held", { open: null }) : e instanceof Held ? no("held", { held: this.heldBy(e) }) : no("write"); }
     }
     // From here to the call that runs it nothing waits, so nobody can change or switch off anything in between. What the
@@ -279,12 +287,13 @@ export class Start {
       this.on(x.ws);
       const shut = this.barred(run);
       if (shut) return shut;
+      if (this.leaves?.(place.at)) return no("busy"); // a worktree that's being taken away (trees.js)
       if (!SLOW.includes(x.step) && !this.clockOk(p)) return no("clock"); // the Mac may have slept in the middle. A worktree and its script have their own time
       if (run.wire.over || this.stopped) return no("engine");
       more?.takes(run.tab);
       try {
         if (own) kind.owe(run, f, run.tab);
-        else if (more && run.lock && this.owes) run.owed = this.owes.add({ act: x.act, phone: x.phone, ws: x.ws, card: run.card, token: run.token, from: null, old: run.old, set: { terminal: null, tab: run.tab }, was: {} });
+        else if ((more || run.hand) && run.lock && this.owes) run.owed = this.owes.add({ act: x.act, phone: x.phone, ws: x.ws, card: run.card, token: run.token, from: null, old: run.old, set: { terminal: null, tab: run.tab }, was: {} });
         this.step(run, f, "run");
       } catch (e) { if ((own || x.state === "begun") && e?.syscall) return no("write"); throw e; }
       begun = true;
@@ -336,10 +345,10 @@ export class Start {
   }
   heldBy(e) { return this.more.get("card").cards.saidOf(e); }
 
-  // One agent for a card: a task that its steps made takes the card's lock like any start on it (run.lock). Null: go on. Else what's
+  // One agent for a card: a task that its steps made, and one that hands over what's wrong with its pull request, takes the card's lock like any start on it (run.lock). Null: go on. Else what's
   // said: somebody has it. The session of one that's just coming is waited for a moment.
   async holds(run) {
-    const { whose, take } = this.locks, { x, p } = run, who = () => whose(x.ws, p.task), held = (t) => no("held", { open: t && this.gate.sessionAt(t.session, t.made) ? { session: t.session, made: t.made, ws: this.reads.sessions.at(t.session, t.made)?.ws ?? x.ws } : null });
+    const { whose, take } = this.locks, { x, p } = run, who = () => (run.hand ? { card: run.hand.card, by: null } : whose(x.ws, p.task)), held = (t) => no("held", { open: t && this.gate.sessionAt(t.session, t.made) ? { session: t.session, made: t.made, ws: this.reads.sessions.at(t.session, t.made)?.ws ?? x.ws } : null });
     for (const until = clock() + COMING; ; await sleep(150)) {
       const c = who();
       if (!c) return null;
@@ -395,6 +404,7 @@ export class Start {
       // The card's lock is given back once the card names the agent. While that can't be written it stands on the agent.
       try {
         const named = run.begun?.(it);
+        if (run.hand) this.troubles.runs(run.hand.rec, it);
         if (run.owed) naming = within(run.locked.then(() => this.owes.runs(run.owed, it)), NAMED).then(() => { naming = null; });
         else if (run.lock) Promise.all([named, run.locked]).then(([is]) => is !== false && run.lock.free());
         run.kind.after?.(run.p, it, phone); } catch (e) { this.log("after a start:", e?.name ?? "?"); }
