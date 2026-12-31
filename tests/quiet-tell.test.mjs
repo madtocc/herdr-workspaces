@@ -110,3 +110,20 @@ on("one that waits for a helper of its own isn't quiet while that one works, ask
   w.says(low, "done"); await w.after(20); await w.after(1);
   assert.deepEqual(w.e.got.slice(1).map((x) => x.to), ["t1"]);
 });
+
+on("the engine goes away in the middle of a look: what was known stays, and nobody is told twice of the same quiet", async (w) => {
+  await pair(w);
+  await w.after(20);
+  assert.equal(w.e.got.length, 1);
+  const before = w.helper("t2");
+  w.later(1);
+  const quiet = w.helper("t2").quiet;
+  w.e.onRead = () => "cut";
+  assert.notEqual((await w.run("look")).code, 0);
+  assert.equal(w.helper("t2").quiet, quiet, "the time it was quiet for is still there");
+  assert.ok(w.helper("t2").told !== null && before.told !== null);
+  w.e.onRead = () => {};
+  await w.look();
+  await w.after(5);
+  assert.equal(w.e.got.length, 1);
+});

@@ -18,7 +18,7 @@ export class Desks extends StandIn {
     if (method === "$/cancelRequest") return this.held.get(params.id)?.();
     if (!["terminal.read", "terminal.attach", "terminal.send"].includes(method) || !t) return super.call(c, m);
     this.calls.push([method, t.address, params]);
-    if (method === "terminal.read") { if (this.onRead(t) === "gone") return no("not_found"); return ok({ text: this.rows(t).join("\n") }); }
+    if (method === "terminal.read") { const is = this.onRead(t); if (is === "gone") return no("not_found"); if (is === "cut") return c.s.destroy(); return ok({ text: this.rows(t).join("\n") }); }
     if (method === "terminal.attach") {
       const channel = ++this.streams, rows = this.rows(t);
       ok({ channel, terminal: t });

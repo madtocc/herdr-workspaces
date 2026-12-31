@@ -268,8 +268,9 @@ async function look() {
   const d = await desk();
   if (!d) return;
   let odd = null;
-  // One that can't be read now (it ended just then) begins anew, and the look goes on for the others.
-  const see = (...of) => sample(d, ...of).catch((e) => { if (!e?.kind) odd ??= e; return null; });
+  // One that can't be read now (it ended just then) begins anew, and the look goes on for the others. With the engine away
+  // nothing is known of any: the look ends there and what was known stays, or all would begin anew and be told of twice.
+  const see = (...of) => sample(d, ...of).catch((e) => { if (e?.kind && !["not_found", "finished"].includes(e.kind)) throw e; if (!e?.kind) odd ??= e; return null; });
   try {
     const all = await d.all(), programs = new Programs(), list = watchedIn(all, programs, was), seen = [], above = {};
     for (const t of all) if (t.state === "live" && t.parent && isAgent(t)) { const up = Q.chainOf(t, all, isAgent, knownOf(was, Q.keyOf(t))); if (up.length) above[Q.keyOf(t)] = up; }
