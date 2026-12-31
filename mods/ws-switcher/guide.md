@@ -26,6 +26,7 @@ To hand work to another agent, use the `hc` skill (or read `hc --skill`) before 
 - Asked to run a helper with permissions skipped (bypass, yolo), add `--skip-permissions` before `--preset` or the agent: `herdr-ws-agent --skip-permissions --preset <preset> "<task>"`. It adds that agent's own flag; a person's own shell alias for it isn't there in a helper's shell.
 - Write your own address literally (for example `t1b`) into the task's report line, never `$HC_TERMINAL_ID` (in the helper's shell that's the helper itself).
 - Never use `--no-parent` or `--outlive-parent`. Don't poll or sleep: reports arrive as `<hc from="…">…</hc>`.
+- Silence isn't a report: a helper that hangs sends none. Herdr tells you when one has done nothing for 20 minutes; look at it then (`hc read --lines 60 <name>`), and free it, or answer with the command in that message when the wait is expected. Give every wait of your own a time limit, and go by a program's exit code, not by text in a log.
 - Check the files a report names before relying on it. Only touch terminals you started.
 
 ## The board, notes and the brief
