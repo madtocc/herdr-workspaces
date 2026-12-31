@@ -20,14 +20,19 @@ export function sessionsNow() {
 }
 export const madeOf = (address) => terminals().find((t) => String(t.address) === String(address))?.created_ms ?? null;
 
-// Takes it: null, or why not. also: the other keys that the same trouble may be handed under.
+// Takes it: null, or why not. also: the other keys that the same trouble may be handed under. They're looked at once more with it in hand: who
+// took one of them in the same moment does the same, so never both have it.
 export async function takeHand(rec, also = []) {
-  const taken = (r) => takenWords(r.rec, r.state);
+  const taken = (r) => takenWords(r.rec, r.state), keys = also.filter((k) => k && k !== rec.key), theirs = () => (keys.length ? book().holder(keys, sessionsNow()) : null);
   try {
-    const other = await book().holder(also.filter((k) => k && k !== rec.key), sessionsNow());
+    const other = await theirs();
     if (other) return taken(other);
     const r = await book().take(rec, (had) => standing(had, sessionsNow()) === null);
-    if (r.ok) return null;
+    if (r.ok) {
+      const late = await theirs();
+      if (late) await book().drop(rec);
+      return late && taken(late);
+    }
     return r.rec ? taken({ rec: r.rec, state: standing(r.rec, sessionsNow()) }) : "Couldn't note who has it, so nobody was told. Try again.";
   } catch (e) { return `Couldn't look who has it: ${String(e?.message ?? e).slice(0, 160)}`; }
 }

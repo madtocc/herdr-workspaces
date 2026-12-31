@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync, execFile } from "node:child_process";
 
-const top = fs.realpathSync(fs.mkdtempSync("/tmp/p7-steps."));
+const top = fs.realpathSync(fs.mkdtempSync("/tmp/code-steps."));
 after(() => fs.rmSync(top, { recursive: true, force: true }));
 fs.mkdirSync(`${top}/home/.herdr/phone/longs`, { recursive: true });
 fs.writeFileSync(`${top}/gitconfig`, "[user]\n\tname = Demo\n\temail = demo@example.com\n[init]\n\tdefaultBranch = main\n");
@@ -134,9 +134,12 @@ test("a commit that was cut off is found by its message on top of what was shown
   git(a, "add", "-A");
   git(a, "commit", "-qm", job.message);
   put(a, "more.txt", "m\n", "feat: more");
-  const r = await GIT.commit.look(work(job, 0));
+  const cut = (j, put) => { const w = work(j, 0); if (put) fs.writeFileSync(`${w.dir}/put`, JSON.stringify(put)); return GIT.commit.look(w); };
+  const r = await cut(job, ["two.txt"]);
   assert.deepEqual([r.is, r.commit.subject, r.files], ["in", subjectOf("Two\nlines"), 1]);
-  assert.equal((await GIT.commit.look(work({ ...job, message: "Something else" }, 0))).is, "unsure");
+  assert.equal((await cut({ ...job, message: "Something else" }, ["two.txt"])).is, "unsure");
+  assert.equal((await cut(job, ["two.txt", "three.txt"])).is, "unsure", "the same words over something else");
+  assert.equal((await cut(job)).is, "unsure", "it had put nothing in yet");
 });
 
 test("a push goes to origin's branch, the main one only once it's agreed to, and one that's behind changes nothing", async () => {
@@ -182,4 +185,81 @@ test("a pull only moves forward: diverged or in the way, everything is as it was
   r = await GIT.pull.run(work(shown(b)));
   assert.deepEqual([r.why, r.hand], ["diverged", true]);
   assert.equal(bytes(b), was);
+});
+
+// What another git does while this one waits. In a hook it's told where the repo is, so that goes first.
+const AGENTS = "unset GIT_DIR GIT_INDEX_FILE GIT_PREFIX; git commit -q --no-verify --allow-empty -m 'wip: the agent'";
+const during = (w, fn) => { let k = 0; const { locked } = w; w.locked = async (...a) => { const r = await locked.apply(w, a); if (++k === 2) fn(); return r; }; return w; };
+
+test("an agent's commit is never told as the phone's: git refused that one, or it goes on top of it", async () => {
+  const { a } = pair();
+  fs.writeFileSync(`${a}/two.txt`, "2\n");
+  hook(a, "pre-commit", AGENTS);
+  assert.deepEqual(await GIT.commit.run(work(shown(a, { message: "Two" }))), { is: "no", why: "changed" });
+  assert.deepEqual(log(a), ["wip: the agent", "feat: one"]);
+  fs.writeFileSync(`${a}/three.txt`, "3\n"); // the agent's took what was staged
+  hook(a, "pre-commit", "exit 0");
+  hook(a, "commit-msg", 'echo "[main 1234567] not git\'s"; sed -i.b "1s/^/SHOP-1 /" "$1"');
+  hook(a, "post-commit", `[ -e again ] || { touch again; ${AGENTS}; }`);
+  const r = await GIT.commit.run(work(shown(a, { message: "Two" })));
+  assert.deepEqual([r.is, r.commit?.subject, r.files, log(a)], ["in", "SHOP-1 Two", 1, ["wip: the agent", "SHOP-1 Two", "wip: the agent", "feat: one"]]);
+  assert.equal(r.commit.id, git(a, "rev-parse", "HEAD~1"));
+});
+
+test("what another git did while its lock was waited for is looked at: another file, or another branch", async () => {
+  const { a } = pair();
+  fs.writeFileSync(`${a}/two.txt`, "2\n");
+  const job = shown(a, { message: "Two" });
+  assert.deepEqual(await GIT.commit.run(during(work(job), () => { fs.writeFileSync(`${a}/sneaked.env`, "KEY=1\n"); git(a, "add", "sneaked.env"); })), { is: "no", why: "changed" });
+  git(a, "rm", "-qf", "sneaked.env");
+  assert.deepEqual(await GIT.commit.run(during(work(shown(a, { message: "Two" })), () => { git(a, "branch", "other"); git(a, "symbolic-ref", "HEAD", "refs/heads/other"); })), { is: "no", why: "changed" });
+  assert.deepEqual([log(a, "main"), log(a, "other")], [["feat: one"], ["feat: one"]]);
+  git(a, "symbolic-ref", "HEAD", "refs/heads/main");
+  // Changed in the check itself, where git goes on: it's not on the branch that was shown.
+  hook(a, "pre-commit", "git symbolic-ref HEAD refs/heads/other");
+  const r = await GIT.commit.run(work(shown(a, { message: "Two" })));
+  assert.deepEqual([r.is, r.stands.branch, log(a, "main")], ["unsure", "other", ["feat: one"]]);
+});
+
+test("a file that's staged while the check runs goes in as git has it, and is counted and named", async () => {
+  const { a } = pair();
+  fs.writeFileSync(`${a}/two.txt`, "2\n");
+  hook(a, "pre-commit", "echo k > agents.env; git add agents.env");
+  const r = await GIT.commit.run(work(shown(a, { message: "Two" })));
+  assert.deepEqual([r.is, r.files, r.unseen, r.left], ["in", 2, { count: 1, files: ["agents.env"] }, 0]);
+});
+
+test("a push takes the commit that was shown and no other, and none that the branch has left", async () => {
+  const { a, origin } = pair(), there = () => { try { return git(origin, "rev-parse", "feat/cart"); } catch { return null; } };
+  git(a, "checkout", "-qb", "feat/cart");
+  put(a, "two.txt", "2\n", "feat: two");
+  // An agent commits while origin is asked for its main branch.
+  const w = work(shown(a)), { read } = w;
+  w.read = async (file, args, o) => { const r = await read.call(w, file, args, o); if (args.includes("--symref")) put(a, "secret.env", "K=1\n", "wip: the agent"); return r; };
+  assert.deepEqual(await GIT.push.run(w), { is: "no", why: "changed" });
+  assert.equal(there(), null);
+  // And while the repo's own check runs.
+  const job = shown(a);
+  hook(a, "pre-push", AGENTS);
+  assert.deepEqual(await GIT.push.run(work(job)), { is: "in", branch: "feat/cart", head: job.head, n: 2 });
+  assert.deepEqual([there(), git(a, "rev-parse", "--abbrev-ref", "@{upstream}"), log(a)[0]], [job.head, "origin/feat/cart", "wip: the agent"]);
+  git(a, "tag", "-am", "x", "v1"); git(a, "config", "push.followTags", "true"); hook(a, "pre-push", "exit 0");
+  assert.equal((await GIT.push.run(work(shown(a)))).is, "in");
+  assert.equal(git(origin, "tag"), "", "a tag wasn't shown");
+});
+
+test("a repo inside that git doesn't know isn't offered and never goes in; a git am that stopped is midway", async () => {
+  const { a } = pair();
+  fs.writeFileSync(`${a}/two.txt`, "2\n");
+  git(a, "worktree", "add", "-q", "-b", "side", `${a}/.worktrees/side`);
+  const job = shown(a, { message: "Two" });
+  assert.equal(job.n, 1);
+  const r = await GIT.commit.run(work(job));
+  assert.deepEqual([r.is, r.files, git(a, "ls-tree", "-r", "--name-only", "HEAD")], ["in", 1, "one.txt\ntwo.txt"]);
+  put(`${a}/.worktrees/side`, "one.txt", "side\n", "fix: side");
+  git(a, "format-patch", "-q", "-1", "side", "-o", `${top}/patches${n}`);
+  put(a, "one.txt", "main\n", "fix: main");
+  assert.throws(() => git(a, "am", `${top}/patches${n}/0001-fix-side.patch`));
+  fs.writeFileSync(`${a}/three.txt`, "3\n");
+  assert.equal((await GIT.commit.run(work(shown(a, { message: "Three" })))).why, "midway");
 });

@@ -15,7 +15,8 @@
 
 import { wakeText } from "./prfacts.js";
 import { handOn, agentWord } from "./notif.js";
-import { OTHERS, behindWords } from "./handfacts.js";
+import { OTHERS, arg, behindWords, nameLines, onRemote, quoted } from "./handfacts.js";
+import { treeSlug } from "./pickfacts.js";
 
 // The pull request labels (prfacts.js chip) whose row has Hand to agent.
 export const NEEDS = new Set(["Checks failing", "Changes requested", "Conflicts"]);
@@ -27,7 +28,6 @@ export const RESEND = 15e3;            // a message hc didn't put in (the agent 
 export const SEND_TRIES = 3;           // hc refusing this many times while the agent was free: the hand failed, with hc's why
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const list = (names, max = 6) => (names.length > max ? `${names.slice(0, max).join(", ")} and ${names.length - max} more` : names.join(", "));
 
 // The first line of what a command said (git's, the launcher's), at most 160 characters.
 export function firstLine(...texts) {
@@ -62,18 +62,21 @@ export function dirtyFiles(porcelain) {
 // and to push to the same branch without asking.
 //   id: the card (with its repo for a spec card's other pull request); repo: owner/name; f: the pull request's facts
 //   (prfacts.js facts); branch: its head branch; dirty: dirtyFiles() of the worktree; differs: its local branch isn't
-//   origin's and couldn't be fast-forwarded to it (ahead, or both moved); behind: { n, base, ref } when it's handed over for that too.
-export function handText({ id, repo, f, branch, dirty = [], differs = false, behind = null }) {
+//   origin's and couldn't be fast-forwarded to it (ahead, or both moved); behind: { n, base, ref } when it's handed over for that too;
+//   remote: the one here that is its repo.
+// A pull request from a fork (f.fork) says what may be pushed where instead (prfacts.js forkWords, in the last of the wake lines).
+export function handText({ id, repo, f, branch, dirty = [], differs = false, behind = null, remote = "origin" }) {
+  const its = quoted(branch), theirs = quoted(`${remote}/${branch}`);
   const lines = wakeText({ id }, repo, f, wakesOf(f)).split("\n");
   const last = lines.pop();
   return [
     ...lines,
-    ...(behind ? [`- It ${behindWords(behind.n, behind.base)}. Run git fetch, then git merge ${behind.ref}, settle any conflicts keeping what each side meant, and commit the merge.`] : []),
+    ...(behind ? [`- It ${behindWords(behind.n, quoted(behind.base))}. Run git fetch, then git merge ${arg(behind.ref)}, settle any conflicts keeping what each side meant, and commit the merge.`] : []),
     `Check the pull request first (\`gh pr view ${f.number} --repo ${repo}\`): if none of this is wrong any more (it was fixed meanwhile, or merged), change nothing, push nothing and say so.`,
-    ...(differs ? [`The local branch ${branch} isn't the same as origin/${branch}: settle that first (look at both, then pull or rebase onto origin/${branch}) before you change anything.`] : []),
-    ...(dirty.length ? [`This worktree has ${plural(dirty.length, "uncommitted file")} (${list(dirty)}). They aren't yours to throw away: don't reset, check out, stash or delete them; leave them as they are and commit only what you change for this.`] : []),
+    ...(differs && !f.fork ? [`The local branch ${its} isn't the same as ${theirs}: settle that first (look at both, then pull or rebase onto ${theirs}) before you change anything.`] : []),
+    ...(dirty.length ? [`This worktree has ${plural(dirty.length, "uncommitted file")}, listed below. They aren't yours to throw away: don't reset, check out, stash or delete them; leave them as they are and commit only what you change for this.`, ...nameLines(dirty, { max: 6 })] : []),
     last,
-    `Push to ${branch || "its branch"} without asking first.`,
+    ...(f.fork ? [] : [`Push to ${branch ? its : "its branch"}${onRemote(remote)} without asking first.`]),
     OTHERS,
   ].join("\n");
 }
@@ -214,13 +217,12 @@ export function keptHands(kept, shared, now = Date.now()) {
   return Object.keys(back).some((k) => !(k in cur)) ? { ...back, ...cur } : null;
 }
 
-// A branch as git takes it, or null: empty, an option, or cut short by prfacts.js clean() ("…").
+// A branch as git takes it, or null: empty, an option, cut short by prfacts.js clean() ("…"), or with a sign that a shell acts on or nobody sees.
 export function plainBranch(b) {
   const s = String(b ?? "").trim();
-  if (!s || s.startsWith("-") || s.endsWith("…") || /[\s~^:?*[\\]|\.\.|@\{|\/\/|\/$|\.lock$|^\//.test(s)) return null;
+  if (!s || s.startsWith("-") || s.endsWith("…") || /[\s~^:?*[\\]|\.\.|@\{|\/\/|\/$|\.lock$|^\/|[`'"$;&|<>\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/.test(s)) return null;
   return s;
 }
 
 // Where the board's Start makes a card's worktree (ws-board/main.js makeWorktree): <root>/<repo name>/<branch, slugged>.
-export const slug = (s) => String(s ?? "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-export const treePath = (root, name, branch) => `${String(root).replace(/\/+$/, "")}/${name}/${slug(branch)}`;
+export const treePath = (root, name, branch) => `${String(root).replace(/\/+$/, "")}/${name}/${treeSlug(branch ?? "")}`;

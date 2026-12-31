@@ -1,6 +1,6 @@
 // Commit, Push and Pull from a phone: how a checkout stands, and the three presses.
 //
-//   git_look { ws, place, follow? }               how it stands: gitlook.js reads it, here come who works in it, what runs, its pull request
+//   git_look { ws, place, follow?, fresh? }       fresh: "Check again", so origin and GitHub are asked unless that was 5 seconds ago. How it stands: gitlook.js reads it, here come who works in it, what runs, its pull request
 //   git_commit { ws, place, act, seen, message }  all that was shown, and only that
 //   git_push { ws, place, act, seen, sure? }      sure: the person said yes to the main branch
 //   git_pull { ws, place, act, seen }
@@ -13,17 +13,18 @@ import { runFetch } from "../sync.js";
 import { workingIn } from "../mergefacts.js";
 import { GIT, MESSAGE } from "./gitsteps.js";
 import { canOf } from "./gitlook.js";
+import { NAMES } from "./sessions.js";
 import { read, toolEnv } from "./tools.js";
 
-const WITHIN = 20000;
+const WITHIN = 20000, FRESH = 5000;
 const no = (why, more) => ({ is: "no", why, ...more });
 const SEEN = /^[0-9a-f]{64}$/;
 export const gitKey = (git) => `git:${git}`;
 
 export class GitDo {
   // hand(ws, phone, { pr?, at }): who has what's wrong there in hand, or null (trouble.js).
-  // pullOf(ws, place, branch, ask): what's known of the branch's pull request, without waiting: { pr: newestPr's or null, repo, item } or { none: true }: origin isn't
-  // on GitHub. null: nothing yet. ask: GitHub is asked when that's old. propen.js sets it.
+  // pullOf(ws, place, branch, ask, fresh): what's known of the branch's pull request, without waiting: { pr: newestPr's or null, repo, item, items: all it's called (prs.js) } or { none: true }: origin isn't
+  // on GitHub. null: nothing yet. ask: GitHub is asked when that's old, fresh: when it isn't of the last 5 seconds. propen.js sets it.
   constructor({ reads, does, longs, dir, home, hand = async () => null, now = Date.now, log = () => {} }) {
     Object.assign(this, { reads, gate: reads.gate, does, longs, dir, home, hand, now, log, heard: new Map(), fetching: new Map(), pullOf: async () => null });
     this.gate.add("git_look", "place", (phone, a, _l, on) => this.look(phone, on.ws, a), null, false, { what: "code", key: (_a, on) => on.ws });
@@ -46,32 +47,32 @@ export class GitDo {
     if (e.state !== "running") return { agents: [], unsure: true };
     const all = [...e.terminals.values()].filter((t) => t.status?.state === "working"), agents = [];
     for (const t of all) {
-      const [name] = workingIn(top, { agents: [{ address: "t", status: "working", app: t.status.app }], terminals: [{ address: "t", cwd: t.folder }] });
-      if (name) agents.push({ ...(this.gate.sessionAt(t.id, t.made) && { session: t.id }), name });
+      const [app] = workingIn(top, { agents: [{ address: "t", status: "working", app: t.status.app }], terminals: [{ address: "t", cwd: t.folder }] });
+      if (app) agents.push({ ...(this.gate.sessionAt(t.id, t.made) && { session: t.id }), name: NAMES[app] ?? app });
     }
     return { agents };
   }
   async look(phone, ws, args) {
     await this.reads.ready(); // who works there
     const r = await this.raw(ws, args.place);
-    return this.says(phone, ws, args.place, r, args.follow === true || args.fresh === true);
+    return this.says(phone, ws, args.place, r, args.follow === true || args.fresh === true, args.fresh === true);
   }
   // r in a phone's words. No folder, no address: only names.
-  async says(phone, ws, place, r, fetch = false) {
+  async says(phone, ws, place, r, fetch = false, fresh = false) {
     if (r.state) return { state: r.state };
-    const { s } = r, known = r.mac || !s.branch ? null : await this.pullOf(ws, place, s.branch, fetch).catch(() => null), busy = r.git && this.longs.busy(gitKey(r.git), phone.id);
-    if (fetch && !r.mac && r.origin) this.fetch(ws, r);
-    const hand = r.mac ? null : await this.hand(ws, phone, { at: r.top, ...(known?.pr?.state === "OPEN" && { pr: known.item }) }).catch(() => null);
+    const { s } = r, known = r.mac || !s.branch ? null : await this.pullOf(ws, place, s.branch, fetch, fresh).catch(() => null), busy = r.git && this.longs.busy(gitKey(r.git), phone.id);
+    if (fetch && !r.mac && r.origin) this.fetch(ws, r, fresh);
+    const hand = r.mac ? null : await this.hand(ws, phone, { at: r.top, ...(known?.pr?.state === "OPEN" && { pr: known.items }) }).catch(() => null);
     const trouble = r.common && this.heard.get(r.common)?.trouble;
     return { at: this.now(), place, repo: r.name, ...(s.branch && { branch: s.branch }), ...(s.head && { head: s.head }), ...(s.branch && s.isDefault && { main: true }), ...(s.base && { base: s.base }), ...(s.upstream && { upstream: s.upstream }),
       ahead: s.ahead ?? 0, behind: s.behind ?? 0, unpushed: s.unpushed ?? 0, ...(r.fetched && { fetched: r.fetched }), ...(trouble && { trouble }), files: r.files, count: r.count, ...(r.count > r.files.length && { more: true }),
       ...(r.mac ? { agents: [] } : this.agents(r.top)), ...(r.midway && { midway: r.midway }), ...(r.seen && { seen: r.seen }), ...(busy && { busy }), ...(known?.pr?.state === "OPEN" && { pr: { repo: known.repo, number: known.pr.number } }), ...(hand && { hand }), ...canOf(r, known?.pr ?? null, !known?.none) };
   }
 
-  // Origin, asked at most every 4½ minutes for a repo, however that ended. Nobody waits for it: a nudge says that it's in.
-  fetch(ws, r) {
+  // Origin, asked at most every 4½ minutes for a repo, however that ended, or every 5 seconds by somebody who presses for it. Nobody waits for it: a nudge says that it's in.
+  fetch(ws, r, fresh = false) {
     const had = this.heard.get(r.common), last = Math.max(r.fetched ?? 0, had?.at ?? 0);
-    if (this.fetching.has(r.common) || !fetchDue({ last, now: this.now() })) return;
+    if (this.fetching.has(r.common) || !(fresh ? Math.abs(this.now() - last) >= FRESH : fetchDue({ last, now: this.now() }))) return;
     const env = toolEnv(this.home, this.dir);
     const exec = async (file, args, { cwd, timeout }) => { const x = await read(file === "sh" ? "/bin/sh" : file, args, { env, cwd, within: timeout }); return x.code === null ? { ...x, code: -1, stderr: `git took longer than ${timeout / 1000} seconds and was stopped` } : x; };
     this.fetching.set(r.common, runFetch(exec, { root: r.top }).then(({ ok, out }) => {

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
-import { Handbook, standing, prKey, gitKey, sameHand, recordOf, handFrom, prsKeyOf, oldHands, TAKE_WAIT, START_WAIT, LAUNCH_WAIT } from "../mods/ws-switcher/handbook.js";
+import { Handbook, standing, prKey, gitKey, sameHand, recordOf, handFrom, prsKeyOf, oldHands, TAKE_WAIT, START_WAIT, LAUNCH_WAIT, prKeys } from "../mods/ws-switcher/handbook.js";
 
 const io = {
   list: (d) => fs.promises.readdir(d), read: (f) => fs.promises.readFile(f, "utf8").catch(() => null),
@@ -21,6 +21,23 @@ test("a key is the pull request, however its address is spelled, or the checkout
   assert.equal(prKey("https://GitHub.com/Acme/Shop/pull/12/files"), KEY);
   assert.equal(prKey("https://github.com/acme/shop/issues/12"), null);
   assert.equal(gitKey("/x/shop/"), "git:/x/shop");
+});
+
+test("a repo that was renamed: GitHub's name of it now first, then the remote's", () => {
+  const was = { host: "github.com", repo: "Acme/Shop", number: 12 };
+  assert.deepEqual([prKeys("https://github.com/acme/store/pull/12", was), prKeys("https://github.com/acme/shop/pull/12", was), prKeys(null, was)], [["pr:github.com/acme/store#12", KEY], [KEY], [KEY]]);
+});
+test("a record that a later version wrote is somebody's", async (t) => {
+  const b = book(t);
+  assert.ok((await b.take(rec(), () => false)).ok);
+  const file = path.join(b.dir, fs.readdirSync(b.dir)[0]);
+  fs.writeFileSync(file, `${JSON.stringify({ ...rec(), v: 2, more: "x" })}\n`);
+  const r = await b.take(rec({ by: "phone" }), () => false);
+  assert.deepEqual([r.ok, r.rec?.more], [false, "x"]);
+});
+test("a start that goes on for long is said to go on, and else ends", () => {
+  const at = NOW - 20 * 60e3, one = rec({ state: "starting", terminal: undefined, made: undefined, at });
+  assert.deepEqual([standing({ ...one, since: undefined }, [], NOW), standing({ ...one, since: at }, [], NOW), standing({ ...one, since: NOW - 60e3 }, [], NOW)], [null, null, "starting"]);
 });
 
 test("a record is a file by its key's sum, only for this account", async (t) => {

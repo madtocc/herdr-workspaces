@@ -1,6 +1,7 @@
 // syncfacts.js: ↑N ↓N, Push and Pull in Changes, as plain data: what git is asked, what its answers mean, when a
 // button shows, when a press counts, a refusal in words, and what an agent handed a refused Pull is told. No Herdr imports, so `node --test` can read it.
 
+import { NAMES, arg, nameLines, quoted } from "./handfacts.js";
 import { baseName, canOpenPr, prError } from "./prcreatefacts.js";
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -86,6 +87,9 @@ export function pushOffered(s, pr) {
   return p?.head !== s.head; // GitHub has these commits already (a merged branch origin deleted)
 }
 export const pushTip = (s) => `Push ${plural(s.unpushed, "commit")} to origin/${s.branch}`;
+
+// One commit to origin's branch of that name, and nothing that wasn't named: no tags along with it.
+export const pushCommitArgs = (branch, commit) => ["-c", "credential.interactive=never", "push", "--no-follow-tags", "origin", `${commit}:refs/heads/${branch}`];
 
 // The default branch asks first, in the button itself: the first press turns it into "Push to main?" for ASK_MS, and
 // one in that time pushes; a press within ASK_GAP of the first (a double-click) counts as neither. origin/HEAD here can
@@ -215,19 +219,21 @@ export function pullWhy(out, s, ignored = []) {
 // Hand to agent after a refused Pull, or a Push that Pull can't help: what the agent is told. note: runPull's or
 // runPush's (sync.js).
 export function pullHandMessage(note, path) {
-  const { branch, upstream, files = [], ignored = [] } = note;
+  const { files = [], ignored = [] } = note, branch = quoted(note.branch), upstream = quoted(note.upstream), ref = arg(note.upstream);
   const start = `Bring ${upstream} into ${branch} in this checkout (${path}). ${note.kind === "push-failed" ? `Push in Changes was refused because ${upstream} has commits this checkout lacks` : "Pull in Changes tried a fast-forward and git refused it"}, so nothing is changed yet.`;
   if (note.why === "dirty") return [
     start,
     "These files have uncommitted changes here (or are new here) and the incoming commits touch them too:",
-    ...files.map((f) => `- ${f}${ignored.includes(f) ? " (ignored by git here)" : ""}`),
-    `Bring the commits in and keep both: set those files aside (git stash push --include-untracked -- <the files>), run git merge ${upstream}, put them back (git stash pop) and settle any conflicts, keeping what each side meant.`,
+    ...nameLines(files, { max: 200, long: 300, after: (f) => (ignored.includes(f) ? " (ignored by git here)" : "") }),
+    NAMES,
+    `Bring the commits in and keep both: set those files aside (git stash push --include-untracked -- <the files>), run git merge ${ref}, put them back (git stash pop) and settle any conflicts, keeping what each side meant.`,
     ...(ignored.length ? ["A stash leaves ignored files out: rename each of those first, keep both versions after the merge, and say what the local one is called now."] : []),
     "The changes aren't yours to throw away: don't reset, check out or delete them, and leave them uncommitted as they were. Don't push.",
   ].join("\n");
   return [
     `${start} Both have moved${note.ahead > 0 && note.behind > 0 ? `: ${plural(note.ahead, "commit")} here, ${note.behind} on ${upstream}` : ""}.`,
-    `Run git merge ${upstream}, settle any conflicts keeping what each side meant, and commit the merge. Uncommitted changes here aren't yours to throw away: don't reset, check out or delete them, and leave them out of the merge commit. Don't push.`,
+    NAMES,
+    `Run git merge ${ref}, settle any conflicts keeping what each side meant, and commit the merge. Uncommitted changes here aren't yours to throw away: don't reset, check out or delete them, and leave them out of the merge commit. Don't push.`,
   ].join("\n");
 }
 

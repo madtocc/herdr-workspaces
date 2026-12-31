@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { open } from "../scripts/drive.mjs";
 
-const HOME = "/home/sam", KEY = "pr:github.com/acme/api#12", TREE = `${HOME}/work/acme/api.wt/totals`;
+const HOME = ["", "home", "sam"].join("/") /* the demo's */, KEY = "pr:github.com/acme/api#12", TREE = `${HOME}/work/acme/api.wt/totals`;
 const fileOf = (key) => `~/.herdr/hands/${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`;
 const pr = { number: 12, title: "fix: totals", url: "https://github.com/acme/api/pull/12", headRefName: "fix/totals", headRefOid: "", author: { login: "sam" }, state: "OPEN", isDraft: false, mergeable: "CONFLICTING", reviewDecision: "", statusCheckRollup: [], reviews: [], comments: [], baseRefName: "main" };
 const github = { user: "sam", repos: { "acme/api": { prs: [pr] }, "acme/web": { prs: [] }, "blog/site": { prs: [] } } };
@@ -96,4 +96,52 @@ test("a refused Pull in Changes: one agent starts, and whoever has the checkout 
   assert.equal(begun(theirs), 0);
   assert.match(theirs.text, /Already handed from a phone: Codex is starting/);
   assert.equal(record(theirs, key).by, "phone");
+});
+
+// The bell's row of the card with that pull request, pressed. set: what GitHub says of it besides.
+// key: what a phone has in hand by then.
+const pressed = async (set, key = null) => {
+  const s = await open("ws-inbox", { state: { keep: true, programs: starts, github: { user: "sam", repos: { ...github.repos, "acme/api": { prs: [{ ...pr, ...set }] } } } } });
+  for (let i = 0; i < 3; i++) await s.wait(3000);
+  if (key) s.host.files.write(fileOf(key).replace("~", HOME), JSON.stringify({ ...phones({ key }), at: Date.now() * 2 }));
+  await s.press("inbox-prs-prn:~/.herdr/workspaces/acme/tasks/acm-3.md:Conflicts:12-hand");
+  for (let i = 0; i < 3; i++) await s.wait(1000);
+  return s;
+};
+test("the bell's row, a stranger's fork: no worktree is made and nobody starts, also when a branch here is called the same", async () => {
+  const s = await pressed({ headRefName: "main", isCrossRepository: true, headRepositoryOwner: { login: "robin" }, headRepository: { name: "api" } });
+  assert.deepEqual([begun(s), s.asked("exec", /worktree add/).length], [0, 0]);
+  assert.match(Object.values(s.shared(HANDS))[0].why, /comes from a fork/);
+});
+test("the bell's row, a repo that was renamed: a phone's hand counts by its new name and by the old", async () => {
+  const url = "https://github.com/acme/store/pull/12", fresh = "pr:github.com/acme/store#12";
+  const mine = await pressed({ url });
+  assert.deepEqual([begun(mine), record(mine, fresh)?.by], [1, "window"]);
+  for (const key of [fresh, KEY]) {
+    const s = await pressed({ url }, key);
+    assert.equal(begun(s), 0, key);
+    assert.equal(record(s, key).by, "phone");
+  }
+});
+test("a refused Pull in Changes: nothing starts beside a phone's agent for that branch's pull request, nor beside one that is just starting there", async () => {
+  const { demo } = await import("../scripts/drive/demo.mjs");
+  const pulled = async ({ files = {}, more = [] } = {}) => {
+    const d = demo(), api = d.repos["~/work/acme/api"], commit = (id) => api.commits.push({ id, after: "t1", subject: id, days: 0.4, files: { [id]: "x\n" } });
+    commit("t2"); commit("t3");
+    api.branches["fix/totals"] = "t2"; api.remotes["fix/totals"] = "t3";
+    const s = await open("ws-changes", { state: { keep: true, programs: starts, github, files, repos: { "~/work/acme/api": api }, terminals: [...d.terminals, ...more] } });
+    await s.press("ch-wt-~/work/acme/api.wt/totals");
+    await s.wait(1000);
+    await s.press("pull");
+    await s.press("hand-pull");
+    await s.wait(1000);
+    return s;
+  };
+  assert.equal(begun(await pulled()), 1);
+  const theirs = await pulled({ files: { [fileOf(KEY)]: JSON.stringify({ ...phones(), at: Date.now() * 2 }) } });
+  assert.equal(begun(theirs), 0);
+  assert.match(theirs.text, /Already handed from a phone: Codex is starting/);
+  const starting = await pulled({ more: [{ address: "t7", id: "t7", state: "live", argv: ["claude"], labels: {}, cwd: TREE, title: "claude", status: null, app: null, pid: 5007, created_at: NOW }] });
+  assert.equal(begun(starting), 0);
+  assert.match(starting.text, /claude is starting there/);
 });

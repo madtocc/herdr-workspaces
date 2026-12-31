@@ -8,6 +8,8 @@ import { world, mac, endAll, number, sha, until } from "./phone-code-world.mjs";
 import { steers, takesIn } from "../mods/ws-switcher/steerfacts.js";
 import { messageOf, partsOf } from "../mods/ws-switcher/actsigned.js";
 import { verified } from "../mods/ws-switcher/signfacts.js";
+import { byName } from "../mods/ws-switcher/phone/filesave.js";
+import { isSecretName } from "../mods/ws-switcher/phone/secret.js";
 
 after(endAll);
 const eq = assert.deepEqual, OLD = "# One\n\nold\n", NEW = "# One\n\nnew\n";
@@ -25,14 +27,15 @@ const save = (path, { signed = false, place = shop, old = OLD, ws = "acme" } = {
 // A folder and a file elsewhere, and links in the project that lead there.
 const away = `${w.h}/elsewhere`;
 put(`${away}/a.md`, OLD); put(`${w.shop}/docs/plan.md`, OLD); put(`${w.shop}/src/x.ts`, OLD); put(`${w.shop}/.git/x.md`, OLD); put(`${w.shop}/docs/log.bin.md`, Buffer.from([0xff, 0xfe, 0x41]));
-for (const n of ["secrets.txt", "passwords.md", "api-keys.md", "passwords copy.md", ".env.md", "credentials.markdown", "notes.mdx", "PLAN"]) put(`${w.shop}/${n}`, OLD);
+for (const n of ["secrets.txt", "passwords.md", "api-keys.md", "passwords copy.md", ".env.md", "credentials.markdown", "notes.mdx", "PLAN", "my-secrets.md", "prod/private-key.txt", "secrets/prod.md"]) put(`${w.shop}/${n}`, OLD);
+fs.symlinkSync("secrets", `${w.shop}/plain`); fs.symlinkSync("docs", `${w.shop}/credentials`);
 fs.symlinkSync(`${away}/a.md`, `${w.shop}/out.md`); fs.symlinkSync(away, `${w.shop}/outdir`); fs.symlinkSync("passwords.md", `${w.shop}/fine.md`); fs.symlinkSync(".git", `${w.shop}/inner`); fs.symlinkSync("src/x.ts", `${w.shop}/code.md`);
 put(`${w.h}/.herdr/phone/x.md`, OLD); fs.symlinkSync(`${w.h}/.herdr/phone`, `${w.shop}/home`);
 put(`${w.shop}/long.md`, "a\n".repeat(31000)); put(`${w.shop}/locked.txt`, OLD); fs.chmodSync(`${w.shop}/locked.txt`, 0o444);
 
 const NEVER = {
   "out.md": "mac", "outdir/a.md": "mac", ".git/x.md": "git", "inner/x.md": "git", "secrets.txt": "secret", "passwords.md": "secret", "passwords copy.md": "secret", "api-keys.md": "secret", ".env.md": "secret",
-  "credentials.markdown": "secret", "fine.md": "secret", "home/x.md": "mac", "src/x.ts": "kind", "code.md": "kind", "notes.mdx": "kind", PLAN: "kind", docs: "kind", "long.md": "long", "locked.txt": "locked", "docs/log.bin.md": "not_text",
+  "credentials.markdown": "secret", "fine.md": "secret", "my-secrets.md": "secret", "prod/private-key.txt": "secret", "secrets/prod.md": "secret", "plain/prod.md": "secret", "credentials/plan.md": "secret", "home/x.md": "mac", "src/x.ts": "kind", "code.md": "kind", "notes.mdx": "kind", PLAN: "kind", docs: "kind", "long.md": "long", "locked.txt": "locked", "docs/log.bin.md": "not_text",
 };
 for (const [path, edit] of Object.entries(NEVER)) test(`never: ${path}`, async () => {
   const was = all(w.h);
@@ -59,6 +62,13 @@ test("the read answer and the editor say the same as the save", async () => {
     if (edit !== "not_text") eq(f.edit, edit, path); // that one goes by the name and the size
   }
   eq((await m.ask("file", { place: shop, path: "docs/plan.md" })).edit, true);
+});
+
+test("a name that says it holds secrets, anywhere in the path from its place on: read as before, never written", () => {
+  const says = (path) => byName({ asked: path, path, at: `/w/secrets/shop/${path}` });
+  for (const p of ["my-secrets.md", "prod-credentials.md", "aws credentials.md", "secrets.prod.md", "SECRET_2.TXT", "secrets2026.md", "passwords.old.md", "etc/passwd.txt", "private-key.txt", "private keys.md", "PrivateKey.md", "recovery-codes.txt", "recovery_code.md", "api.keys.md", "apikey.txt", ".env.md", ".envrc.md", "prod.env.md", ".env.local/a.md", "secrets/prod.md", "a/api-keys/b/c.md", "team_passwords/a.txt", "mySecrets.md", "dbPassword.txt", "secretKey.txt", "credentialsProd.md", "github-token.txt", "token.md", "api-tokens.txt", "creds.txt", "passphrase.txt", "access-key.txt", "ssh-key.md", "backup-codes.txt"]) eq(says(p), "secret", p);
+  for (const p of ["tokens.md", "auth.md", "docs/plan.md", "secretary.md", "docs/environment.md", ".envelope.md", "keys.md", "passwordless.md", "codes/recovery.md", "private.md", "docs/monkeys.md", "secretariat.md", "design-tokens.md", "tokenizer.txt", "api-keynote.md"]) eq(says(p), null, p);
+  eq(["my-secrets.md", "secrets/prod.md", "recovery-codes.txt"].map(isSecretName), [false, false, false], "reading stays as it is");
 });
 
 // Between the look and the write.
@@ -106,7 +116,7 @@ test("by the name, by a folder, by what names it, and when it isn't sure", () =>
 });
 test("AGENTS.md takes a signature, and so does what CLAUDE.md leads to or takes in; a README doesn't", async () => {
   const c = `${w.shop}/CLAUDE.md`, a = `${w.shop}/docs/agents-guide.md`, b = `${w.shop}/docs/more.md`;
-  put(a, "# Guide\n\n@more.md\n"); put(b, OLD); fs.symlinkSync("docs/agents-guide.md", c); put(`${w.shop}/AGENTS.md`, OLD);
+  put(a, `# Guide\n\n${"@"}more.md\n`); put(b, OLD); fs.symlinkSync("docs/agents-guide.md", c); put(`${w.shop}/AGENTS.md`, OLD);
   const says = async (path) => { const { edit, sign, steers: why } = await sure(() => m.ask("file_edit", { place: shop, path })); return [edit, sign, why]; };
   eq(await says("AGENTS.md"), [true, true, "name"]); eq(await says("docs/agents-guide.md"), [true, true, "named"]); eq(await says("docs/more.md"), [true, true, "named"]); eq(await says("README.md"), [true, undefined, undefined]);
   eq((await m.ask("file", { place: shop, path: "docs/more.md" })).sign, true);
@@ -127,6 +137,13 @@ test("and what one elsewhere in the repo takes in, and all of them while one lea
   eq(await says("docs/rules-of-pay.md"), [true, true, "named"]); eq((await save("docs/rules-of-pay.md")).why, "sign"); eq(await says("README.md"), [true, undefined, undefined]);
   w.git(w.shop, "add", "apps/web/CLAUDE.md"); eq(await says("docs/rules-of-pay.md"), [true, true, "named"]); w.git(w.shop, "rm", "-qf", "apps/web/CLAUDE.md");
   eq(await says("docs/rules-of-pay.md"), [true, undefined, undefined]);
+  // One that git ignores, and one that comes after the look: the list is read anew right before the write.
+  const own = `${w.shop}/apps/web/CLAUDE.local.md`; put(`${w.shop}/.git/info/exclude`, "CLAUDE.local.md\nnode_modules/\n"); put(own, "@../../docs/rules-of-pay.md\n");
+  eq(await says("docs/rules-of-pay.md"), [true, true, "named"]); fs.rmSync(own);
+  eq(await says("docs/rules-of-pay.md"), [true, undefined, undefined]);
+  m.worker.fileSave.between = () => put(own, "@../../docs/rules-of-pay.md\n");
+  try { eq(await save("docs/rules-of-pay.md"), { is: "no", why: "sign", sign: true, steers: "named" }); } finally { m.worker.fileSave.between = undefined; fs.rmSync(own); }
+  eq(fs.readFileSync(`${w.shop}/docs/rules-of-pay.md`, "utf8"), OLD); m.worker.fileSave.steering.clear();
   put(`${away}/CLAUDE.md`, `@${w.shop}/docs/rules-of-pay.md\n`); fs.symlinkSync(`${away}/CLAUDE.md`, top);
   try { eq(await says("docs/rules-of-pay.md"), [true, true, "unsure"]); eq((await save("docs/rules-of-pay.md")).why, "sign"); } finally { fs.rmSync(top); }
 });
@@ -134,23 +151,24 @@ test("a card, a note, a spec and a decision open on their own pages", async () =
   const own = `${w.h}/.herdr/workspaces/acme`;
   for (const d of ["tasks", "notes"]) { fs.mkdirSync(`${w.shop}/kept/${d}`, { recursive: true }); fs.symlinkSync(`${w.shop}/kept/${d}`, `${own}/${d}`); }
   put(`${w.shop}/kept/tasks/ACM-1.md`, "---\nid: ACM-1\ntitle: Pay\nstatus: doing\n---\n\nold\n"); put(`${w.shop}/kept/notes/a.md`, OLD); put(`${w.shop}/adr/0001.md`, OLD); put(`${w.cart}/adr/0001.md`, OLD);
-  const { papers } = m.worker.reads, had = papers.kept.get("acme");
-  papers.kept.set("acme", { ...had, failed: false, decisions: [{ file: `${w.shop}/adr/0001.md`, r: { id: "shop/ADR-0001" } }], specs: had?.specs ?? [] });
+  const { papers } = m.worker.reads, had = papers.kept.get("acme"), keep = (v) => Map.prototype.set.call(papers.kept, "acme", { files: new Map(), tried: Date.now(), ...v });
+  papers.kept.set = () => papers.kept; // what the folder's watcher has read meanwhile doesn't come in between
+  keep({ ...had, failed: false, decisions: [{ file: `${w.shop}/adr/0001.md`, r: { id: "shop/ADR-0001" } }], specs: had?.specs ?? [] });
   try {
     const cart = (await m.ask("files")).projects.find((p) => p.name === "shop").trees[0].place, says = async (path, place = shop) => { const { edit, item, note } = await sure(() => m.ask("file_edit", { place, path })); return [edit, item ?? note]; };
     eq(await says("kept/tasks/ACM-1.md"), ["card", "ACM-1"]); eq(await says("kept/notes/a.md"), ["note", "a"]);
     eq(await says("adr/0001.md"), ["decision", "shop/ADR-0001"]); eq(await says("adr/0001.md", cart), ["decision", "shop/ADR-0001"]); // its copy in a worktree
     for (const signed of [false, true]) { eq((await save("adr/0001.md", { signed })).edit, "decision"); eq((await save("kept/notes/a.md", { signed })).edit, "note"); }
-    papers.kept.set("acme", { failed: true, specs: [], decisions: [] }); const { read } = papers; papers.read = async () => {};
+    keep({ failed: true, specs: [], decisions: [] }); const { read } = papers; papers.read = async () => {};
     try { eq(await says("docs/plan.md"), ["mac", undefined]); } finally { papers.read = read; }
     // It's read later than a phone waits: that phone hears of it, and what it asks then says so, also of a file that's the same.
-    let done; papers.read = () => new Promise((r) => { done = () => { papers.kept.set("acme", { failed: false, specs: [], decisions: [] }); r(); }; });
+    let done; papers.read = () => new Promise((r) => { done = () => { keep({ failed: false, specs: [], decisions: [] }); r(); }; });
     try {
       const l = m.line(), at = { place: shop, path: "docs/plan.md", follow: true }, f = await m.ask("file", at, { l }); eq(f.edit, "mac");
       done(); await until(() => l.said.some((e) => e.event === "changed" && e.what === "files"));
       const g = await m.ask("file", { ...at, since: f.mark }, { l }); eq([g.same, g.edit], [true, true]);
     } finally { papers.read = read; }
-  } finally { if (had) papers.kept.set("acme", had); else papers.kept.delete("acme"); }
+  } finally { delete papers.kept.set; if (had) keep(had); else papers.kept.delete("acme"); }
 });
 
 test("the signed word: the same bytes on both sides, and nothing that isn't written so", () => {

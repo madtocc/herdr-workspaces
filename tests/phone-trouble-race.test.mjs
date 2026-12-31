@@ -61,3 +61,14 @@ async function ten(n, starts, won) {
     await until(async () => { const had = await book.of(KEY); if (had) await book.drop(had.rec); return !had; });
   }
 }
+
+test("two rows of the window take one trouble by two names in the same moment, 20 times: never both have it", async () => {
+  const { w, book } = await there(), at = `git:${w.cart}`;
+  windows.set("9", { home: w.h, read: (f) => fs.promises.readFile(f, "utf8").catch(() => null), terminals: () => [], agents: () => [], exec: (file, args) => new Promise((ok) => execFile(file, args, (e, stdout, stderr) => ok({ code: e ? e.code : 0, stdout, stderr }))) });
+  const { takeHand } = await import("../mods/ws-switcher/handtake.js?win=9"), take = (key, other, n) => takeHand({ key, kinds: ["checks"], ws: "acme", at: Date.now() + n, by: "window", state: "starting", agent: "claude" }, [other]);
+  for (let i = 0; i < 20; i++) {
+    const got = (await Promise.all([take(KEY, at, 0), wait(i % 5).then(() => take(at, KEY, 1))])).filter((no) => no === null).length;
+    assert.deepEqual([got <= 1, (await book.all()).length], [true, got], `round ${i}`);
+    for (const { rec } of await book.all()) await book.drop(rec);
+  }
+});

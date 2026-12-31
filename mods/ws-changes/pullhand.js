@@ -5,9 +5,9 @@
 import { spaces, panes, terminals, agents, knownAgents, hc, shared, notify, window } from "herdr";
 import { exec } from "./posix.js";
 import { workspaceOf } from "./prdialog.js";
-import { agentHere, atShell, handPlan, presetsOf, startPlan } from "./handfacts.js";
+import { agentHere, atShell, defaultAgent, handPlan, pendingAgent, presetsOf, startPlan } from "./handfacts.js";
 import { pullHandMessage } from "./syncfacts.js";
-import { gitKey } from "./handbook.js";
+import { gitKey, prKey } from "./handbook.js";
 import { takeHand, noteHand, dropHand, madeOf } from "./handtake.js";
 
 const inside = (p, dir) => Boolean(p && dir) && (p === dir || p.startsWith(dir + "/"));
@@ -44,8 +44,8 @@ async function realPaths(dirs, on) {
 }
 
 // checkouts: the paths of the checkouts Changes lists, so a terminal in a worktree inside this one isn't taken for one
-// of this one's. Answers the note that takes the refused one's place: the same with `fail`, or who has it now.
-export async function handPull({ root, on }, note, key, checkouts) {
+// of this one's. pr: the address of its branch's open pull request, when it has one: who has that is at work here. Answers the note that takes the refused one's place: the same with `fail`, or who has it now.
+export async function handPull({ root, on }, note, key, checkouts, pr = null) {
   const failed = (fail) => ({ ...note, fail });
   const def = (shared("workspaces.defs") ?? []).find((d) => d.id === workspaceOf(root)) ?? null;
   const text = pullHandMessage(note, root);
@@ -62,7 +62,7 @@ export async function handPull({ root, on }, note, key, checkouts) {
     if (on) return null;
     const now = Date.now(), real = folders.get(root) ?? root;
     const rec = { key: gitKey(real), kinds: [note.kind === "push-failed" ? "push" : "pull"], ws: def?.id ?? "", at: now, by: "window", state: terminal ? "sent" : "starting", agent: who, ...(terminal && { terminal, made: madeOf(terminal), since: now }) };
-    const no = await takeHand(rec);
+    const no = await takeHand(rec, [prKey(pr)]);
     if (!no) held = rec;
     return no;
   };
@@ -72,11 +72,14 @@ export async function handPull({ root, on }, note, key, checkouts) {
     const placeOf = (s) => ps.find((p) => p.cwd && (s.tabs ?? []).some((c) => c.id === p.tab))?.cwd || s.folder || "";
     folders = await realPaths([root, ...terminals().filter((x) => there(x.address)).map((x) => x.cwd), ...sp.map(placeOf)], on);
     const all = terminals(), ag = agents();
-    const a = agentHere(all.filter((x) => x.cwd && there(x.address) && mine(x.cwd)), ag);
+    const here = all.filter((x) => x.cwd && there(x.address) && mine(x.cwd)), a = agentHere(here, ag);
     const ended = new Set(all.filter(atShell).map((x) => String(x.address)));
     const plan = handPlan({ agent: a, handed: HANDED.get(key) ?? null, agents: ag.map((x) => String(x.address)).filter((t) => !ended.has(t)),
       live: all.filter((x) => x.state === "live").map((x) => String(x.address)), now: Date.now() });
     if (plan.wait) return failed("The agent it started isn't ready yet. Go to its tab.");
+    // An agent's program that isn't an agent yet, whoever started it: nothing starts beside it.
+    const pending = plan.start ? pendingAgent(here, { agents: ag.map((x) => String(x.address)), shells: [...ended], names: [defaultAgent(def)] }) : null;
+    if (pending) return failed(`${pending.name} is starting there, or asking something in its tab. Go to its tab.`);
     if (plan.send) {
       const who = a && String(a.address) === plan.send ? a.app || "its agent" : "the agent it started";
       const no = await takes(who, plan.send);

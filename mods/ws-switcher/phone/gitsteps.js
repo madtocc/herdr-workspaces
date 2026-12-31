@@ -2,7 +2,8 @@
 // they share with what the phone was shown (gitlook.js). How a push and a pull run and what their refusals mean is sync.js's, as in the window.
 //
 // job: { top, git, common, branch, head, seen, … }: the checkout, its own git folder and the shared one, and what was shown. Everything is looked at
-// once more right before the deed: another branch, another commit, or for a commit another file or letter, and nothing is done.
+// once more right before the deed, after all that's waited for (another git's lock, origin): another branch, another commit, or for a commit another
+// file or letter, and nothing is done. A commit is told as the phone's only when git says it made that one.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -14,7 +15,7 @@ import { lockOf } from "./tools.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const MIN = 60000, AWAY = 10 * MIN; // ms after which nobody waits for an origin that doesn't answer
-const FILES = 20;                   // names said of what's in a pull's way
+const FILES = 20;                   // names said of what's in a pull's way, or in a commit unseen
 export const MESSAGE = 10000;       // characters of a commit's message
 
 // --- what's shown and what's looked at again, by one rule ---
@@ -25,14 +26,15 @@ export const seenPush = ({ branch, head }) => sum("push", [branch, head]);
 export const seenCommit = ({ branch, head, files }) => sum("commit", [branch, head, ...files.map((f) => `${f.letter} ${f.path}`).sort()]);
 
 // `git status` with STATUS_ARGS: [{ path, letter, raw, there }]. path in one accent form, raw as git writes it. there: false for one that's gone from the
-// disk and from the index already, so that no `add` finds it: it's staged as it is.
+// disk and from the index already, so that no `add` finds it: it's staged as it is. A repo in this one that git doesn't know ("side/") is left out: a
+// commit would take no file of it, only a link to its last commit.
 export function filesOf(out) {
   const files = new Map();
-  for (const e of String(out ?? "").split("\0")) if (e.length > 3) files.set(e.slice(3).normalize("NFC"), { path: e.slice(3).normalize("NFC"), letter: letterOf(e.slice(0, 2)), raw: e.slice(3), there: e.slice(0, 2) !== "D " });
+  for (const e of String(out ?? "").split("\0")) if (e.length > 3 && !e.endsWith("/")) files.set(e.slice(3).normalize("NFC"), { path: e.slice(3).normalize("NFC"), letter: letterOf(e.slice(0, 2)), raw: e.slice(3), there: e.slice(0, 2) !== "D " });
   return [...files.values()];
 }
-// At what git stopped halfway, in a phone's words: "merge", "rebase", "pick" (a revert too) or "bisect". Else null.
-export const midway = async (git) => { const m = (await midwayOf(git))?.what; return m === "cherry-pick" || m === "revert" ? "pick" : m ?? null; };
+// At what git stopped halfway, in a phone's words: "merge", "rebase", "pick" (a revert too), "bisect" or "am" (patches being put in). Else null.
+export const midway = async (git) => { const m = (await midwayOf(git))?.what; return m === "cherry-pick" || m === "revert" ? "pick" : m ?? (fs.existsSync(path.join(git, "rebase-apply")) ? "am" : null); };
 export const midwayStops = (m) => Boolean(m) && m !== "merge"; // a merge without conflicts is ended by a commit
 // A message's first paragraph on one line, as git makes a commit's subject of it.
 export const subjectOf = (message) => String(message).trim().split(/\n[ \t]*\n/)[0].split("\n").map((l) => l.trim()).join(" ");
@@ -61,18 +63,31 @@ export const late = async (w) => no("late", { stands: await stands(w) });
 export const unsure = async (w) => ({ is: "unsure", stands: await stands(w) });
 // git itself refused because of a lock. It may be gone by now: then it was there a moment ago.
 const held = async (w) => no("locked", { lock: (await lockOf(w.job.git, [w.job.top])) ?? { since: Date.now() } });
-const isIn = async (w, a, b) => (await git(w, "merge-base", "--is-ancestor", a, b)).code === 0;
+export const isIn = async (w, a, b) => (await git(w, "merge-base", "--is-ancestor", a, b)).code === 0;
 
-// The commit that was made on top of `head`, by the message's subject or, unasked, whatever it says: { id, short, subject }, else null.
-async function made(w, subject = null) {
-  const { head } = w.job, r = await git(w, "log", "-n", "50", "--format=%H%x1f%h%x1f%P%x1f%s", `${head}..HEAD`);
+const names = (out) => out.split("\0").filter(Boolean).map((p) => p.normalize("NFC"));
+// git's own last line about a commit it made: "[feat/cart 1a2b3c4] Add a". A hook's words come before it.
+const MADE = /^\[(\S+)(?: \(root-commit\))? ([0-9a-f]{4,64})\] /gm;
+const putIn = (w) => { try { return JSON.parse(fs.readFileSync(path.join(w.dir, "put"), "utf8")); } catch { return null; } };
+// The commit that this press made on top of `head`: { commit, paths, put }, else null. said: what a git that ended well said, and it names the commit and the
+// branch it's on. Without that name it's the one with this message's subject that has in it all that was put in (the file `put`).
+async function made(w, said = "") {
+  const { head, branch, message } = w.job, [, on, its] = [...said.matchAll(MADE)].at(-1) ?? [], put = putIn(w);
+  if (!put || (its && on !== branch)) return null;
+  const r = await git(w, "log", "-n", its ? "1" : "50", "--format=%H%x1f%h%x1f%P%x1f%s", its ?? `${head}..HEAD`);
   for (const l of r.code === 0 ? r.stdout.split("\n") : []) {
     const [id, short, parents, says] = l.split("\x1f");
-    if (parents?.split(" ")[0] === head && (subject === null || says === subject)) return { id, short, subject: w.said(says) };
+    if (parents?.split(" ")[0] !== head || (!its && says !== subjectOf(message))) continue;
+    const d = await git(w, "diff-tree", "-r", "--name-only", "--no-renames", "-z", head, id), paths = d.code === 0 ? names(d.stdout) : null;
+    if (paths && (its || put.every((p) => paths.includes(p)))) return { commit: { id, short, subject: w.said(says) }, paths, put };
   }
   return null;
 }
-const went = async (w, commit, n, more = {}) => ({ is: "in", commit, ...(n !== undefined && { files: n }), left: (await now(w, true))?.files.length ?? 0, ...more });
+// files: what's really in it. unseen: what's in it besides what was put in, for git takes along what's staged while the repo's check runs.
+async function went(w, { commit, paths, put }, more = {}) {
+  const others = paths.filter((p) => !put.includes(p));
+  return { is: "in", commit, files: paths.length, ...(others.length && { unseen: { count: others.length, files: others.slice(0, FILES).map((p) => w.said(p)) } }), left: (await now(w, true))?.files.length ?? 0, ...more };
+}
 
 const commit = {
   steps: ["looks", "adds", "commits"],
@@ -82,11 +97,16 @@ const commit = {
     w.step("looks");
     const lock = await w.locked(dir, folders);
     if (lock) return lock;
-    if (midwayStops(await midway(dir))) return no("midway");
+    const mid = await midway(dir);
+    if (midwayStops(mid)) return no("midway");
     const s = await now(w, true);
     if (!s) return no("busy");
     if (!s.branch) return no("branch");
-    if (seenCommit(s) !== seen) return no("changed");
+    if (seenCommit(s) !== seen) {
+      // The page's git runs no filter (git lfs), so it takes a file that was only touched for a changed one until the index has its new time.
+      await w.git(top, ["update-index", "-q", "--refresh"]);
+      return no("changed");
+    }
     if (!s.files.length) return no("none");
     if (s.files.some((f) => f.letter === "U")) return no("conflicts");
     // Exactly the paths that were shown, so what comes in between stays out.
@@ -99,18 +119,25 @@ const commit = {
       if (r.late) return late(w);
       if (r.code !== 0) return LOCK.test(r.stdout) ? held(w) : /did not match any file/i.test(r.stdout) ? no("changed") : no("refused", { said: w.said(lastOf(r.stdout)) });
     }
-    const again = await now(w), staged = await git(w, "diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z"), shown = new Set(s.files.map((f) => f.path));
-    if (!again || staged.code !== 0) return no("busy");
-    if (again.branch !== branch || again.head !== head || staged.stdout.split("\0").some((p) => p && !shown.has(p.normalize("NFC")))) return no("changed");
     const wait = await w.locked(dir, folders);
     if (wait) return wait;
     w.step("commits");
-    const text = path.join(w.dir, "message"); // in a file: a list of what runs shows a program's arguments to everybody
+    // The last look, behind all that's waited for: whoever had the lock may have staged something or gone to another branch.
+    const [again, staged, still] = await Promise.all([now(w), git(w, "diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z"), midway(dir)]), shown = new Set(s.files.map((f) => f.path));
+    if (!again || staged.code !== 0) return no("busy");
+    const put = names(staged.stdout), text = path.join(w.dir, "message"); // in a file: a list of what runs shows a program's arguments to everybody
+    if (again.branch !== branch || again.head !== head || still !== mid || put.some((p) => !shown.has(p))) return no("changed");
+    fs.writeFileSync(path.join(w.dir, "put"), JSON.stringify(put), { mode: 0o600 });
     fs.writeFileSync(text, message, { mode: 0o600 });
     const r = await w.git(top, ["commit", "-F", text]), it = await now(w);
     fs.rmSync(text, { force: true });
-    if (it?.head && it.head !== head) { const c = await made(w); return c ? went(w, c, s.files.length, r.late ? { late: true } : {}) : unsure(w); }
+    if (r.code === 0) { const c = await made(w, r.stdout); return c ? went(w, c) : unsure(w); }
     if (!it) return unsure(w);
+    if (it.head !== head) {
+      const c = await made(w);
+      // git said no, so what's there now is somebody else's. If it looks like this one all the same, nobody can say.
+      return !c ? (r.late ? unsure(w) : no("changed")) : r.late ? went(w, c, { late: true }) : unsure(w);
+    }
     if (r.late) return late(w);
     if (LOCK.test(r.stdout)) return held(w);
     if (/^(nothing to commit|nothing added to commit|no changes added to commit)/m.test(r.stdout)) return no("changed");
@@ -118,11 +145,12 @@ const commit = {
     return r.code === 1 && !/^Aborting commit/m.test(r.stdout) ? no("hook", { code: r.code, lines: w.lines(r.stdout) }) : no("refused", { said: w.said(lastOf(r.stdout)) });
   },
   async look(w) {
+    fs.rmSync(path.join(w.dir, "message"), { force: true });
     const s = await now(w);
     if (!s) return w.looked < AWAY ? { later: true } : unsure(w);
     if (s.head === w.job.head) return late(w);
-    const c = await made(w, subjectOf(w.job.message));
-    return c ? went(w, c, w.job.n) : unsure(w);
+    const c = await made(w);
+    return c ? went(w, c) : unsure(w);
   },
 };
 // git's own reason out of what it said: its first line of that kind, else the last one.
@@ -147,7 +175,7 @@ export function execOf(w) {
 }
 const stopped = (ms) => `git took longer than ${ms / 1000} seconds and was stopped`;
 // Origin's branch of that name: its commit, "" when there's none, null when origin doesn't answer.
-async function theirs(w) {
+export async function theirs(w) {
   const { top, branch } = w.job, r = await w.gitRead(top, ["ls-remote", "origin", `refs/heads/${branch}`], { within: MIN });
   return r.code === 0 ? r.stdout.split(/\s/)[0] ?? "" : null;
 }
@@ -166,9 +194,11 @@ export async function moved(w) {
   return !s ? no("busy") : !s.branch ? no("branch") : s.branch !== w.job.branch || s.head !== w.job.head ? no("changed") : null;
 }
 
-// The push itself, for a pull request that's opened too: { is: "in", branch, head, n } or a refusal. sure: the person said yes to the main branch.
+// The push itself, for a pull request that's opened too: { is: "in", branch, head, n } or a refusal. It's the commit that was shown that goes up, whatever the
+// branch has by then. sure: the person said yes to the main branch.
 export async function pushes(w, sure) {
-  const { top, branch, head } = w.job, exec = execOf(w), note = await runPush(exec, { root: top }, branch, sure);
+  const { top, branch, head } = w.job, exec = execOf(w), note = await runPush(exec, { root: top }, branch, sure, head);
+  if (note.word === "changed") return no("changed");
   if (note.kind === "pushed") return { is: "in", branch, head: (await theirs(w)) || note.head || head, n: note.n };
   if (note.kind === "push-ask") return no("asks", { into: branch, known: note.known });
   // The line may have broken after origin had it.

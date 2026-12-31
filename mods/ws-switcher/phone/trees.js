@@ -16,16 +16,18 @@ import { readBase, readCounts } from "../treeupdate.js";
 import { clean, ghWhy } from "../mergefacts.js";
 import { GIT_SH, reachWord, refsBusy } from "../syncfacts.js";
 import * as boxed from "./git.js";
-import { carries, ignoredNames, seenOf, sessionsIn, sessionsOf, stateOf } from "./treeread.js";
+import { carries, ignoredNames, inside, seenOf, sessionsIn, sessionsOf, stateOf } from "./treeread.js";
+import { itemsOf } from "./prs.js";
 import { REMOVE, UPDATE, ended, scriptIo, scriptOf, whyKept } from "./treejobs.js";
 import { masked } from "./does.js";
 import { holds, same } from "./fence.js";
 import { treeOf } from "./boardrows.js";
 import { gh, read, toolEnv } from "./tools.js";
 
-const TIMES = { wait: 1800, every: 30000, tick: 1000, sizes: 2000, github: 60000 }; // ms: an answer waits; a followed list is read again; how often that's looked; between two nudges of sizes; a reading of GitHub counts
+const TIMES = { wait: 1800, every: 30000, tick: 1000, sizes: 2000, github: 60000, disk: 10000, late: 30000, nudged: 5000 }; // ms: an answer waits; a followed list is read again; how often that's looked; between two nudges of sizes; a reading of GitHub counts; a look through a whole folder; when one that wasn't through is asked again; whoever asks this soon after a nudge asks because of it
 const ROWS = 200, FILES = 200, SAID = 50, MOST = 20; // MOST: of one press
 const HOUR = 3600000, DU = 30000;
+const DISKS = 4, OLD = 300000; // disks: looks through a whole folder at once, and ms that one counts for the list. A press looks anew
 const PR = "headRefName,state,number,url,headRefOid,isCrossRepository,title,isDraft,mergeable,baseRefName";
 const no = (why, more) => ({ is: "no", why, ...more });
 const said = (text, most = 300) => clean(masked(text), most);
@@ -35,13 +37,13 @@ export class Trees {
   // reads: reads.js. remotes, longs, does: of the same names. socket(): the engine's. hand(ws, phone, { pr?, at, card? }): who has it in hand, as this phone may know it (trouble.js), or null.
   // git, github, times: for a test.
   constructor({ reads, remotes, longs, does, socket, dir, home, hand = () => null, git = boxed, github = gh, now = Date.now, log = () => {}, times = {} }) {
-    Object.assign(this, { gate: reads.gate, reads, fence: remotes.files.fence, remotes, longs, does, socket, dir, home, hand, git, github, now, log, times: { ...TIMES, ...times }, last: new Map(), going: new Map(), prs: new Map(), fetched: new Map(), fetching: new Set(), sizes: new Map(), queue: new Map(), sizing: null, told: new Map(), timer: null });
+    Object.assign(this, { gate: reads.gate, reads, fence: remotes.files.fence, remotes, longs, does, socket, dir, home, hand, git, github, now, log, times: { ...TIMES, ...times }, last: new Map(), nudged: new Map(), going: new Map(), prs: new Map(), fetched: new Map(), fetching: new Set(), sizes: new Map(), queue: new Map(), sizing: null, disks: new Map(), looking: [], told: new Map(), timer: null });
     const { gate } = this;
     gate.add("trees", "one", (phone, args, _line, [def]) => this.list(def, args, phone), null, false, { what: "code", key: (_a, on) => on[0].id })
       .add("tree_look", "one", (phone, { place }, _line, [def]) => this.look(def, place, phone.id))
       .add("tree_update", "one", (phone, a, _line, [def]) => this.update(phone, def, a), null, false, null, true)
       .add("trees_remove", "one", (phone, a, _line, [def]) => this.remove(phone, def, a), null, false, null, true);
-    longs.kind("tree-update", { ...UPDATE, ended: (_end, { ws }) => this.anew(ws) }).kind("tree-remove", { ...REMOVE, ended: (_end, { ws }) => this.anew(ws) });
+    longs.kind("tree-update", { ...UPDATE, ended: (_end, { ws }) => this.anew(ws) }).kind("tree-remove", { ...REMOVE, stands: ({ done }) => ({ ...(done && { done }) }), ended: (_end, { ws }) => this.anew(ws) });
     gate.onOff(() => { for (const ws of [...this.last.keys(), ...this.going.keys()]) this.forget(ws); this.told.clear(); }); // what was read may name what's off by now
   }
   stop() { clearInterval(this.timer); this.timer = null; this.queue.clear(); }
@@ -53,10 +55,14 @@ export class Trees {
     if (def.error) return { at: this.now(), repos: [], finished: 0 };
     const ws = def.id;
     if (args.follow === true) this.timer ??= setInterval(() => this.tick(), this.times.tick).unref();
+    // Who asks because of the nudge gets what was read for it. A new reading would take as long again, end in the next nudge, and so on for ever.
+    const kept = this.last.get(ws)?.answer;
+    if (kept && !this.going.has(ws) && performance.now() - (this.nudged.get(ws) ?? -Infinity) < this.times.nudged) { if (args.follow === true) this.told.set(ws, this.word(kept)); return this.answer(ws, kept, true, phone); }
     const job = this.read(ws), one = this.going.get(ws), fresh = await Promise.race([job, wait(this.times.wait)]), whole = Boolean(fresh) && !one.over;
     if (one.over) this.read(ws).catch(() => {});
     const r = whole ? fresh : this.last.get(ws)?.answer ?? this.going.get(ws)?.part() ?? { at: this.now(), repos: [], finished: 0 };
-    if (whole && args.follow === true) this.told.set(ws, this.word(r));
+    if (!whole) this.told.delete(ws); // it hears of the end, also when that says what was said before
+    else if (args.follow === true) this.told.set(ws, this.word(r));
     return this.answer(ws, r, whole, phone);
   }
   // What only counts for one phone, or by now: the steps under way, who has it in hand, and the sizes known.
@@ -75,20 +81,37 @@ export class Trees {
       if (one.over) return; // from before something was switched or done: nobody gets it any more
       this.going.delete(ws);
       const answer = this.last.get(ws)?.answer;
-      if (answer && this.follows(ws) && this.told.get(ws) !== this.word(answer)) { this.told.set(ws, this.word(answer)); this.gate.nudge("code", ws); }
+      if (answer && this.follows(ws) && this.told.get(ws) !== this.word(answer)) { this.told.set(ws, this.word(answer)); this.nudged.set(ws, performance.now()); this.gate.nudge("code", ws); }
     });
     one.job.catch((e) => { if (e?.word !== "not_there") this.log("worktrees:", String(e?.message ?? e).slice(0, 300)); });
     this.going.set(ws, one);
     return one.job;
   }
   // What was read, and what's being read, is from before: it's in no answer that isn't on its way yet.
-  forget(ws) { this.last.delete(ws); const one = this.going.get(ws); if (one) one.over = true; this.going.delete(ws); }
-  // Something changed them: the next answer isn't from before.
-  anew(ws) { this.fence.old(this.gate.look().on.filter((d) => d.id === ws).flatMap((d) => this.fence.tops(d))); this.forget(ws); if (this.follows(ws)) this.read(ws).catch(() => {}); }
+  forget(ws) { this.last.delete(ws); this.again(ws); }
+  again(ws) { this.nudged.delete(ws); const one = this.going.get(ws); if (one) one.over = true; this.going.delete(ws); }
+  // Something changed them: they're read anew. What was read stands until that's in, and then only with `reading`.
+  anew(ws) { this.fence.old(this.gate.look().on.filter((d) => d.id === ws).flatMap((d) => this.fence.tops(d))); this.again(ws); if (this.follows(ws)) this.read(ws).catch(() => {}); }
   whole(repos, more = {}) {
     let left = ROWS, n = 0;
     const out = repos.map(({ rows, ...g }) => { const some = rows.slice(0, left); left -= some.length; n += rows.length - some.length; return { ...g, rows: some }; });
     return { at: this.now(), ...more, repos: out, finished: out.flatMap((g) => g.rows).filter((x) => x.finished).length, ...(n > 0 && { more: n }) };
+  }
+
+  // Whether another repo lies in the folder (inside), as the list says it: looked for a few at a time, and kept for a while.
+  own(at) {
+    const had = this.disks.get(at);
+    if (had && performance.now() - had.from < had.old) return had.job;
+    const free = this.looking.length < DISKS ? null : this.looking.shift(), job = (async () => { await free; return inside(at, this.times.disk); })();
+    this.looking.push(job.catch(() => {}));
+    this.keeps(at, job);
+    return job;
+  }
+  // One that wasn't through says nothing of the folder, so it's asked again soon after it ended.
+  keeps(at, job) {
+    const one = { from: performance.now(), old: OLD, job };
+    this.disks.set(at, one);
+    job.then((is) => { if (is === "late") Object.assign(one, { from: performance.now(), old: this.times.late }); }, () => {});
   }
 
   // The repos behind the places: [{ common, main, name, runs, trees: [{ place, repo, whole }] }]. runs: the repo git is asked in.
@@ -139,17 +162,17 @@ export class Trees {
   }
   // pr: undefined when GitHub couldn't be asked, null when there's none.
   async row({ ws, t, r, counts, pr, on, known, sessions, cards, script }) {
-    const { place, repo, x, others, locked } = t, ask = this.ask(repo), s = await stateOf(ask, { at: place.at, gitDir: repo.git, merged: known.has(pr?.head) ? pr.head : null }), c = counts.get(s.branch) ?? {};
+    const { place, repo, x, others, locked } = t, ask = this.ask(repo), s = await stateOf(ask, { at: place.at, gitDir: repo.git, merged: known.has(pr?.head) ? pr.head : null, own: await this.own(place.at) }), c = counts.get(s.branch) ?? {};
     let { ahead = null, behind = null, at = 0 } = c;
     if (s.branch && pr?.state === "OPEN" && !facts.prBase(pr, r.base).own) { const n = await ask(["rev-list", "--count", `HEAD..${facts.prBaseRef(pr, r.base, r.behindRef, r.fetch?.remote)}`]); behind = n.code === 0 ? Number(n.out) : null; }
     if (!s.branch) at = Number((await ask(["log", "-1", "--format=%ct"])).out) || 0;
     const mine = sessions && sessionsIn(sessions, place.at, others), tree = { branch: s.branch, head: s.head, dirty: s.files.length, ahead, behind, pr: pr ?? null };
     const remove = whyKept({ carried: carries(place.at, others), locked, sessions: mine, s }) ?? (script.line && !script.allowed ? "script" : null), update = this.updateWhy({ tree, r, s, mine });
-    const finished = Boolean(pr?.head) && facts.finished(tree, Boolean(mine?.length)) && !s.unpushed && remove === null, card = cards.find((x) => same(x.at, place.at)), who = this.who(ws, mine ?? []);
+    const finished = Boolean(pr?.head) && facts.finished(tree, Boolean(mine?.length)) && !s.unpushed && !s.loose && remove === null, card = cards.find((x) => same(x.at, place.at)), who = this.who(ws, mine ?? []);
     return {
-      keys: { at: place.at, git: repo.git, pr: pr && on ? `${on.host}/${on.repo}#${pr.number}`.toLowerCase() : null, card: card?.card.id ?? null },
+      keys: { at: place.at, git: repo.git, pr: pr && on ? itemsOf(on, pr.number, pr.url) : null, card: card?.card.id ?? null },
       place: place.key, seen: seenOf({ place: place.key, branch: s.branch, head: s.head, base: r.base }), ...(s.branch && { branch: said(s.branch, 250) }), head: s.head, folder: said(place.name, 120), ...(behind !== null && { behind }), ...(ahead !== null && { ahead }),
-      open: s.files.length, unpushed: s.unpushed, ...(pr && { pr: this.prOf(pr, on) }), sessions: who, ...(mine === null && { unsure: true }), ...(locked !== null && { locked: { ...(locked && { said: said(locked) }) } }), ...(card && { card: card.card }), ...(s.midway && { midway: true }), ...(finished && { finished }),
+      open: s.files.length, unpushed: s.unpushed, ...(s.ignored.length > 0 && { ignored: s.ignored.length }), ...(pr && { pr: this.prOf(pr, on) }), sessions: who, ...(mine === null && { unsure: true }), ...(locked !== null && { locked: { ...(locked && { said: said(locked) }) } }), ...(card && { card: card.card }), ...(s.midway && { midway: true }), ...(finished && { finished }),
       touched: at * 1000, can: { update: update === null, remove: remove === null }, ...((update || remove) && { why: { ...(update && { update }), ...(remove && { remove }) } }),
     };
   }
@@ -231,7 +254,8 @@ export class Trees {
     if (!t) return { why: "mac", place, repo }; // the main checkout, or git doesn't know it
     const sessions = await sessionsOf(this.socket()), ground = await this.fence.ground(ws), others = [...t.others, ...ground.places.map((p) => p.at)];
     const on = (await this.remotes.of(ws)).repos.find((n) => n.places.some((p) => p.key === key)) ?? null, prs = on ? await this.pulls(on) : { map: new Map() }, pr = prs.map?.get(t.x.branch) ?? null, known = await this.here(repo, [pr?.head]);
-    const merged = known.has(pr?.head) ? pr.head : null, s = await stateOf(this.ask(repo), { at: place.at, gitDir: repo.git, merged, full }), mine = sessions && sessionsIn(sessions, place.at, others), script = await scriptOf(scriptIo(this.home), ws, r.name);
+    const merged = known.has(pr?.head) ? pr.head : null, own = full && await inside(place.at, this.times.disk), s = await stateOf(this.ask(repo), { at: place.at, gitDir: repo.git, merged, own, full }), mine = sessions && sessionsIn(sessions, place.at, others), script = await scriptOf(scriptIo(this.home), ws, r.name);
+    if (full) this.keeps(place.at, Promise.resolve(own));
     const why = whyKept({ carried: carries(place.at, others), locked: t.locked, sessions: mine, s }) ?? (script.line && !script.allowed ? "script" : null);
     return { place, repo, r, t, s, mine, on, pr, merged, script, kept: why, seen: seenOf({ place: key, branch: s.branch, head: s.head, base: r.base }) };
   }
@@ -245,7 +269,7 @@ export class Trees {
       at: this.now(), seen: o.seen, place: place.key, ...(branch && { branch }), head: s.head, ...(size != null && { size }),
       open: { count: s.files.length, files: s.files.slice(0, FILES).map((f) => ({ path: said(f.path, 1000), letter: f.letter })) }, unpushed: { count: s.unpushed, commits: s.commits.slice(0, SAID).map((c) => said(c.said)) },
       ...(s.loose > 0 && { loose: s.loose }), ...(s.ignored.length > 0 && { ignored: { count: s.ignored.length, names: ignoredNames(s.ignored).map((n) => said(n)) } }), sessions: this.who(def.id, mine ?? []), ...(t.locked !== null && { locked: { ...(t.locked && { said: said(t.locked) }) } }),
-      ...(pr && { pr: this.prOf(pr, on) }), ...(script.line && { script: script.allowed ? "runs" : "waits" }), ...(busy && { busy }), can: why === null, ...(why && { why }), ...(why === null && s.lost && { sign: { item: place.key, branch: s.branch ?? "-", head: s.head, lost: s.lost } }),
+      ...(pr && { pr: this.prOf(pr, on) }), ...(script.line && { script: script.allowed ? "runs" : "waits" }), ...(busy && { busy }), can: why === null, ...(why && { why }), ...((why === null || why === "busy") && s.lost && { sign: { item: place.key, branch: s.branch ?? "-", head: s.head, lost: s.lost } }),
     };
   }
 
@@ -286,13 +310,15 @@ export class Trees {
       for (const t of list) {
         const o = await this.one(ws, t.place), s = o.s, kept = o.why ?? (this.longs.busy(`git:${o.repo.git}`) ? "running" : o.kept);
         const signed = p && p.p.item === t.place && p.p.seen === t.seen && p.p.branch === (s?.branch ?? "-") && p.p.head === s?.head && p.p.lost === s?.lost;
-        all.push({ o, t: { place: t.place, seen: t.seen, at: o.place?.at, git: o.repo?.git, main: o.r?.main, repo: o.r?.name, branch: s?.branch ?? null, head: s?.head, lost: s?.lost ?? null, merged: o.merged ?? null, size: this.sizes.get(o.place?.at)?.bytes ?? null, ...((kept || o.seen !== t.seen || (s.lost && !signed) || (p && !signed)) && { kept: kept ?? "changed" }) } });
+        // Only not looked through in time (busy): the job does that itself, with more of it, before anything goes.
+        const goes = (!kept || kept === "busy") && o.seen === t.seen && (p ? signed : !s.lost);
+        all.push({ o, t: { place: t.place, seen: t.seen, at: o.place?.at, git: o.repo?.git, main: o.r?.main, repo: o.r?.name, branch: s?.branch ?? null, head: s?.head, bare: s?.bare ?? null, ignored: s?.ignored ?? [], merged: o.merged ?? null, size: this.sizes.get(o.place?.at)?.bytes ?? null, ...(!goes && { kept: kept && kept !== "busy" ? kept : "changed" }) } });
       }
       const goes = all.filter((x) => !x.t.kept), job = { socket: this.socket(), trees: all.map((x) => x.t) };
       // Nothing of it can go, so nothing is begun.
       if (!goes.length) { const { is: _is, why, ...more } = ended(job.trees, job.trees.map((t) => ({ is: "kept", why: t.kept }))); return no(why, more); }
       const on = goes.map((x, i) => (i ? said(x.o.s.branch ?? x.o.place.name, 100) : this.nameOf(x.o))).join(", ");
-      return this.longs.go(run, { ws, keys: REMOVE.keys(job), job, look: { what: "tree-remove", ws, on: clean(on, 120), ...(goes.some((x) => x.t.lost) && { how: "lost" }) }, by: { places: goes.map((x) => x.t.place) } });
+      return this.longs.go(run, { ws, keys: REMOVE.keys(job), job, look: { what: "tree-remove", ws, on: clean(on, 120), ...(goes.some((x) => x.t.bare) && { how: "lost" }) }, by: { places: goes.map((x) => x.t.place) } });
     });
   }
 }

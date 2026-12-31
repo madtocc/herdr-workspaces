@@ -105,3 +105,36 @@ test("a push and a pull: the main branch asks first, a branch doesn't, and what 
   const head = w.git(w.shop, "rev-parse", "HEAD"), no = await press("git_pull", shop);
   assert.deepEqual([no.is, no.why, no.hand, w.git(w.shop, "rev-parse", "HEAD"), w.git(w.shop, "status", "--porcelain")], ["no", "diverged", true, head, ""]);
 });
+
+test("a filter that has to work: a file that was only touched is off the list after one `changed`, and what's left goes in", MAC, async () => {
+  const { w, m, place } = await begin(), up = (k, v) => w.git(w.shop, "config", `filter.up.${k}`, v);
+  up("clean", "tr a-z A-Z"); up("smudge", "tr A-Z a-z"); up("required", "true");
+  save(w, ".gitattributes", "*.big filter=up\n"); save(w, "one.big", "hello\n"); w.git(w.cart, "add", "."); w.git(w.cart, "commit", "-qm", "big");
+  const other = new Date(Date.now() - 60000); // one to come would stay unsure for git
+  fs.utimesSync(`${w.cart}/one.big`, other, other); save(w, "a.js", "a");
+  const press = async () => m.ask("git_commit", { place, act: number(), seen: (await m.ask("git_look", { place })).seen.commit, message: "Add a" }), one = await press();
+  assert.deepEqual([one.why, one.now.files], ["changed", [{ path: "a.js", letter: "A" }]]);
+  const two = await press();
+  assert.deepEqual([two.is, two.files, w.git(w.cart, "show", "--name-only", "--format=")], ["in", 1, "a.js"]);
+});
+
+test("a repo with a folder in it that's another workspace's: its name and branch, and no count", MAC, async () => {
+  const { w, m, at } = await begin();
+  fs.mkdirSync(`${w.shop}/inner`); fs.writeFileSync(`${w.shop}/inner/plan.md`, "x\n"); w.git(w.shop, "add", "."); w.git(w.shop, "commit", "-qm", "inner: a plan"); fs.writeFileSync(`${w.shop}/mine.md`, "z\n");
+  w.put(".herdr/workspaces/inner/workspace.jsonc", { name: "Inner", root: `${w.shop}/inner`, folders: [] });
+  w.off("inner");
+  const place = await at(w.shop), l = await until(async () => { const r = await m.ask("git_look", { place }); return r.why?.commit === "mac" && r; });
+  assert.deepEqual([l.repo, l.branch, l.head, l.main, l.unpushed, l.count, l.seen, l.why], ["shop", "main", undefined, undefined, 0, 0, undefined, { commit: "mac", push: "mac", pull: "mac", open: "mac" }]);
+  const b = await m.ask("pr_before", { place });
+  assert.deepEqual([b.branch, b.head, b.unpushed, b.commits, b.can, b.why], ["main", undefined, 0, [], false, "mac"]);
+  assert.equal((await m.ask("git_commit", { place, act: number(), seen: "0".repeat(64), message: "x" })).why, "mac");
+});
+
+test("what a check says: no colours, no key that a colour cuts in two, and a picture's name is no address", MAC, async () => {
+  const { w, m, place } = await begin(), k = `ghp_${"a1B2".repeat(9)}`;
+  save(w, "a.js", "a");
+  hook(w, `printf '\\033[31mbad\\033[0m\\n'; printf 'split ${k.slice(0, 12)}\\033[1m${k.slice(12)}\\n'; echo 'icons/logo${"@"}2x.png is too large'; echo 'ask bob@example.com'; exit 1`);
+  const { lines } = await m.ask("git_commit", { place, act: number(), seen: (await m.ask("git_look", { place })).seen.commit, message: "Add a" });
+  assert.deepEqual([lines[0], lines[2], lines[3]], ["bad", `icons/logo${"@"}2x.png is too large`, "ask •••"]);
+  assert.ok(!lines[1].includes(k.slice(12)), lines[1]);
+});

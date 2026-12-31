@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { world, mac, endAll, number, sha, until, BEN } from "./phone-code-world.mjs";
 
 test.after(endAll);
@@ -11,7 +12,7 @@ const card = (id, more) => `---\nid: ${id}\ntitle: Card ${id}\nstatus: doing\n${
 async function begin({ pulls = [], cards = {}, o } = {}) {
   const w = world(), bare = `${w.h}/shop.git`, head = w.git(w.cart, "rev-parse", "HEAD");
   w.git(w.h, "init", "-q", "--bare", bare);
-  w.put("bin/ssh", `#!/bin/sh\n[ -e "${w.h}/away" ] && { echo "ssh: Could not resolve hostname github.com: nodename nor servname provided" >&2; exit 255; }\nfor last; do :; done\nexec git "$(echo "$last" | sed 's/^git-//;s/ .*//')" "${bare}"\n`, 0o755);
+  w.put("bin/ssh", `#!/bin/sh\n[ -e "${w.h}/away" ] && { echo "ssh: Could not resolve hostname github.com: nodename nor servname provided" >&2; exit 255; }\nfor last; do :; done\ncase "$last" in *upload-pack*) echo x >> "${w.h}/looks"; [ -e "${w.h}/onlook" ] && sh "${w.h}/onlook" $(wc -l < "${w.h}/looks") >/dev/null 2>&1 </dev/null;; esac\nexec git "$(echo "$last" | sed 's/^git-//;s/ .*//')" "${bare}"\n`, 0o755);
   w.git(w.shop, "push", "-q", bare, "main");
   w.git(w.shop, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
   w.git(w.shop, "update-ref", "refs/remotes/origin/main", "main");
@@ -177,4 +178,35 @@ test("a draft is marked ready by a signature over what was shown, once", MAC, as
   assert.deepEqual([await press(), marks(), w.gh.now().repos["acme/shop"].pulls[0].isDraft], [{ is: "in" }, 1, false]);
   assert.deepEqual([await press(), marks()], [{ is: "in", already: true }, 1], "somebody was first: nothing is done");
   assert.equal(listed(x).filter((t) => t.what === "pr-ready").length, 1);
+});
+
+// Signed as ready for the commit that's shown. at: at which look at origin (from now on) somebody else does something, and what.
+async function readied(x, at, what) {
+  const { w, m, place } = x, { seen, sign } = await x.before(), title = "feat: a cart", body = "Keeps it.\n";
+  if (at) { w.put("looks", ""); w.put("onlook", `[ "$1" -eq ${at} ] || exit 0\n${what}\n`); }
+  return x.open({ seen, draft: false, title, body, ...m.signed({ do: "open", item: sign.item, seen, place, branch: "feat/cart", head: sign.head, into: "main", title: sha(title), body: sha(body) }) });
+}
+const agent = (dir) => `cd "${dir}" && echo K=1 > secret.env && git add . && git commit -qm "wip: the agent"`;
+
+test("ready is for the commit that was signed: with another one here before the push, nothing goes up", MAC, async () => {
+  for (const at of [1, 2]) { // while origin is asked for the branch, and for its main one
+    const x = await begin(), r = await readied(x, at, agent(x.w.cart));
+    assert.deepEqual([r.is, r.why, r.pushed, x.theirs(), x.made()], ["no", "changed", false, null, []], `at look ${at}`);
+    assert.notEqual(r.now.head, x.head);
+  }
+});
+
+test("ready is for the commit that was signed: with another one on origin's branch, before or after the push, none is opened", MAC, async () => {
+  const far = (x) => { const d = `${x.w.h}/far`; x.w.git(x.w.h, "clone", "-q", "-b", "feat/cart", x.bare, d); return d; };
+  const x = await begin(), { w, bare } = x;
+  w.git(w.cart, "push", "-q", bare, "feat/cart");
+  execFileSync("/bin/sh", ["-c", agent(far(x))], { env: { HOME: w.h, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" } }); w.git(`${w.h}/far`, "push", "-q");
+  w.git(w.cart, "fetch", "-q", bare, "+feat/cart:refs/remotes/origin/feat/cart");
+  assert.equal((await x.before()).behind, 1, "the page says that origin has more");
+  const r = await readied(x);
+  assert.deepEqual([r.is, r.why, r.pushed, r.now.behind, x.made()], ["no", "changed", true, 1, []]);
+  // Somebody pushes on top right behind this push: the look right before it's opened.
+  const y = await begin(), s = await readied(y, 4, `git clone -q -b feat/cart "${y.bare}" "${y.w.h}/far" && ${agent(`${y.w.h}/far`)} && git push -q`);
+  assert.deepEqual([s.is, s.why, s.pushed, y.made()], ["no", "changed", true, []]);
+  assert.notEqual(y.theirs(), y.head);
 });

@@ -2,13 +2,17 @@
 // made-up GitHub, and an engine that a test moves by hand. An update that can't go in leaves all as it was.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { mac, endAll, until, number, ANN } from "./phone-code-world.mjs";
 import { LONG, made, list, rowOf, ends, press } from "./phone-trees-world.mjs";
 
 test.afterEach(endAll);
 
-test("the list: how far behind, what's open, who is in it, and which are finished", LONG, async () => {
+// A git before 2.41 can't count how far a branch is behind: the list then leaves it out, as the Worktrees screen does.
+const [, major, minor] = /(\d+)\.(\d+)/.exec(execFileSync("git", ["--version"], { encoding: "utf8" })), COUNTS = { ...LONG, skip: major < 2 || (major === "2" && minor < 41) ? "this git counts no commits behind" : false };
+
+test("the list: how far behind, what's open, who is in it, and which are finished", COUNTS, async () => {
   const w = made(), a = w.tree("done", { pr: 20 }), b = w.tree("later", { pr: 21 }), c = w.tree("quiet", { pr: 22 }), d = w.tree("locked", { pr: 23 });
   w.main("news.txt", "1\n"); w.git(w.shop, "fetch", "-q", "origin"); w.git(w.shop, "remote", "set-head", "origin", "main");
   w.save(b.at, "more.txt", "after the merge\n");
@@ -89,14 +93,14 @@ test("the job and its git killed in the merge: unsure with midway, never in, and
 });
 
 
-test("a page that stays open: its card, the base fetched by itself, and a word when something is another", LONG, async () => {
+test("a page that stays open: its card, the base fetched by itself, and a word when something is another", COUNTS, async () => {
   const w = made(), t = w.tree("one");
   w.main("news.txt", "1\n"); // not fetched here yet
   w.put(".herdr/workspaces/acme/tasks/one.md", `---\nid: ACM-1\ntitle: Cart keeps its items\nstatus: doing\nworktree: ${t.at}\n---\nText.\n`);
   const asked = [], m = await mac(w, { trees: { hand: async (ws, phone, of) => { asked.push([ws, phone.id, of]); if (of.at === w.cart) throw new Error("records"); return { who: "Codex", state: "works" }; }, times: { every: 300, tick: 50, sizes: 100 } } }), l = m.line(), rows = async () => (await m.ask("trees", { follow: true }, { l })).repos?.flatMap((g) => g.rows).find((x) => x.branch === "feat/one");
   const x = await until(async () => { const r = await rows(); return r?.behind === 1 && r; }, 20000);
   assert.deepEqual([x.card, x.open, x.hand], [{ id: "ACM-1", title: "Cart keeps its items" }, 0, { who: "Codex", state: "works" }]);
-  assert.deepEqual([asked.find((a) => a[2].at === t.at), asked.find((a) => a[2].at === w.cart && a[2].pr)[2].pr], [["acme", ANN.id, { at: t.at, card: "ACM-1" }], "github.com/acme/shop#12"]);
+  assert.deepEqual([asked.find((a) => a[2].at === t.at), asked.find((a) => a[2].at === w.cart && a[2].pr)[2].pr], [["acme", ANN.id, { at: t.at, card: "ACM-1" }], ["github.com/acme/shop#12"]]);
   const heard = () => l.said.filter((e) => e.event === "changed" && e.what === "code" && e.ws === "acme").length;
   assert.ok(heard() > 0);
   await until(async () => { const n = heard(); await new Promise((r) => setTimeout(r, 900)); return heard() === n; }, 20000); // nothing new, nothing said

@@ -13,7 +13,7 @@ const CHILD = fileURLToPath(new URL("./phone-longs-child.mjs", import.meta.url))
 const homes = [], parts = [];
 process.on("exit", () => { for (const h of homes) { fs.rmSync(`${h}/hold`, { force: true }); fs.rmSync(h, { recursive: true, force: true }); } });
 test.afterEach(() => { for (const p of parts.splice(0)) p.longs.stop(); });
-const home = () => { const h = fs.realpathSync(fs.mkdtempSync("/tmp/p7-longs.")); homes.push(h); return h; };
+const home = () => { const h = fs.realpathSync(fs.mkdtempSync("/tmp/code-longs.")); homes.push(h); return h; };
 const world = (h = home(), more) => { const p = part(h, more); parts.push(p); return p; };
 const until = async (fn, what) => { for (let i = 0; i < 200; i++) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 25)); } assert.fail(`never: ${what}`); };
 const hold = (h) => fs.writeFileSync(`${h}/hold`, ""), go = (h) => fs.rmSync(`${h}/hold`, { force: true });

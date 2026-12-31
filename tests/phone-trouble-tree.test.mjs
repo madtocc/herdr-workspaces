@@ -82,14 +82,15 @@ test("two presses at once: one works on it, and nothing starts in there yet; cut
   const act = number(), first = m.ask("tree_open", { repo: (await m.worker.remotes.of("acme")).repos[0].key, number: 12, act });
   await until(() => fs.existsSync(`${w.h}/ran`) && fs.existsSync(`${w.h}/pid`), 20000);
   m.worker.trees.anew("acme");
-  const l = await until(async () => { const l = await look(WHAT); return l.how === "start" && l; }, 20000);
-  assert.deepEqual([why(await open()), why(await m.ask("start", (await begin(l, WHAT)).more)), await book.of(KEY)], [["no", "running"], ["no", "busy"], null]);
+  const place = await until(async () => (await m.worker.remotes.of("acme")).repos[0].places.find((p) => p.branch === "feat/cart")?.key, 20000), l = await look(WHAT);
+  assert.deepEqual([l.how, l.hand.state, l.hand.from, why(await open()), why(await m.ask("start", (await begin(l, WHAT, { at: place })).more)), (await book.of(KEY))?.rec.act], ["has", "starting", "phone", ["no", "running"], ["no", "taken"], act]);
   const dir = m.worker.longs.at({ phone: "p0123456789", act }), run = JSON.parse(fs.readFileSync(`${dir}/run.json`, "utf8"));
   process.kill(run.pid, "SIGKILL");
   process.kill(-run.child.pid, "SIGKILL");
   await first;
   const r = await until(async () => { const d = await m.did(act); return d.is !== "running" && d; }, 40000);
   assert.deepEqual([...why(r), fs.existsSync(`${tree}/cart.js`), fs.readFileSync(`${w.h}/ran`, "utf8")], ["no", "late", true, "x\n"]);
+  await until(async () => (await book.of(KEY)) === null);
 });
 
 test("its branch is checked out in a switched-off workspace's folder: only the Mac, and nothing is said of where", async () => {

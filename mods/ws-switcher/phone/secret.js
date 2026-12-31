@@ -50,9 +50,10 @@ export function isSecretName(path) {
   return name !== "" && !CODE.test(name) && !EXAMPLE.test(name.replace(/application_default_credentials/i, "credentials")) && NAMES.some((r) => r.test(name));
 }
 
-// A page of secrets by its name. isSecretName takes these for a page about them, to be read; from a phone they aren't changed.
-const PAGE = /^(secrets?|credentials?|passwords?|api[-_ ]?keys?)\.(md|markdown|txt)$/i;
-export const isSecretPage = (path) => PAGE.test(original(namesOf(path).pop() ?? ""));
+// Whether a path says anywhere that it holds secrets: one of these in a file's or a folder's name, also grown together with others (dbPassword.txt). For writing alone: isSecretName takes
+// many of them for a page about secrets, to be read. path: from its place on, for a project may well be called so.
+const SAYS = /secret(?!ar)|credential|password(?!less)|passwd|(?<!\p{L})(?:passphrases?|creds|token)(?!\p{L})|(?<!\p{L})tokens(?!\p{L})[^/]*\.txt$|(?:private|api|access|ssh)[-_. ]*keys?(?!\p{L})|(?:recovery|backup)[-_. ]*codes?(?!\p{L})|\.env(?:rc)?(?!\p{L})/iu;
+export const saysSecret = (path) => nfc(String(path ?? "")).split("/").some((n) => SAYS.test(n));
 
 // --- keys in a text ---
 //

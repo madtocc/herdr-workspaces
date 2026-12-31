@@ -1547,8 +1547,14 @@ export function agentBlock(decisions, { skills = {}, specify = null, secretOk = 
 export const decisionBranch = (b) => /^decisions?\//.test(String(b ?? ""));
 // A spec's own branch: spec/<slug> (Start a spec), spec/<slug>-recheck (Recheck).
 export const specBranch = (b) => /^spec\/./.test(String(b ?? ""));
-// A worktree's folder name for a branch (ws-specs/pickfacts.js treeSlug, the same rule).
-export const treeSlug = (branch) => String(branch).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+// A worktree's folder name for a branch (pickfacts.js treeSlug, the same rule: an older updater brings this file without that one).
+export function treeSlug(branch) {
+  const s = String(branch), plain = s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (plain || !s) return plain;
+  let sum = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) sum = Math.imul(sum ^ s.charCodeAt(i), 0x01000193);
+  return `branch-${(sum >>> 0).toString(16).padStart(8, "0")}`;
+}
 
 export function isConventional(subject) {
   return /^[a-z]+(\([^)]*\))?!?: \S/.test(String(subject ?? ""));

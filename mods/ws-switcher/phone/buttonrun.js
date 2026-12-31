@@ -122,6 +122,7 @@ export class ButtonRun {
         ...labelsFor(d.id, name, order ?? nextOrder(list.map((t) => ({ address: t.id, state: "live", labels: t.labels })), d.id)),
         [RUN_LABEL]: runKey(d.id, button), [RUN_ACT]: act, ...(w.place && { [RUN_AT]: w.where.top, ...(space && { [RUN_SPACE]: space }) }),
       };
+      if (this.goes?.(w.where.at)) return refused("busy"); // a worktree that's being taken away (trees.js)
       let t = null;
       try {
         const r = await wire.call("terminal.run", { argv: panelArgv(command, this.script, act), cwd: w.where.at, keep: true, no_parent: true, no_notify: true, labels });

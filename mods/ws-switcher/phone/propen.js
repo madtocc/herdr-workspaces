@@ -19,12 +19,12 @@ import { BODY, TITLE, OPEN, repoItem, listArgs, listed, seenOpen, textSum } from
 import { gitKey } from "./gitdo.js";
 import { canOf } from "./gitlook.js";
 import { inside } from "./fence.js";
-import { itemOf } from "./prs.js";
+import { itemOf, itemsOf } from "./prs.js";
 import { no as stop } from "./homes.js";
 import { gh, programIn, repoKey, toolEnv } from "./tools.js";
 
 const ASKED = 8000;               // ms the page waits for GitHub
-const YOUNG = 10000, OLD = 60000; // ms an answer of GitHub's stands for the page, and for what Commit's page knows of it
+const YOUNG = 10000, OLD = 60000, FRESH = 5000; // ms an answer of GitHub's stands for the page, for what Commit's page knows of it, and for "Check again" there
 const KEPT = 500;
 const no = (why, more) => ({ is: "no", why, ...more });
 const real = (f) => { try { return fs.realpathSync.native(f); } catch { return null; } };
@@ -51,7 +51,7 @@ export class PrOpen {
       .add("pr_text", "place", (phone, a, _l, on) => this.writes(phone, on.ws, a), null, false, null, true)
       .add("pr_open", "place", (phone, a, _l, on) => this.opens(phone, on.ws, a), null, false, null, true)
       .add("pr_ready", "one", (phone, a, _l, [d]) => this.ready(phone, d.id, a), null, false, null, true);
-    git.pullOf = (ws, key, branch, ask) => this.pullOf(ws, key, branch, ask);
+    git.pullOf = (...a) => this.pullOf(...a);
     const how = { change: (text, def, name, end) => this.onCard(text, def, name, end), says: (text, name) => { const { id, title } = cardFromText(text, `${name}.md`); return { id, title }; } };
     longs.kind("pr-text", { ...OPEN["pr-text"], keys: ({ git: g }) => [`text:${g}`] })
       .kind("pr-open", { ...OPEN["pr-open"], keys: ({ git: g }) => [gitKey(g)], ended: (e, x) => { if (e.existed && !e.pushed) this.nothing(x.entry); this.changed(e, x.ws); return owed.settle(e, x, how); },
@@ -116,14 +116,14 @@ export class PrOpen {
     this.longs.remotes.find(ws, repo).then((at) => { for (const k of this.known.keys()) if (k.startsWith(`${repoItem(at)} `)) this.known.delete(k); this.pulls.changed(ws, at, number); }).catch(() => {});
   }
   // For Commit's page, which doesn't wait: gitdo.js pullOf.
-  async pullOf(ws, place, branch, ask) {
+  async pullOf(ws, place, branch, ask, fresh = false) {
     const at = await this.github(ws, place);
     if (!at) return { none: true };
     const had = this.known.get(`${repoItem(at)} ${branch}`);
-    if (ask && !(had && this.now() - had.at < OLD)) this.asks(at, branch).then(() => this.gate.nudge("code", ws)).catch((e) => this.log("asking GitHub:", e?.name));
+    if (ask && !(had && this.now() - had.at < (fresh ? FRESH : OLD))) this.asks(at, branch).then(() => this.gate.nudge("code", ws)).catch((e) => this.log("asking GitHub:", e?.name));
     if (had?.newest === undefined) return null;
     const pr = had.open ?? had.newest;
-    return { pr, repo: repoKey(at), ...(pr && { item: itemOf(at, pr.number) }) };
+    return { pr, repo: repoKey(at), ...(pr && { item: itemOf(at, pr.number), items: itemsOf(at, pr.number, pr.url) }) };
   }
 
   // --- the page ---
@@ -139,7 +139,7 @@ export class PrOpen {
     const { s } = r, had = at && this.known.get(`${item} ${s.branch}`), its = at ? (had && !had.trouble && this.now() - had.at < YOUNG ? had : await this.asks(at, s.branch)) : null;
     const pr = its?.open ?? its?.newest ?? null, { can, why } = canOf(r, pr, Boolean(at) || !r.origin), busy = r.git && this.longs.busy(gitKey(r.git), phone.id), on = s.branch && !r.mac ? await this.cardOn(ws, r, card, its?.open?.url) : null;
     return { at: this.now(), ...(seen && { seen }), place, repo: { ...(at && { repo: repoKey(at) }), name: r.name, ...(at && { full: at.repo }) }, ...(s.branch && { branch: s.branch }), ...(s.head && { head: s.head }), ...(s.base && { into: s.base }),
-      bases: r.bases ?? [], commits: r.commits ?? [], ...(r.more && { commits_more: true }), unpushed: s.unpushed ?? 0, open: r.count, ...(r.mac ? { agents: [] } : this.git.agents(r.top)),
+      bases: r.bases ?? [], commits: r.commits ?? [], ...(r.more && { commits_more: true }), unpushed: s.unpushed ?? 0, ...(r.behind > 0 && { behind: r.behind }), open: r.count, ...(r.mac ? { agents: [] } : this.git.agents(r.top)),
       title: r.title ?? "", text: r.text ?? "", ...(r.cc?.on && { conventional: true, types: r.cc.types }), writer: this.writer(), ...(on && { card: on }), ...(its?.open && { pr: { repo: repoKey(at), number: its.open.number, state: "open" } }),
       ...(busy && { busy }), ...(its?.trouble && { trouble: its.trouble }), can: can.open, ...(why?.open && { why: why.open }), ...(at && { sign: { item, place, branch: s.branch, head: s.head } }) };
   }

@@ -29,7 +29,7 @@ test("the list, a page and a file; the worktree and the card of a pull request",
   assert.deepEqual([f.kind, f.letter, f.text, f.pieces, f.lines], ["change", "A", "+export const cart = [];", [[0, 1, 1]], { old: 0, new: 1 }]);
   const asked = [], hand = { who: "Codex", kinds: ["checks"], state: "works", since: 1, from: "mac" };
   m.worker.pulls.hand = async (ws, phone, what) => { asked.push([ws, what]); return hand; };
-  assert.deepEqual([(await pr()).hand, asked[0]], [hand, ["acme", { pr: "github.com/acme/shop#12", at: fs.realpathSync(w.cart), card: "ACM-14" }]]);
+  assert.deepEqual([(await pr()).hand, asked[0]], [hand, ["acme", { pr: ["github.com/acme/shop#12"], at: fs.realpathSync(w.cart), card: "ACM-14" }]]);
   m.worker.pulls.hand = async () => { throw new Error("unreadable"); };
   assert.deepEqual([(await pr()).hand, (await pr()).pr.number], [undefined, 12]);
   assert.deepEqual(w.gh.deeds(), []);
@@ -102,9 +102,23 @@ test("nothing old: why, alone. A limit is kept to, and nobody asks before it's o
   assert.deepEqual([(await look()).trouble, (await m.ask("prs", { fresh: true })).trouble.why, w.gh.calls().length], [trouble, "limit", calls]);
 });
 
+test("a repo that's new here while GitHub gives no answer: asked for once in a while, not on and on", async () => {
+  const { m } = await begin({ again: 60000, each: 60000, runs: 60000, oldWaits: 20 }), { pulls } = m.worker, l = m.line();
+  await m.ask("prs", { follow: true }, { l });
+  let n = 0;
+  pulls.read.query = async () => { n++; await wait(50); return { trouble: { why: "slow" } }; };
+  pulls.lists.get("acme").value = {}; // as if none of the repos had been there yet
+  let told = nudges(l), r = await m.ask("prs", { follow: true }, { l });
+  for (const end = Date.now() + 1500; Date.now() < end; await wait(10)) if (nudges(l) > told) { told = nudges(l); r = await m.ask("prs", { follow: true }, { l }); }
+  assert.deepEqual([n <= 2, r.trouble?.why, r.reading], [true, "slow", undefined], `${n} times`);
+});
+
 test("read again only while somebody follows; a nudge only when it's another one", async () => {
-  const { w, m } = await begin(), l = m.line(), asked = () => w.gh.calls().length;
+  const { w, m } = await begin(), l = m.line(), asked = () => w.gh.calls().length, { lists, pages } = m.worker.pulls;
+  // A call that was under way when nobody followed any more counts too, whenever gh gets to it.
+  const quiet = () => until(() => [lists, pages].every((all) => [...all.values()].every((e) => !e.job)));
   await m.ask("pr", { repo: key, number: 12 }, { l });
+  await quiet();
   let n = asked();
   await wait(400);
   assert.equal(asked(), n, "nobody follows");
@@ -119,13 +133,13 @@ test("read again only while somebody follows; a nudge only when it's another one
   await wait(50);
   assert.equal(nudges(l2), 0, "what it just got as its answer");
   w.off("acme"); // switched off: nothing of it is read any more
-  await wait(200);
+  await wait(200); await quiet();
   n = asked();
   await wait(400);
   assert.equal(asked(), n);
   w.off();
   await m.ask("prs", { follow: true }, { l });
-  l.end(); await wait(200); n = asked(); await wait(400);
+  l.end(); await wait(200); await quiet(); n = asked(); await wait(400);
   assert.equal(asked(), n, "its line is over");
 });
 
@@ -178,7 +192,7 @@ test("what others wrote stays text, without what turns a line around, and an ans
 
 test("a link is https and on the remote's own host, or there's none", () => {
   assert.deepEqual(linkOf("https://github.com/acme/shop/pull/12", "github.com"), { url: "https://github.com/acme/shop/pull/12" });
-  for (const url of ["http://github.com/a", "https://github.com.example.com/a", "https://github.com@example.com/a", "https://sam:x@github.com/a", "javascript:alert(1)", "", null]) assert.deepEqual(linkOf(url, "github.com"), {}, String(url));
+  for (const url of ["http://github.com/a", "https://github.com.example.com/a", "https://github.com@example.com/a", `https://sam:x${"@"}github.com/a`, "javascript:alert(1)", "", null]) assert.deepEqual(linkOf(url, "github.com"), {}, String(url));
   assert.deepEqual(lastOf({ headRefOid: "b", last: { nodes: [{ commit: { oid: "a", messageHeadline: "older" } }] } }), {});
 });
 

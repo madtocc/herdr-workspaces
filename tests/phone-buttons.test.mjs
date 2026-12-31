@@ -21,7 +21,7 @@ const put = (f, t) => { fs.mkdirSync(f.replace(/\/[^/]*$/, ""), { recursive: tru
 const num = () => crypto.randomBytes(8).toString("hex");
 const MAC = "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
 
-const h = fs.realpathSync(fs.mkdtempSync("/tmp/p7-btn.")), state = `${h}/st`, name = `r${num().slice(0, 5)}`, sock = `${state}/herdr-core/${name}/${name}.sock`;
+const h = fs.realpathSync(fs.mkdtempSync("/tmp/code-btn.")), state = `${h}/st`, name = `r${num().slice(0, 5)}`, sock = `${state}/herdr-core/${name}/${name}.sock`;
 console.log(`# made-up home: ${h}`);
 const env = { HOME: h, USER: "ann", SHELL: "/bin/sh", PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", TERM: "xterm-256color", PS1: "$ ", HC_SESSION: name, XDG_STATE_HOME: state, XDG_CONFIG_HOME: `${h}/.config`, XDG_DATA_HOME: `${h}/.local/share`, XDG_CACHE_HOME: `${h}/.cache` };
 for (const ws of ["acme", "blog"]) { fs.mkdirSync(`${h}/work/${ws}/shop/apps/web`, { recursive: true }); put(`${h}/.herdr/workspaces/${ws}/workspace.jsonc`, { name: ws, root: `~/work/${ws}` }); }

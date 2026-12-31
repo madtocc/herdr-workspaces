@@ -33,12 +33,12 @@ async function setupOf(work, io, at, repo) {
 }
 const ioOf = (work) => ({ ...scriptIo(work.home), exec: (file, args) => work.read(file, args) });
 
-// job: { main: the repo's folder, git: its common git folder, branch, root: where new ones go, mine: the folders of this workspace's checkouts of it }
+// job: { main: the repo's folder, git: its common git folder, remote: the one that has the pull request, branch, root: where new ones go, mine: the folders of this workspace's checkouts of it }
 export const OPEN_TREE = {
   keys: ({ git, branch }) => [`git:${git}#${branch}`],
   steps: ["fetches", "makes", "script"], caps: { fetches: LONG, makes: LONG, script: LONG },
   async run(work) {
-    const { main, git: common, branch, root, mine, ws } = work.job;
+    const { main, git: common, branch, root, mine, ws, remote } = work.job;
     let got = null, t;
     const io = {
       exists: (p) => fs.existsSync(p),
@@ -50,7 +50,7 @@ export const OPEN_TREE = {
         return r;
       },
     };
-    try { t = await makeTree(io, { folder: main, branch, root }); } catch (e) {
+    try { t = await makeTree(io, { folder: main, branch, root, remote }); } catch (e) {
       const word = got && got.code !== 0 ? (got.late ? "slow" : reachWord(got.stdout)) : null, { left } = await this.stands(work);
       if (left === "half") return { is: "unsure", stands: { branch, said: "partly made" } };
       return word ? no(word, word === "signed_out" ? { at: "git" } : {}) : no("refused", { said: work.said(firstLine(e?.message)) });
@@ -59,7 +59,7 @@ export const OPEN_TREE = {
     // Its branch is checked out somewhere that isn't this workspace's to use.
     if (is === "whole" && !t.made && ![...mine, treePath(root, t.name, branch)].some((p) => same(real(p), real(at)))) return no("mac");
     if (is !== "whole") return no("refused", { said: work.said(is === "half" ? `git was stopped while it made ${at}, so files may be missing` : `${at} is there already, and isn't this branch's`) });
-    if (t.made && t.local && t.fetched) await differs(io, at, branch, { fetched: true, ff: true });
+    if (t.made && t.local && t.fetched) await differs(io, at, branch, { fetched: true, ff: true, remote });
     const its = ioOf(work), line = await setupOf(work, its, at, t.name);
     if (line) {
       let code = null;

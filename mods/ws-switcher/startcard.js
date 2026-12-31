@@ -17,11 +17,11 @@ import { specGate, skillOk, specLines, cardEndLine } from "./shapefacts.js";
 import { boardOf, expandPath, folderPath, split, field } from "./boardplan.js";
 import { overrideArgv, hasRun, taskBranch } from "./buildfacts.js";
 import { agentKey } from "./runonfacts.js";
+import { treeSlug } from "./pickfacts.js";
 import { cantBuild } from "./nobuildfacts.js";
 import { Held, nameLabel } from "./cardhold.js";
 
 const base = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-const slug = (s) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
 const label = (c) => c.charAt(0).toUpperCase() + c.slice(1).replace(/[-_]+/g, " ");
 // Today's date where you are (toISOString would give UTC's).
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -52,7 +52,7 @@ export function words(line) {
 // A task's branch, and its worktree's folder under the repo's (whichWorktree() has the whole path).
 export function treeName(task) {
   const branch = taskBranch(task); // buildfacts.js: the group's first message names the same branch
-  return { branch, dir: slug(branch) };
+  return { branch, dir: treeSlug(branch) };
 }
 
 export function cardStarter({ home, appHome, exec, readTextFile, writeTextFile, isThere, platform, launcher, knownAgents, presetsFor, specInfo, hold = async () => null, there = null, find = null }) {

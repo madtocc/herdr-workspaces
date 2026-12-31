@@ -9,6 +9,7 @@
 //                             names but v, what, ws, keys, phone, act, at, until and caps: { is, why }, or null: ask the judge.
 //                             One of the keys taken: { is: "no", why: "running", now }, and nothing starts
 //   longs.busy(key, phone id)   { what, step, since, act? } of what works on that, or null. act only to the phone whose press it is
+//   longs.after(ws, keys)       set by worker.js: one has ended, so what was read of these keys is from before. Asked before anybody is told
 //   longs.may(ws, place)        remotes.js: the checkout behind a place, or { why: "mac" }
 //
 // The keys are taken in this program's memory, for only this program starts jobs; at its start it finds those that live by their folders. One
@@ -36,6 +37,7 @@ export class Longs {
     Object.assign(this, { gate, does, remotes, dir: `${dir}/longs`, phones: dir, home, node, program, times: { until: UNTIL, tick: TICK, again: AGAIN, ...times }, keeps, log, kinds: new Map(), held: new Map(), looks: new Map(), stopped: false });
   }
   may(ws, place) { return this.remotes.may(ws, place); }
+  after(_ws, _keys) {}
   kind(what, its) {
     this.kinds.set(what, its);
     const end = (x) => readJson(`${this.at(x)}/end.json`) ?? {}, open = (e) => Object.fromEntries(Object.entries(e).filter(([k]) => !OURS.includes(k)));
@@ -132,6 +134,7 @@ export class Longs {
     this.looks.delete(o.dir);
     if (!x.going && x.state === "begun") { this.does.presses.settle(x); this.does.over(x); }
     this.owes(e, { ws: o.ws, dir: o.dir, entry: x });
+    try { this.after(o.ws, o.keys); } catch (err) { this.log("after a long step:", err?.name); }
     this.gate.nudge("code", o.ws);
   }
   // Once for each end, and again after a start: whoever owes something writes into end.json that it's done.

@@ -31,6 +31,7 @@ import { end, ghBin, lockOf, read, sleep, toolEnv } from "./tools.js";
 const KEPT = 64 * 1024, MOST = 8e6; // bytes of what one says that are kept, and that it may say
 const TICK = 250, SLEPT = 3000;     // a look that comes later than that: the Mac slept, and it doesn't count
 const LOCKED = 5000;                // ms that another git's lock is waited for
+const COLOURS = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g; // of a terminal. One in a key's middle would hide it
 const GO = 'IFS= read -r go && [ "$go" = go ] || exit 125; exec "$@" < /dev/null';
 
 export const JOBS = {
@@ -72,7 +73,7 @@ export class Work {
   // Someone else's words for a phone: one line of 300 characters. And the last 20 lines of what one said.
   said(text) { return clean(masked(this.homeless(text)), 300); }
   lines(text) { return this.homeless(text).split(/\r?\n/).map((l) => clean(masked(l), 300)).filter(Boolean).slice(-20); }
-  homeless(text) { return String(text ?? "").replaceAll(this.home, "~"); }
+  homeless(text) { return String(text ?? "").replace(COLOURS, "").replaceAll(this.home, "~"); }
 
   // One that only reads: { code, stdout, stderr }, in memory. It ends with this program.
   read(file, args, { cwd = this.phones, within } = {}) { return read(file, args, { env: this.env, cwd, within }); }

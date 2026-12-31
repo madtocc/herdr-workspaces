@@ -8,7 +8,7 @@ import { runPush, runPull } from "../mods/ws-switcher/sync.js";
 import { pushWhy, pullWhy } from "../mods/ws-switcher/syncfacts.js";
 import { readBranch, prPrompt, askDrafter } from "../mods/ws-switcher/prprompt.js";
 
-const top = fs.realpathSync(fs.mkdtempSync("/tmp/p7-words."));
+const top = fs.realpathSync(fs.mkdtempSync("/tmp/code-words."));
 after(() => fs.rmSync(top, { recursive: true, force: true }));
 fs.mkdirSync(`${top}/home`);
 fs.writeFileSync(`${top}/gitconfig`, "[user]\n\tname = Demo\n\temail = demo@example.com\n[init]\n\tdefaultBranch = main\n");

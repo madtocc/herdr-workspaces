@@ -42,7 +42,8 @@ const no = (why, more) => ({ is: "no", why, ...more });
 const later = (p, ms, or) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(r, ms, or); })]).finally(() => clearTimeout(t)); };
 
 // What Settings lists of a press holds no address and nothing that looks like a key, whoever put one into a task's title or a name.
-const ADDRESS = /\b(?:https?:\/\/|www\.)\S+|[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+/g;
+// A picture's name for sharp screens (logo, @2x and .png) is none.
+const ADDRESS = /\b(?:https?:\/\/|www\.)\S+|[^\s@<>]+@(?!\dx\.(?:png|jpe?g|gif|webp|avif)\b)[^\s@<>]+\.[^\s@<>]+/g;
 export const masked = (text) => redact(text).replace(ADDRESS, "•••"); // before it's cut: half of one isn't found any more
 const plain = (look) => ({ ...look, ...Object.fromEntries(["on", "item"].filter((k) => typeof look[k] === "string").map((k) => [k, masked(look[k])])) });
 
@@ -94,14 +95,14 @@ export class Does {
   over(x) { if (x && !x.tidied && !x.unkept && ["in", "no", "void"].includes(x.state)) try { x.tidied = true; this.kinds.get(x.what)?.over?.(x); } catch (e) { this.log("what a press left:", e?.code ?? e?.name); } }
 
   // As the phone hears it.
-  async says(x) {
+  async says(x, twice = false) {
     const running = (at) => ({ is: "running", step: x.how?.step ?? at?.step ?? "begins", since: x.how?.since ?? at?.since ?? x.at });
     if (!x.going && x.state === "begun") { this.presses.settle(x); this.over(x); }
     let r;
     if (x.going) r = running();
     else if (x.state === "begun") {
       const kind = this.kinds.get(x.what), said = kind.judge(x);
-      if (["in", "no", "never"].includes(said?.is) && !said.later) return this.says(x); // it ended since it was settled above
+      if (!twice && ["in", "no", "never"].includes(said?.is) && !said.later) return this.says(x, true); // it ended since it was settled above
       r = said?.later ? running(said) : { is: "unsure", ...(await kind.stands?.(x)) };
     }
     else if (x.state === "in") r = { is: "in", ...x.more, ...(await this.kinds.get(x.what).tells?.(x)) };

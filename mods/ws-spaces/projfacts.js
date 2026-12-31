@@ -3,6 +3,7 @@
 // group rules, a byte copy), so `node --test` can check it; main.js reads Herdr's live data and hands it in.
 
 import { groupName, withGroup, arrange, flatten, groupOf } from "./arrange.js";
+import { NAMES, quoted } from "./handfacts.js";
 
 const strip = (p) => (p.length > 1 ? String(p).replace(/[\\/]+$/, "") : String(p));
 const base = (p) => strip(p).split(/[\\/]/).pop();
@@ -776,9 +777,11 @@ export function pullWhy(stderr, { branch = "", upstream = "" } = {}) {
 }
 // Hand to agent after a refused Pull: what the agent is told.
 export function pullHandMessage({ name, path, branch, upstream, why }) {
+  const theirs = quoted(upstream);
   return [
-    `Pull ${upstream} into ${branch} in ${name} (${path}). Pull in the sidebar tried a fast-forward and git refused it, so nothing is changed yet: ${why}.`,
-    `Bring ${upstream} in: fetch, then merge it (or rebase onto it if this branch was never pushed), keeping what each side meant and any uncommitted work (don't reset, check out or delete it; stash only if you put it back).`,
+    `Pull ${theirs} into ${quoted(branch)} in ${name} (${path}). Pull in the sidebar tried a fast-forward and git refused it, so nothing is changed yet: ${why}.`,
+    NAMES,
+    `Bring ${theirs} in: fetch, then merge it (or rebase onto it if this branch was never pushed), keeping what each side meant and any uncommitted work (don't reset, check out or delete it; stash only if you put it back).`,
     "Resolve any conflicts and commit. Don't push.",
   ].join("\n");
 }

@@ -11,8 +11,8 @@ after(endAll);
 test("nobody is there: the board's agent would start, in the branch's worktree, with the window's words", async () => {
   const { look } = await there(), l = await look(["checks", "conflicts"]);
   assert.deepEqual([l.how, l.what, l.to, l.theirs, l.branch, l.start], ["start", ["checks", "conflicts"], { new: { who: "agent claude", name: "Claude Code" } }, true, "feat/cart", { place: l.place }]);
-  assert.match(l.text, /^\[Herdr\] Pull request #12 for feat\/cart .* needs you:\n- 1 check failed .*test/);
-  assert.match(l.text, /conflicts with main/);
+  assert.match(l.text, /^\[Herdr\] Pull request #12 for `feat\/cart` .* needs you:\n- 1 check failed .*:\n {2}- `test`\n/);
+  assert.match(l.text, /conflicts with `main`/);
   assert.match(l.text, /other people's text/);
   assert.match(l.seen, /^[0-9a-f]{64}$/);
   assert.equal((await look(["checks", "conflicts"])).seen, l.seen);
@@ -63,10 +63,10 @@ test("behind its base: with the window's words alone, beside checks in one text,
   const { look, w } = await there();
   w.git(w.shop, "commit", "-q", "--allow-empty", "-m", "more"); w.git(w.shop, "update-ref", "refs/remotes/origin/main", "HEAD");
   const l = await look(["behind"]);
-  assert.match(l.text, /is 1 commit behind main/); assert.ok(!l.text.includes(w.h), l.text);
+  assert.match(l.text, /is 1 commit behind `main`/); assert.ok(!l.text.includes(w.h), l.text);
   const two = await look(["checks", "behind"]);
   assert.deepEqual(two.what, ["checks", "behind"]);
-  assert.match(two.text, /check failed[\s\S]*- It is 1 commit behind main/);
+  assert.match(two.text, /check failed[\s\S]*- It is 1 commit behind `main`/);
   assert.deepEqual((await look(["conflicts", "behind"])).what, ["conflicts"]);
 });
 
@@ -94,10 +94,10 @@ test("a checkout's refused pull: both moved, then only a file in the way, then n
   fs.writeFileSync(`${cart}/cart.js`, "mine\n");
   let l = await look("pull");
   assert.deepEqual([l.how, l.what, l.dirty, l.theirs], ["start", ["pull"], 1, false]);
-  assert.match(l.text, /uncommitted changes[\s\S]*- cart\.js/);
+  assert.match(l.text, /uncommitted changes[\s\S]*- `cart\.js`/);
   git(cart, "commit", "-qam", "mine");
   l = await look("push");
-  assert.match(l.text, /Push in Changes was refused[\s\S]*Both have moved: 1 commit here, 1 on origin\/feat\/cart/);
+  assert.match(l.text, /Push in Changes was refused[\s\S]*Both have moved: 1 commit here, 1 on `origin\/feat\/cart`/);
   assert.ok(!l.text.includes(w.h));
 });
 
@@ -107,7 +107,7 @@ test("an update that conflicts names its files, and what isn't a trouble is refu
   fs.writeFileSync(`${shop}/cart.js`, "of main\n"); git(shop, "add", "."); git(shop, "commit", "-qm", "main's cart"); git(shop, "update-ref", "refs/remotes/origin/main", "HEAD");
   const l = await look(["update"]);
   assert.deepEqual(l.what, ["update"]);
-  assert.match(l.text, /^Merge origin\/main into feat\/cart[\s\S]*- cart\.js\n/);
+  assert.match(l.text, /^Merge `origin\/main` into `feat\/cart`[\s\S]*- `cart\.js`\n/);
   for (const bad of [[["pull", "push"]], [["checks"]], [[]], [["pull"], { place: "nowhere" }]]) assert.ok((await look(...bad)).error, JSON.stringify(bad));
 });
 

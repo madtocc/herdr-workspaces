@@ -2,7 +2,7 @@
 // window writes too (handbook.js), and by who is at work there without one.
 //
 //   await trouble.hand(ws, phone, { pr, at, card })   Hand { who, kinds, session?, state, since, from }, or null: nobody has it
-//     pr: "<host>/<owner>/<name>#<n>" (prs.js itemOf). at: the folder of the checkout that its branch lies in, or that's looked at. card: the card's
+//     pr: "<host>/<owner>/<name>#<n>", or a list of what it's called (prs.js itemsOf). at: the folder of the checkout that its branch lies in, or that's looked at. card: the card's
 //     number, when one names it. Each may be missing. Throws when the records can't be read: then nobody can say that nobody has it.
 //
 //   trouble_look { ws, of: { repo, number } | { place }, what: [kinds] }   what would be handed over, in which words, and who would get it
@@ -12,7 +12,8 @@
 //
 //   trouble_hand { ws, act, of, what, seen }   types those words into the agent that was shown as free, once or not at all (does.js)
 //     The record is taken first; then it's looked at once more that all is as it was shown, and only then it's typed, with every check that a message of a
-//     phone has. Not typed: the record goes. Whether it went in can't be told: the record stays, so nobody else is started for it.
+//     phone has. Not typed: the record goes. Typed and not sent, so it stands in the agent's line (tell.js): { is: "no", why: "stands", session }, the record goes too, and a
+//     second press types nothing on top. Whether it went in can't be told: the record stays, so nobody else is started for it.
 //
 //   tree_open { ws, repo, number, act }   a worktree for a pull request's branch that's checked out nowhere here, a long step (treeopen.js): { is: "in", place }
 //
@@ -27,7 +28,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { tildeOf } from "../buildfacts.js";
 import { Handbook, KINDS, gitKey, kindsOf, oldHands, sameHand, sessionOf, standing } from "../handbook.js";
-import { agentHere, defaultAgent, handMessage, pendingAgent, prHandMessage } from "../handfacts.js";
+import { agentHere, defaultAgent, handMessage, pendingAgent, prHandMessage, quoted } from "../handfacts.js";
 import { facts } from "../prfacts.js";
 import { handText, plainBranch } from "../prhandfacts.js";
 import { PAGE_QUERY, asView, pullOf } from "../prreadfacts.js";
@@ -43,16 +44,17 @@ import { onlyShell, passing } from "./engine.js";
 import { same } from "./fence.js";
 import * as boxed from "./git.js";
 import { no as stop } from "./homes.js";
-import { itemOf } from "./prs.js";
+import { itemsOf } from "./prs.js";
 import { Look } from "./starts.js";
-import { message } from "./tell.js";
+import { NAMES } from "./sessions.js";
+import { lineNow, message, only } from "./tell.js";
 import { OPEN_TREE } from "./treeopen.js";
 
 const LOOK = 12000, FILES = 6000; // ms: GitHub's part of a look, and the files not committed
 const OF_PULL = KINDS.slice(0, 4), OF_PLACE = KINDS.slice(4), SEVERAL = 200;
 const HEX = /^[0-9a-f]{40,64}$/;
 const KEPT = 3600000; // ms a phone's record that's over still lies there
-const EACH = 5000, OTHER = 10000; // ms between two looks at what starts left, and how long a press that isn't known here may be another program's, which is just ending
+const MINUTE = 60000, EACH = 5000, OTHER = 10000; // ms between two looks at what starts left, and how long a press that isn't known here may be another program's, which is just ending
 const no = (why, more) => ({ is: "no", why, ...more });
 const appOf = (t) => t.status?.app || t.coder || null;
 
@@ -87,13 +89,13 @@ export function conflictsIn(out) {
 export class Trouble {
   // pulls, remotes: prs.js and remotes.js. starts: starts.js, whose presets and agents a new one is picked from. picks(who, name): the board's rule for that. does, lives, start, longs, trees: does.js, live.js, start.js, longs.js and trees.js.
   constructor({ reads, home, pulls = null, remotes = null, starts = null, picks = () => ({ pick: null }), does = null, lives = null, start = null, longs = null, trees = null, git = boxed, io = IO, now = Date.now, log = () => {} }) {
-    Object.assign(this, { reads, home, pulls, remotes, starts, picks, does, lives, start, longs, trees, git, now, log, left: true, looked: 0, book: new Handbook(io, home), reading: null });
+    Object.assign(this, { reads, home, pulls, remotes, starts, picks, does, lives, start, longs, trees, git, now, log, left: true, looked: 0, book: new Handbook(io, home), reading: null, stood: new Map() });
     if (pulls) reads.gate.add("trouble_look", "one", (phone, args, _line, [def]) => (def.error ? reads.files.broken(def) : this.look(phone, def, args)));
     if (!does) return;
     does.kind("hand-over", { judge: (x) => this.judge(x), tells: (x) => this.tells(x) });
     reads.gate.add("trouble_hand", "one", (phone, args, _line, [def]) => (def.error ? reads.files.broken(def) : this.press(phone, def, args)), null, false, null, true);
     if (!longs) return;
-    longs.kind("tree-open", { ...OPEN_TREE, tells: (end, x) => this.placed(end, x), ended: (_end, { ws }) => this.trees?.anew(ws) });
+    longs.kind("tree-open", { ...OPEN_TREE, tells: (end, x) => this.placed(end, x), ended: (_end, { ws, entry }) => { this.trees?.anew(ws); return this.made(entry); } });
     reads.gate.add("tree_open", "one", (phone, args, _line, [def]) => (def.error ? reads.files.broken(def) : this.opens(phone, def, args)), null, false, null, true);
   }
 
@@ -140,7 +142,7 @@ export class Trouble {
     if (is) this.book.drop(rec).catch(() => {});
     return is;
   }
-  keysOf({ pr, at }) { return [pr && `pr:${String(pr).toLowerCase()}`, at && gitKey(real(at))].filter(Boolean); }
+  keysOf({ pr, at }) { return [...[pr].flat().filter(Boolean).map((x) => `pr:${String(x).toLowerCase()}`), at && gitKey(real(at))].filter(Boolean); }
 
   // { rec?, t?, state }: who has it, or null. t: the engine's terminal. but: a record that doesn't count, for whoever has taken it.
   async holder(ws, about, but = null) {
@@ -156,9 +158,10 @@ export class Trouble {
   }
   // As a phone hears it.
   said(h) {
-    const { gate, sessions } = this.reads, { rec, t, state } = h, may = Boolean(t && gate.may(t.id, t.made)), on = gate.look().on.some((d) => d.id === rec?.ws);
+    const { gate, sessions } = this.reads, { rec, t, state } = h, agent = NAMES[rec?.agent] ?? rec?.agent, may = Boolean(t && gate.may(t.id, t.made)), on = gate.look().on.some((d) => d.id === rec?.ws);
+    if (rec && !may && !on) return { who: "an agent", state }; // of a workspace that's off nothing more is said
     // One that has no session yet is known by its workspace alone.
-    const who = may ? sessions.named(t.id)?.name ?? rec?.agent : !t && on ? rec?.agent : null;
+    const who = may ? sessions.named(t.id)?.name ?? agent : !t && on ? agent : null;
     return { who: who || "an agent", kinds: rec?.kinds ?? [], ...(may && { session: t.id }), state, since: rec ? rec.since ?? rec.at : t.at ?? t.made, from: rec?.by === "phone" ? "phone" : "mac" };
   }
   async hand(ws, _phone, about) {
@@ -191,11 +194,12 @@ export class Trouble {
   async goes(def, it, but = null) {
     const { gate, sessions } = this.reads, may = (t) => Boolean(t && gate.may(t.id, t.made)), called = (t) => sessions.named(t.id)?.name ?? "an agent", h = await this.holder(def.id, it.about, but);
     if (h) return { how: "has", h, ...(may(h.t) && { to: { session: h.t.id, name: called(h.t), free: false } }) };
+    // Its branch is in a stranger's repo, and one of that name here is another one: before anybody is told, started or given a worktree.
+    if (it.fork) return { how: "none", why: "fork" };
     // Who is there isn't known: nobody is told, and nobody is started beside one that may be there.
     if (!this.sessions()) return { how: "none", why: "engine" };
     const own = it.about.card ? this.agentOf(def.id, it.about.card) : null, free = [own?.state ? own : null, it.about.at ? this.agentsAt(it.about.at).free : null].find((a) => a && may(a.t));
     if (free) return { how: "tell", t: free.t, to: { session: free.t.id, name: called(free.t), free: true } };
-    if (it.fork) return { how: "none", why: "fork" };
     const to = { new: await this.newOne(def) };
     return it.place ? { how: "start", to } : { how: "tree", to, ...((await this.setupWaits(def, it)) && { setup: "waits" }) };
   }
@@ -228,25 +232,26 @@ export class Trouble {
     if (r.trouble) return { answer: { trouble: r.trouble } };
     if (r.gone) return { answer: { state: "gone" } };
     // prfacts.js wants the names of reviews' authors and how they ended; what they wrote goes no further than here.
-    const { node } = r, p = pullOf(node), f = facts({ ...JSON.parse(asView(node)), reviews: (node.reviews?.nodes ?? []).map(({ body: _, ...x }, i) => ({ ...x, id: i + 1 })) }), full = r.repo.nameWithOwner, item = itemOf(repo, number);
-    const { place, card } = await this.pulls.beside(ws, null, cards, repo, { number, branch: p.ref, fork: p.fork }), may = place ? await this.remotes.may(ws, place) : null, at = may?.place?.at, head = plainBranch(node.headRefName) ?? p.branch, base = plainBranch(node.baseRefName), ref = base && `${repo.remote}/${base}`;
+    const { node } = r, p = pullOf(node), f = facts({ ...JSON.parse(asView(node)), reviews: (node.reviews?.nodes ?? []).map(({ body: _, ...x }, i) => ({ ...x, id: i + 1 })) }), full = r.repo.nameWithOwner, items = itemsOf(repo, number, node.url);
+    const { place, card } = await this.pulls.beside(ws, null, cards, repo, { number, branch: p.ref, fork: p.fork, full }), may = place ? await this.remotes.may(ws, place) : null, at = may?.place?.at, head = plainBranch(node.headRefName), base = plainBranch(node.baseRefName), ref = base && `${repo.remote}/${base}`;
     const lacks = at && ref ? Number(await this.word(may.repo, ["rev-list", "--count", `HEAD..refs/remotes/${ref}`])) || 0 : 0;
     const is = { checks: f.checks.failed.length > 0, changes: f.decision === "CHANGES_REQUESTED", conflicts: f.mergeable === false, behind: Boolean(ref) && (lacks > 0 || f.merge === "BEHIND") };
     // What brings the base in for a conflict brings it in for being behind too.
     const left = p.state === "open" ? kindsOf(what).filter((k) => is[k]) : [], kinds = left.includes("conflicts") ? left.filter((k) => k !== "behind") : left, some = (k) => kinds.includes(k);
-    const it = { key: `pr:${item}`, what: kinds, about: { pr: item, at, card: card?.id }, place, branch: p.branch, head: p.head, fork: p.fork, number, card: card?.id, on: `${repo.name} #${number} · ${p.branch}`, theirs: some("checks") || some("changes") || node.author?.login !== r.login, dirty: 0, text: "", ...(may?.why && { no: may.why }) };
+    const it = { key: `pr:${items[0]}`, what: kinds, about: { pr: items, at, card: card?.id }, place, branch: p.branch, head: p.head, fork: p.fork, number, card: card?.id, on: `${repo.name} #${number} · ${p.branch}`, theirs: some("checks") || some("changes") || node.author?.login !== r.login, dirty: 0, text: "", ...(may?.why && { no: may.why }) };
     if (!kinds.length || it.no) return it;
     const main = repo.places.find((x) => x.kind !== "tree"), open = at ? await this.open(ws, place) : { n: 0, files: [] };
     it.main = may?.repo ?? (main ? (await this.remotes.may(ws, main.key)).repo : null) ?? null;
-    if (!it.main && !p.fork) it.no = "mac";
+    // A branch that a shell would act on is in no text.
+    if (!p.fork && (!it.main || !head || !base)) { it.no = "mac"; return it; }
     it.dirty = open?.n ?? 0;
-    const behind = some("behind") ? { ref, base, n: lacks } : null;
-    if (kinds.length === 1 && behind) it.text = prHandMessage({ ref, base, branch: head, path: at ? tildeOf(at, this.home) : "", number, url: f.url, behind: lacks, dirty: open && open.files });
+    const { remote } = repo, behind = some("behind") ? { ref, base, n: lacks } : null;
+    if (kinds.length === 1 && behind && !p.fork) it.text = prHandMessage({ ref, base, branch: head, path: at ? tildeOf(at, this.home) : "", number, url: f.url, behind: lacks, dirty: open && open.files, remote });
     else {
       // Another trouble it has isn't in the text either: what's handed over is what was picked.
       const only = { ...f, checks: some("checks") ? f.checks : { ...f.checks, failed: [] }, mergeable: some("conflicts") ? false : true, decision: some("changes") ? f.decision : "" };
       const differs = Boolean(at && HEX.test(p.head) && (await this.run(may.repo, ["merge-base", "--is-ancestor", p.head, "HEAD"])).code !== 0);
-      it.text = handText({ id: card?.id ?? head, repo: full, f: only, branch: head, dirty: open?.files ?? [], differs, behind });
+      it.text = handText({ id: card?.id ?? quoted(head ?? p.branch), repo: full, f: only, branch: head, dirty: open?.files ?? [], differs, behind, remote });
     }
     return it;
   }
@@ -276,10 +281,10 @@ export class Trouble {
     }
     return Object.assign(it, { what: [kind], text: pullHandMessage({ kind: kind === "push" ? "push-failed" : "pull-failed", why: ahead ? "diverged" : "dirty", branch, upstream, files: files.slice(0, SEVERAL), ignored, ahead, behind }, path) });
   }
-  // The open pull request of a checkout's branch, as prs.js itemOf(), or undefined: whoever has that one is at work here.
+  // The open pull request of a checkout's branch, as prs.js itemsOf(), or undefined: whoever has that one is at work here.
   async prOf(phone, def, place, branch) {
     const { repos } = await this.pulls.list(phone, def, {}).catch(() => ({ repos: [] }));
-    for (const r of repos) { const row = r.rows.find((x) => x.place === place && x.branch === branch); if (row) return itemOf(await this.remotes.find(def.id, r.repo), row.number); }
+    for (const r of repos) { const row = r.rows.find((x) => x.place === place && x.branch === branch); if (row) return itemsOf(await this.remotes.find(def.id, r.repo), row.number, r.full); }
   }
   // --- to the agent that's there ---
 
@@ -309,18 +314,23 @@ export class Trouble {
   // whom it was shown to go to.
   async takes(rec, def, it, fits) {
     const got = await this.book.take(rec, (had) => standing(had, this.sessions(), this.now()) === null);
-    if (!got.ok) return got.rec ? no("taken", { hand: this.said({ rec: got.rec, t: sessionOf(got.rec, this.sessions()) ? this.reads.engine.terminals.get(String(got.rec.terminal)) : null, state: standing(got.rec, this.sessions(), this.now()) ?? "told" }) }) : no("write");
+    if (!got.ok) return this.whose(got.rec);
     let now;
     try { now = await this.goes(def, it, rec); } catch (e) { await this.book.drop(rec); throw e; }
     if (fits(now)) return null;
     await this.book.drop(rec);
     return this.other(it, now);
   }
+  // The record is somebody else's (null: it couldn't be written).
+  whose(rec) {
+    const sessions = this.sessions();
+    return rec ? no("taken", { hand: this.said({ rec, t: sessionOf(rec, sessions) ? this.reads.engine.terminals.get(String(rec.terminal)) : null, state: standing(rec, sessions, this.now()) ?? "told" }) }) : no("write");
+  }
   // It goes to somebody else than was shown.
   other(it, now) { return now.how === "has" ? no("taken", { hand: this.said(now.h) }) : no("changed", { now: this.says(it, now) }); }
   // { is: "in" }, a no while nothing was typed, or null: that can't be told.
   async types(run, phone, def, it, as, rec) {
-    const { reads, lives } = this, line = new Quiet(), a = { session: as.id, made: as.made }, busy = no("busy");
+    const { reads, lives } = this, line = new Quiet(), a = { session: as.id, made: as.made }, busy = no("busy"), stands = no("stands", { session: as.id }), text = plain(it.text), key = `${as.id} ${as.made}`;
     try {
       const said = await reads.borrow(() => lives.place(`${as.id} ${as.made}`, a, async () => {
         let seen;
@@ -331,11 +341,14 @@ export class Trouble {
           const now = await this.goes(def, it, rec);
           if (now.how !== "tell" || !this.sameAs(now.t, as)) return this.other(it, now);
           run.begin({ look: { what: "hand-over", on: it.on, how: it.what.join("+") }, by: { key: it.key, session: as.id, made: as.made, turn: as.turn, since: this.now() } });
-          return message(v, { mark: seen.mark, text: plain(it.text), alone: true }, { done: () => lives.places.get(a)?.() });
+          const r = await message(v, { mark: seen.mark, text, alone: true }, { done: () => lives.places.get(a)?.() });
+          // It may be what an earlier press left there: then that's still so.
+          return r.is === "not-in" && r.why === "line-full" && this.stood.has(key) && only(await lineNow(v), this.stood.get(key)) ? stands : r;
         });
       }));
       if (said.is === "in") this.went(run.entry, phone, as, it.text);
-      return said.is === "in" || said.is === "no" ? said : said.is === "not-in" || said.is === "stands" ? busy : null;
+      if (said.is === "stands") this.stood.set(key, text); else if (said.is !== "no") this.stood.delete(key);
+      return said.is === "in" || said.is === "no" ? said : said.is === "stands" ? stands : said.is === "not-in" ? busy : null;
     } finally { line.close(); }
   }
   // The chat has it as the person's own.
@@ -357,6 +370,7 @@ export class Trouble {
   }
   // --- a worktree for one whose branch is checked out nowhere here ---
 
+  // While it's made it's taken, as by an agent that is starting: so the window neither runs the setup script there a second time nor starts one beside it.
   opens(phone, def, { act, repo: key, number }) {
     const ws = def.id;
     return this.does.once({ phone, ws, what: "tree-open", act, asked: [key, number] }, async (run) => {
@@ -367,10 +381,28 @@ export class Trouble {
       if (p.fork) return no("fork");
       const has = repo.places.find((x) => x.branch === branch), lead = repo.places.find((x) => x.kind !== "tree"), main = lead ? (await this.remotes.may(ws, lead.key)).repo : null;
       if (!main || !branch) return has ? { is: "in", place: has.key } : no("mac");
-      const root = rootFrom(await fs.promises.readFile(`${this.starts.appHome}/settings.json`, "utf8").catch(() => null), this.home), job = { main: main.top, git: main.common, branch, root, mine: repo.places.map((x) => x.at) }, keys = OPEN_TREE.keys(job);
-      if (has && !keys.some((k) => this.longs.busy(k))) return { is: "in", place: has.key }; // while its script runs it isn't ready
-      return this.longs.go(run, { ws, keys, job, look: { what: "tree-open", ws, on: `${repo.name} · ${branch}`.slice(0, 120) } });
+      const root = rootFrom(await fs.promises.readFile(`${this.starts.appHome}/settings.json`, "utf8").catch(() => null), this.home), job = { main: main.top, git: main.common, remote: repo.remote, branch, root, mine: repo.places.map((x) => x.at) }, keys = OPEN_TREE.keys(job), busy = keys.some((k) => this.longs.busy(k));
+      if (has && !busy) return { is: "in", place: has.key }; // while its script runs it isn't ready
+      const items = itemsOf(repo, n, r.node.url), rec = { ...this.record(run.entry, def, { key: `pr:${items[0]}`, what: [], number: n }), state: "starting", agent: "an agent" }, not = busy ? null : await this.keeps(rec, ws, repo, { number: n, branch, full: r.repo.nameWithOwner }, items);
+      if (not) return not;
+      try { return await this.longs.go(run, { ws, keys, job, by: { hand: rec.key }, look: { what: "tree-open", ws, on: `${repo.name} · ${branch}`.slice(0, 120) } }); } finally { if (!busy) await this.notes(() => this.book.drop(rec)); }
     });
+  }
+  // Takes the record for that: null, or whose it is.
+  async keeps(rec, ws, repo, its, items) {
+    const { card } = await this.pulls.beside(ws, null, await this.pulls.cards(ws), repo, its), about = { pr: items, card: card?.id }, had = await this.holder(ws, about);
+    if (had) return no("taken", { hand: this.said(had) });
+    const got = await this.book.take(rec, (old) => standing(old, this.sessions(), this.now()) === null);
+    if (!got.ok) return this.whose(got.rec);
+    this.left = true;
+    const late = await this.holder(ws, about, rec);
+    if (late) await this.book.drop(rec);
+    return late && no("taken", { hand: this.said(late) });
+  }
+  // One that was cut off and has its end by now gives it back.
+  async made({ act, by }) {
+    const rec = by?.hand ? (await this.book.of(by.hand))?.rec : null;
+    if (rec?.act === act) await this.book.drop(rec);
   }
   // The place of the one that was made, once the workspace's folders have it.
   async placed({ facts: { at, git } = {} }, { ws }) {
@@ -417,6 +449,12 @@ export class Trouble {
     this.left = false;
     for (const { rec } of await this.book.all()) {
       if (rec.by !== "phone" || rec.state !== "starting") continue;
+      const made = [...all.values()].find((x) => x.what === "tree-open" && x.act === rec.act && x.ws === rec.ws);
+      if (made && (made.going || made.state === "begun")) {
+        this.left = true;
+        if (this.now() - rec.since >= MINUTE) await this.notes(() => this.book.set(rec, { since: this.now() })); // it may take longer than a start may
+        continue;
+      }
       const x = [...all.values()].find((x) => x.what === "start" && x.act === rec.act && x.ws === rec.ws), t = x && this.start.terminal(x);
       if (x?.going || (!x && Math.abs(this.now() - rec.at) < OTHER)) this.left = true;
       else if (!x || ["no", "void"].includes(x.state)) await this.over(rec, true);

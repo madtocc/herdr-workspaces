@@ -1,7 +1,7 @@
 // sync.js: the git runs behind ↑N ↓N, Push and Pull in Changes, for one checkout: where = { root, on }, exec Herdr's
 // (or a test's). They run where the checkout is, `on` its machine, as Commit does. What they mean is syncfacts.js.
 
-import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushWhy, pushedNote, DEFAULT_ARGS, defaultOf, tookTooLong, pullsElsewhere, elsewhereWhy, askFirst, underAny, overwritten, pullArgs, pullWhy, pulledNote, refsBusy } from "./syncfacts.js";
+import { GIT_SH, SYNC_TIMEOUT, FETCH_TIMEOUT, refsArgs, parseRefs, unpushedBy, pushCommitArgs, pushWhy, pushedNote, DEFAULT_ARGS, defaultOf, tookTooLong, pullsElsewhere, elsewhereWhy, askFirst, underAny, overwritten, pullArgs, pullWhy, pulledNote, refsBusy } from "./syncfacts.js";
 import { pushArgs } from "./prcreatefacts.js";
 
 // Reads write nothing under .git (main.js READ).
@@ -43,9 +43,10 @@ export const runFetch = (exec, where) => reach(exec, where, ["fetch", "--quiet",
 // origin is asked which one that is, and { kind: "push-ask" } comes back, nothing pushed, when it's this one or nobody
 // can tell (known: origin named it). Answers the note: { kind, text, tone, head }, how many commits went (n), a refusal's word (pushWhy's, "branch",
 // "diverged"), with runPull's hand-over facts where Pull can't help.
-export async function runPush(exec, where, branch, asked = false) {
+// commit: only this one goes up, and only while it's still where the branch is, looked at when origin has answered; else the word is "changed".
+export async function runPush(exec, where, branch, asked = false, commit = null) {
   const failed = (text, head = null, word = "refused") => ({ kind: "push-failed", word, text, tone: null, head });
-  const args = pushArgs(branch);
+  const args = pushArgs(branch) && (commit ? pushCommitArgs(branch, commit) : pushArgs(branch));
   if (!args) return failed(`“${branch}” can't be pushed from here.`, null, "branch");
   const before = await readSync(exec, where, true);
   if (before && before.branch !== branch) return failed(`${branch} isn't checked out here any more, so nothing was pushed.`, null, "branch");
@@ -58,7 +59,13 @@ export async function runPush(exec, where, branch, asked = false) {
     const name = defaultOf(d.out);
     if (name ? name === branch : !before?.sure) return { kind: "push-ask", text: askFirst(branch, Boolean(name)), known: Boolean(name), tone: "quiet", head: before?.head ?? null };
   }
+  if (commit) {
+    const on = await exec("git", [...READ, "for-each-ref", "--format=%(HEAD) %(objectname)", `refs/heads/${branch}`], { cwd: where.root, on: where.on, timeout: 15000 }).catch(() => null);
+    if (on?.stdout?.trim() !== `* ${commit}`) return failed(`${branch} has moved on, so nothing was pushed.`, null, "changed");
+  }
   const r = await reach(exec, where, args, SYNC_TIMEOUT);
+  // A push of a commit can't make the branch track origin's, as pushArgs does.
+  if (r.ok && commit && before?.upstream !== `origin/${branch}`) await reach(exec, where, ["branch", `--set-upstream-to=refs/remotes/origin/${branch}`, branch], 15000);
   if (r.ok) return { kind: "pushed", n: before?.unpushed ?? 0, text: pushedNote(before?.unpushed ?? 0, branch), tone: "quiet", head: before?.head ?? null };
   const why = pushWhy(r.out, { branch });
   // A refused push doesn't bring origin's commits in sight: fetched, so ↓N says how many.

@@ -11,6 +11,7 @@
 
 import crypto from "node:crypto";
 import path from "node:path";
+import { prKeys } from "../handbook.js";
 import { METHODS, clean, mergeLabel, pickMethod, prRef, unpushedArgs } from "../mergefacts.js";
 import { LOOK_QUERY, PAGE_QUERY, lastOf, linkOf, listOf, listQuery, pageOf, pullOf, repoOf, reviewOf, whyNot } from "../prreadfacts.js";
 import { prRef as cardRef, prUnits } from "../slicetable.js";
@@ -19,10 +20,10 @@ import { no } from "./homes.js";
 import { partOf, takeApart } from "./patch.js";
 import { PrRead } from "./prread.js";
 
-const AGAIN = 10000, FRESH = 3000;           // ms within which a next call gets what's there; when somebody pulled the list down
+const AGAIN = 10000, FRESH = 5000;           // ms within which a next call gets what's there; when somebody pulled the list down or pressed Check again
 const OLD = 60000;                           // ms from which on an answer waits for a new one
 const OLD_WAITS = 4000, NEW_WAITS = 4500;    // ms it waits for it, with an old one there and without
-const EACH = 60000, RUNS = 15000, SELDOM = 300000; // ms between two readings of what's followed; while checks run; when little is left of GitHub's limit
+const EACH = 60000, RUNS = 15000, SELDOM = 300000; // ms between two readings of what's followed; while checks run or GitHub can't be reached; when little is left of GitHub's limit
 const LOOK = 12000, HERE = 6000, BESIDE = 300; // ms: GitHub's part of a look, this computer's part, and what a page waits for its card
 const PAGES = 40, FILES = 20, REPOS = 20;    // pages and lists of files that are kept; repos in one question
 const PATCHES = 20000;
@@ -31,7 +32,10 @@ const low = (s) => String(s ?? "").toLowerCase();
 const later = (ms, v = null) => { let t; const p = new Promise((r) => { t = setTimeout(r, Math.max(0, ms), v); }); p.end = () => clearTimeout(t); return p; };
 const within = async (job, ms, v = null) => { const t = later(ms, v); try { return await Promise.race([job, t]); } finally { t.end(); } };
 export const itemOf = ({ host, repo }, number) => low(`${host}/${repo}#${number}`);
+// All it's called by whoever has it in hand (handbook.js prKeys), without their "pr:". now: its address as GitHub gives it, or the repo's name there.
+export const itemsOf = ({ host, repo }, number, now) => prKeys(!now || /^https?:/.test(now) ? now : `https://${host}/${now}/pull/${number}`, { host, repo, number }).map((k) => k.slice(3));
 const seenOf = (facts) => crypto.createHash("sha256").update(JSON.stringify(facts)).digest("hex");
+const away = (e) => ["offline", "slow"].includes(e.trouble?.why);
 const LETTERS = { added: "A", removed: "D", renamed: "R", copied: "A" };
 
 export class Pulls {
@@ -76,7 +80,7 @@ export class Pulls {
   // What there is of it by the time an answer has to go. began: when the call came. Whether a new one is still on its way.
   async have(e, ws, fn, tell, { began, fresh = false, stale = false }) {
     const { times: t } = this, now = this.now();
-    if (stale || now - e.tried >= (fresh ? t.fresh : t.again) || now < e.tried) this.reads1(e, fn, tell);
+    if ((stale && !e.trouble) || now - e.tried >= (fresh ? t.fresh : t.again) || now < e.tried) this.reads1(e, fn, tell);
     if (!e.job || (e.value && !stale && !fresh && now - e.at < t.old)) return false;
     await within(e.job, began + (e.value ? t.oldWaits : t.newWaits) - this.now());
     if (e.job) e.owed.add(ws);
@@ -110,7 +114,7 @@ export class Pulls {
     const shown = its.filter((r) => r.remote !== "upstream" || its.some((o) => o.remote === "origin" && o.host === r.host && now[o.key].parent === low(r.repo)));
     const cards = shown.some((r) => now[r.key].rows.length) ? await within(this.cards(ws), BESIDE, []) : [];
     return { at: e.value ? e.at : this.now(), ...(reading && { reading }), ...(e.trouble && { trouble: e.trouble }),
-      repos: await Promise.all(shown.map(async (r) => { const { full, trouble, rows, more } = now[r.key]; return { repo: r.key, name: r.name, full: full ?? r.repo, ...linkOf(`https://${r.host}/${full ?? r.repo}/pulls`, r.host), ...(trouble && { trouble }), ...(more && { more }), rows: await Promise.all(rows.map(async (row) => ({ ...row, ...(await this.beside(ws, phone, cards, r, row)) }))) }; })) };
+      repos: await Promise.all(shown.map(async (r) => { const { full, trouble, rows, more } = now[r.key]; return { repo: r.key, name: r.name, full: full ?? r.repo, ...linkOf(`https://${r.host}/${full ?? r.repo}/pulls`, r.host), ...(trouble && { trouble }), ...(more && { more }), rows: await Promise.all(rows.map(async (row) => ({ ...row, ...(await this.beside(ws, phone, cards, r, { ...row, full })) }))) }; })) };
   }
 
   // --- one page ---
@@ -176,8 +180,8 @@ export class Pulls {
       if (l.pr?.item) pages.set(l.pr.item, l.pr);
     }
     if (!this.lines.size) { clearInterval(this.timer); this.timer = null; return; }
-    for (const ws of lists) { const e = this.lists.get(ws); if (e && due(e, t.each)) this.reads1(e, () => this.readList(ws), this.tellList(ws)); }
-    for (const [item, { ws, repo, number }] of pages) { const e = this.pages.get(item); if (e && due(e, e.value?.runs ? t.runs : t.each)) this.reads1(e, async () => this.readPage(await this.remotes.find(ws, repo), number), this.tellPage(item)); }
+    for (const ws of lists) { const e = this.lists.get(ws); if (e && due(e, away(e) ? t.runs : t.each)) this.reads1(e, () => this.readList(ws), this.tellList(ws)); }
+    for (const [item, { ws, repo, number }] of pages) { const e = this.pages.get(item); if (e && due(e, e.value?.runs || away(e) ? t.runs : t.each)) this.reads1(e, async () => this.readPage(await this.remotes.find(ws, repo), number), this.tellPage(item)); }
   }
 
   // --- what this computer has of it ---
@@ -194,11 +198,11 @@ export class Pulls {
   }
   // place: the worktree of this workspace that has its branch. card: the first that names it by its link, its number or its branch. hand: who has
   // it in hand, while it's open; left out when that can't be read in time.
-  async beside(ws, phone, cards, repo, { number, branch, fork, state }) {
-    const at = fork ? null : repo.places.find((p) => p.branch === branch), names = repo.places.map((p) => low(path.basename(p.at))), link = low(`${repo.repo}#${number}`);
+  async beside(ws, phone, cards, repo, { number, branch, fork, state, full }) {
+    const at = fork ? null : repo.places.find((p) => p.branch === branch), names = repo.places.map((p) => low(path.basename(p.at))), links = [repo.repo, full].map((r) => low(`${r}#${number}`));
     const here = (c, u) => names.includes(low(u.repo ?? c.folder)) || (c.tree && repo.places.some((p) => p.at === c.tree));
-    const its = (c) => c.units.some((u) => { const r = cardRef(u.pr); return r.startsWith("#") ? r === `#${number}` && here(c, u) : r ? r === link && (prRef(u.pr)?.host ?? repo.host) === repo.host : !fork && low(u.branch) === low(branch) && here(c, u); }), card = cards.find(its);
-    const hand = state !== "open" ? null : await within(Promise.resolve().then(() => this.hand(ws, phone, { pr: itemOf(repo, number), ...(at && { at: at.at }), ...(card && { card: card.id }) })).catch((e) => { this.log("who has a pull request in hand:", e?.name); return null; }), BESIDE);
+    const its = (c) => c.units.some((u) => { const r = cardRef(u.pr); return r.startsWith("#") ? r === `#${number}` && here(c, u) : r ? links.includes(r) && (prRef(u.pr)?.host ?? repo.host) === repo.host : !fork && low(u.branch) === low(branch) && here(c, u); }), card = cards.find(its);
+    const hand = state !== "open" ? null : await within(Promise.resolve().then(() => this.hand(ws, phone, { pr: itemsOf(repo, number, full), ...(at && { at: at.at }), ...(card && { card: card.id }) })).catch((e) => { this.log("who has a pull request in hand:", e?.name); return null; }), BESIDE);
     return { ...(at && { place: at.key }), ...(card && { card: { id: card.id, title: card.title } }), ...(hand && { hand }) };
   }
   // What of its branch isn't in it yet, from the worktree here: null when none of this workspace has it. What couldn't be found out is left out, with unsure.

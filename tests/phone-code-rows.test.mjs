@@ -12,7 +12,7 @@ const S = "Shop · feat/cart", P = "Shop #12 · feat/cart";
 const ROWS = [
   ["pr-merge", P, "squash", `Merged ${P} (squash)`], ["pr-merge", P, "queue", `Put ${P} into the merge queue`], ["pr-ready", P, undefined, `Marked ${P} ready`],
   ["pr-open", S, "draft", `Opened a draft pull request: ${S}`], ["pr-open", S, "ready", `Opened a pull request: ${S}`], ["pr-text", S, undefined, `Had a pull request's text written: ${S}`],
-  ["commit", S, "4 files", `Committed 4 files in ${S}`], ["push", S, undefined, `Pushed ${S}`], ["pull", S, undefined, `Pulled ${S}`],
+  ["commit", S, "4 files", `Committed 4 files in ${S}`], ["commit", S, "1 file", `Committed 1 file in ${S}`], ["push", S, undefined, `Pushed ${S}`], ["pull", S, undefined, `Pulled ${S}`],
   ["tree-open", S, undefined, `Made a worktree: ${S}`], ["tree-update", S, undefined, `Updated the worktree ${S}`], ["tree-remove", S, "lost", `Removed the worktree ${S}, with what was unsaved`],
   ["hand-over", P, "checks+conflicts", `Handed failing checks and conflicts of ${P} to an agent`],
   ["file", `${S}: docs/plan.md`, "save", `Changed docs/plan.md in ${S}`], ["file", `${S}: docs/plan.md`, "back", `Put docs/plan.md in ${S} back`], ["file", `${S}: AGENTS.md`, "save-steers", `Changed AGENTS.md in ${S}, which agents follow`],
@@ -20,7 +20,7 @@ const ROWS = [
   ["button", "Web", "start", "Started Web in Shop · feat/cart", S], ["button", "Web", "stop", "Stopped Web"], ["button", "Web", "again", "Started again: Web in Shop", "Shop"], ["button", "Web", "allow", "Allowed and started Web"],
 ];
 test("each press is a row while it runs, says what it did, and is none when nothing was done", () => {
-  const d = fs.mkdtempSync(`${os.tmpdir()}/p7-rows.`), file = `${d}/looked.json`, now = Date.now();
+  const d = fs.mkdtempSync(`${os.tmpdir()}/code-rows.`), file = `${d}/looked.json`, now = Date.now();
   try {
     const looked = new Looked({ file, homes: { all: () => [{ id: "acme", name: "Acme" }] } }), phones = () => [{ id: "p0123456789", name: "Ann's phone" }];
     const presses = new Presses({ file: `${d}/sets.jsonl`, gate: { looked }, phones }), row = () => { looked.write(); return didView([], { things: kept(fs.readFileSync(file, "utf8")).things, now: now + 1000, most: 100 }).days.flatMap((x) => x.rows); };

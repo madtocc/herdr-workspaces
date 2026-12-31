@@ -325,12 +325,12 @@ async function folderMissing(b, space, where) {
 // button idle and open a second tab (F7). It drops the click instead.
 const starting = new Set();
 const lock = holdBy({ exec, file: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-once`, none: () => window()?.platform === "windows" }, "window");
-// One start of a button at a time, whoever starts it: a phone takes the same lock. false: somebody has it, and only a phone is spoken
-// of; null: none can be taken here, so it starts as if it were alone.
+// One start of a button at a time, whoever starts it: a phone takes the same lock. false: somebody has it, which is said (its first
+// start may be in another space, where nothing of it shows here); null: none can be taken here, so it starts as if it were alone.
 async function takeLock(ws, b) {
   try { return await lock({ ws, card: lockName(b.id) }); } catch (e) {
     if (!(e instanceof Held)) return null;
-    if (e.by === "phone") toast(`${b.name} is being started from a phone`);
+    toast(e.by === "phone" ? `${b.name} is being started from a phone` : `${b.name} is still starting`);
     return false;
   }
 }

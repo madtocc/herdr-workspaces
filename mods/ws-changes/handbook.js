@@ -10,7 +10,7 @@
 // state: "starting" (an agent is on its way: no terminal yet, or one that isn't an agent yet), "handed" (one was started with it), "sent" (the
 //   one that was there was told), "waiting" (the window tells it once it's free), "failed" (nobody has it).
 // terminal, made: the agent's session and when that was made: a number alone may be another session's by now.
-// since: when it was told, or its terminal made. worked: it was seen at work since. win: what the window's own rows need besides.
+// since: when it was told, or its terminal made; of a start without one, when it was last seen to go on. worked: it was seen at work since. win: what the window's own rows need besides.
 //
 // Taking one: swap() puts a record there only when what's there is still what was looked at, so of two presses in the same moment one has
 // it and the other is told whose it is. A record that's over (standing() is null) is taken the same way. It's one sh script, under a lock
@@ -30,6 +30,9 @@ export function prKey(url) {
   const m = /^https?:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(String(url ?? ""));
   return m ? `pr:${`${m[1]}/${m[2]}/${m[3]}`.toLowerCase()}#${Number(m[4])}` : null;
 }
+// The keys of one pull request, the one it's taken under first: GitHub's own name of it now (url: its address as GitHub gives it), then how a remote here
+// calls it (was: { host, repo: "owner/name", number }), for a repo that was renamed goes on answering to its old name. Who looks asks for each of them.
+export const prKeys = (url, was = null) => [...new Set([prKey(url), was && prKey(`https://${was.host ?? "github.com"}/${was.repo}/pull/${was.number}`)].filter(Boolean))];
 export const gitKey = (path) => (path ? `git:${String(path).replace(/(.)\/+$/, "$1")}` : null);
 export const kindsOf = (list) => KINDS.filter((k) => (list ?? []).includes(k));
 
@@ -43,7 +46,7 @@ export const sameHand = (a, b) => Boolean(a && b) && a.key === b.key && a.at ===
 export function standing(rec, sessions, now = Date.now()) {
   if (!rec || !ON.has(rec.state)) return null;
   const at = rec.since ?? rec.at ?? 0, s = rec.terminal ? sessionOf(rec, sessions) : null;
-  if (rec.state === "starting" && !rec.terminal) return now - (rec.at ?? 0) >= LAUNCH_WAIT ? null : "starting";
+  if (rec.state === "starting" && !rec.terminal) return now - at >= LAUNCH_WAIT ? null : "starting";
   if (sessions === null) return rec.asking ? "asks" : { starting: "starting", waiting: "waits" }[rec.state] ?? (rec.worked ? "works" : "told");
   if (!s?.live) return rec.state === "starting" && !s && now - at < START_WAIT && !rec.win?.seenLive ? "starting" : null; // it's listed a moment after it's made
   if (s.shell) return null;
@@ -62,7 +65,7 @@ export function sessionOf(rec, sessions) {
   return (rec.made != null && s.made != null ? rec.made === s.made : !((s.made ?? 0) > (rec.since ?? rec.at ?? 0) + MOVED)) ? s : null;
 }
 
-const fits = (r) => Boolean(r) && typeof r === "object" && r.v === 1 && typeof r.key === "string" && typeof r.state === "string" && Number.isFinite(r.at) && Array.isArray(r.kinds);
+const fits = (r) => Boolean(r) && typeof r === "object" && r.v >= 1 && typeof r.key === "string" && typeof r.state === "string" && Number.isFinite(r.at) && Array.isArray(r.kinds);
 function parsed(text) { try { const r = JSON.parse(text); return fits(r) ? r : null; } catch { return null; } }
 
 // $1 the folder, $2 the key, $3 what was there ("": nothing), $4 what's to be there ("": nothing). 1: something else is there, and it's said.

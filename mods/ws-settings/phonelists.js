@@ -222,7 +222,7 @@ const CODE = {
   "pr-ready": (on) => `Marked ${on} ready`,
   "pr-open": (on, how) => `Opened a ${how === "draft" ? "draft " : ""}pull request: ${on}`,
   "pr-text": (on) => `Had a pull request's text written: ${on}`,
-  commit: (on, how) => `Committed ${/^\d+ files$/.test(how) ? (how === "1 files" ? "1 file" : how) : "changes"} in ${on}`,
+  commit: (on, how) => `Committed ${/^\d+ files?$/.test(how) ? how.replace(/^1 files$/, "1 file") : "changes"} in ${on}`,
   push: (on) => `Pushed ${on}`,
   pull: (on) => `Pulled ${on}`,
   "tree-open": (on) => `Made a worktree: ${on}`,

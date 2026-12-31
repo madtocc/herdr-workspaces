@@ -53,3 +53,11 @@ test("a hand of an older window's own file counts, and records that can't be rea
   t.book.io = { ...t.book.io, list: async () => { throw Object.assign(new Error("no"), { code: "EACCES" }); } };
   await assert.rejects(hand());
 });
+
+test("a hand of a workspace that's off: that somebody has it and how it stands, and no more", async () => {
+  const { w, m, book, rec, hand } = await there();
+  await book.take({ ...rec(null), ws: "garden", state: "starting", agent: "garden's reviewer" }, () => false);
+  assert.equal((await hand()).who, "garden's reviewer");
+  w.off("garden"); await until(() => m.worker.gate.look().on.every((d) => d.id !== "garden"));
+  assert.deepEqual(await hand(), { who: "an agent", state: "starting" });
+});

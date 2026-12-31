@@ -5,7 +5,7 @@ import { open } from "../scripts/drive.mjs";
 
 test("Generate asks an agent, and fills the title and the text", async () => {
   const said = JSON.stringify({ structured_output: { title: "feat: search invoices", body: "Finds an invoice." }, result: "" });
-  const screen = await open("ws-changes", { props: { dialog: "pr", root: "/Users/demo/work/acme/api.wt/search", branch: "feat/search", base: "main", baseRef: "origin/main", ahead: 1, workspace: "acme" },
+  const screen = await open("ws-changes", { props: { dialog: "pr", root: "/srv/demo/work/acme/api.wt/search", branch: "feat/search", base: "main", baseRef: "origin/main", ahead: 1, workspace: "acme" },
     state: { keep: true, programs: { "claude": said, "sh": said } } });
   await screen.wait(500);
   await screen.press("pr-generate");

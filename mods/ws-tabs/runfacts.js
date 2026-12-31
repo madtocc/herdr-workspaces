@@ -15,7 +15,7 @@
 
 // What the part for phones goes by too is in buttonfacts.js (a copy of it is ws-switcher's); from here it's all one.
 export * from "./buttonfacts.js";
-import { RUN_LABEL, RUN_SCRIPT, STARTING_MS, commandsFile, allowedFile, runKey, runSpaceOf, parseCommands, badSubfolder, isRunning, failedExit, withAllowed, str, expandHome, localId } from "./buttonfacts.js";
+import { RUN_LABEL, RUN_SCRIPT, STARTING_MS, commandsFile, allowedFile, runKey, runSpaceOf, parseCommands, badSubfolder, isRunning, exitFacts, failedExit, normalize, withAllowed, str, expandHome, localId } from "./buttonfacts.js";
 
 export const EMPTY_FILE = '{ "commands": [] }\n';
 

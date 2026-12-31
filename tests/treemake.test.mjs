@@ -50,7 +50,7 @@ test("a worktree whose folder is gone is made anew, and a branch nobody has says
 });
 
 test("where they go: Herdr's own setting, else its own folder", () => {
-  assert.equal(rootFrom(null, "/home/sam"), "/home/sam/.herdr/worktrees");
-  assert.equal(rootFrom('{"worktrees":{"directory":"~/trees/"}}', "/home/sam"), "/home/sam/trees");
-  assert.equal(rootFrom('{"worktrees":{"directory":"trees"}}', "/home/sam"), "/home/sam/.herdr/worktrees");
+  assert.equal(rootFrom(null, "/srv/sam"), "/srv/sam/.herdr/worktrees");
+  assert.equal(rootFrom('{"worktrees":{"directory":"~/trees/"}}', "/srv/sam"), "/srv/sam/trees");
+  assert.equal(rootFrom('{"worktrees":{"directory":"trees"}}', "/srv/sam"), "/srv/sam/.herdr/worktrees");
 });

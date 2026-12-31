@@ -18,7 +18,7 @@ import * as S from "../steerfacts.js";
 import { unbase64 } from "../signfacts.js";
 import { opened, dress, sumOf, EDIT_MOST } from "./texts.js";
 import { TextPut, Stop, bytesOf, printOf } from "./textput.js";
-import { isSecretName, isSecretPage, mask } from "./secret.js";
+import { isSecretName, saysSecret, mask } from "./secret.js";
 import { inside, inOf, isGit, holds, same } from "./fence.js";
 import { textFile } from "./setfacts.js";
 import { sweep } from "./put.js";
@@ -48,7 +48,7 @@ const size = (t) => Buffer.byteLength(t);
 export function byName({ asked, path: rel, at }) {
   if ([asked, rel, at].some((p) => p.split("/").some(isGit))) return "git";
   if (!ENDS.test(at)) return "kind";
-  if ([asked, rel, at].some((p) => isSecretName(p) || isSecretPage(p))) return "secret";
+  if ([asked, rel, at].some(isSecretName) || [asked, rel].some(saysSecret)) return "secret";
   return line(asked) && line(rel) ? null : "mac";
 }
 
@@ -169,9 +169,10 @@ export class FileSave {
 
   // --- whether it tells agents what to do ---
 
-  async steers(it) {
+  // anew: by a list that's read now, whatever is kept.
+  async steers(it, anew = false) {
     const its = { asked: it.asked, path: it.path, up: this.up(it), real: it.at };
-    return S.steers(its) ?? S.steers({ ...its, texts: await this.texts(it), ...(await this.takenIn(it)) });
+    return S.steers(its) ?? S.steers({ ...its, texts: await this.texts(it), ...(await this.takenIn(it, anew)) });
   }
   // The place's own folders from the workspace's root on. One that lies elsewhere: its name, and every folder with a dot around it. Of a
   // worktree elsewhere its name alone: Herdr keeps them in ~/.herdr.
@@ -195,16 +196,16 @@ export class FileSave {
     return out.filter(Boolean);
   }
   // { named, sure }: whether an AGENTS.md, CLAUDE.md or the like on the way down to it, or anywhere in its repo, leads to it or takes it in.
-  async takenIn(it) {
-    const others = await within(this.elsewhere(it), LISTED, null).catch(() => null);
+  async takenIn(it, anew) {
+    const others = await within(this.elsewhere(it, anew), anew ? SLOW : LISTED, null).catch(() => null);
     try {
       const r = await within(this.reaches(it, others ?? []), NAMED, { sure: false });
       return others || r.named ? r : { sure: false };
     } catch { return { sure: false }; }
   }
-  // Those of its whole repo, by git's own list; null: nobody can say. Kept for a moment, since a save asks more than once.
-  elsewhere({ ws, ground, place }) {
-    const key = `${ws} ${place}`, had = this.steering.get(key);
+  // Those of its whole repo, by git's own list; null: nobody can say. Kept for a moment, since a page asks more than once.
+  elsewhere({ ws, ground, place }, anew) {
+    const key = `${ws} ${place}`, had = anew ? null : this.steering.get(key);
     if (had) return had;
     const names = this.files.reader.ask({ fn: "steering", ground, args: { place } }, { within: SLOW }).then((r) => r.ok?.names ?? null);
     this.steering.set(key, names);
@@ -346,7 +347,7 @@ export class FileSave {
     const r = await this.writer.put(it.at, {
       exact: true, stands, entry: { act: x.act, file: it.at, which: "file", ws: it.ws, by: its.back ? "back" : "save" },
       // An AGENTS.md may have begun to name it.
-      within: async () => { const steers = await this.steers(it); m = { edit: true, ...(steers && { sign: true, steers }) }; if (steers && !its.p) throw new Stop("sign"); },
+      within: async () => { const steers = await this.steers(it, true); m = { edit: true, ...(steers && { sign: true, steers }) }; if (steers && !its.p) throw new Stop("sign"); },
       next: (raw) => {
         const said = this.next(raw, it, its);
         if (said?.edit) edit = said.edit;

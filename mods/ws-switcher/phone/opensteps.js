@@ -2,7 +2,7 @@
 // one that was cut off is read. The push is that of Push (gitsteps.js), and what gh is told and what its answers mean is the window's (prcreatefacts.js, mergefacts.js).
 //
 // GitHub is asked for an open pull request of the branch before anything is done, and once more right before one is made, so trying again after a
-// broken line finds the first one and makes no second.
+// broken line finds the first one and makes no second. Origin's branch is looked at last of all: what's opened has the commit that was shown on top, and no other.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -11,7 +11,7 @@ import { createArgs, newestPr, parsePrUrl, prError } from "../prcreatefacts.js";
 import { CONFIRM_WAITS, ghWhy, parsePull, viewArgs } from "../mergefacts.js";
 import { PR_DRAFTER_NAMES, PR_DRAFT_TIMEOUT, allFailed } from "../prdrafter.js";
 import { askDrafter, prPrompt, readBranch } from "../prprompt.js";
-import { execOf, late, moved, no, pushed, pushes, stands, sum, unsure } from "./gitsteps.js";
+import { execOf, isIn, late, moved, no, pushed, pushes, stands, sum, theirs as onOrigin, unsure } from "./gitsteps.js";
 import { programIn } from "./tools.js";
 
 const MIN = 60000, AWAY = 10 * MIN; // ms after which nobody waits for a GitHub that doesn't answer
@@ -26,7 +26,7 @@ export const repoArg = ({ host, repo }) => (host === "github.com" ? repo : `${ho
 export const repoItem = ({ host, repo }) => `${host}/${repo}`.toLowerCase();
 
 // The pull requests of a branch in its own repo: the args of the call, and { open, newest } of its answer, each newestPr()'s with `draft`, or null.
-export const listArgs = (at, branch) => ["pr", "list", "--repo", repoArg(at), "--head", branch, "--state", "all", "--json", "number,url,state,headRefOid,isCrossRepository,isDraft"];
+export const listArgs = (at, branch) => ["pr", "list", "--repo", repoArg(at), "--head", branch, "--state", "all", "--json", "number,url,state,headRefOid,isCrossRepository,isDraft", "--limit", "100"]; // forks may have a branch of that name, too
 export function listed(text) {
   let all;
   try { all = JSON.parse(text); } catch { return null; }
@@ -51,7 +51,7 @@ const open = {
   steps: ["looks", "pushes", "opens"],
   caps: { opens: MIN },
   async run(w) {
-    const { branch, into, title, body, draft, repo } = w.job;
+    const { branch, head, into, title, body, draft, repo } = w.job;
     w.step("looks");
     const other = await moved(w);
     if (other) return other;
@@ -59,7 +59,9 @@ const open = {
     if (had.why) return refused(w, had.r, had.why === "refused" ? null : had.why);
     if (had.open) return its(w, had.open, { existed: true, pushed: false });
     let did = false;
-    if ((await pushed(w)) !== true) {
+    const at = await onOrigin(w);
+    if (at && at !== head && (await isIn(w, head, at))) return no("changed", { pushed: true }); // somebody else's on top
+    if (at !== head) {
       w.step("pushes");
       // The main branch is none that a pull request is opened from. Origin is asked which one that is; when even it doesn't know, the page has said which branch goes up.
       let p = await pushes(w, false);
@@ -71,6 +73,8 @@ const open = {
     const again = await theirs(w);
     if (again.open) return its(w, again.open, { existed: true, pushed: did });
     if (again.why) return { ...refused(w, again.r, again.why === "refused" ? null : again.why), pushed: true };
+    const there = await onOrigin(w);
+    if (there !== head) return no(there === null ? "offline" : "changed", { pushed: there !== "" });
     const r = await w.gh([...createArgs({ base: into, branch, title, body, draft }), "--repo", repoArg(repo)]), url = r.code === 0 ? parsePrUrl(r.stdout) : null;
     if (url) return its(w, { ...url, draft }, { pushed: did });
     if (never(r)) return { ...refused(w, r), pushed: true };

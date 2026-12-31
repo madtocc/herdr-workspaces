@@ -16,6 +16,7 @@
 //     branch is fast-forwarded to origin's when it can be), and written on the card as worktree:. The repo's setup
 //     script runs in a worktree under Herdr's worktree folder, as the board's Start runs it (treescripts.js, a copy of
 //     ws-worktrees'). A failure there starts nothing and says git's first line (F2).
+//     A stranger's fork gets none: its branch isn't ours, whatever it's called, so it's told where the person or the card has one already.
 //   - An agent it started that's asking something before it starts (Claude's trust question) is left to the person:
 //     the row says so and goes to its tab, and nothing else is started meanwhile.
 // The message (prhandfacts.js handText) is the wake lines the card's agent gets, plus checking first (F6) and the
@@ -31,10 +32,10 @@ import { runnerDir, exists, split, field, withFields, folderPath, expand, tilde,
 import { HANDS_KEY, handKeyOf, handOn, agentWord } from "./notif.js";
 import { atShell, agentHere, presetsOf, startPlan, defaultAgent, pendingAgent, sendGuard } from "./handfacts.js";
 import { setUp } from "./treescripts.js";
-import { prKey, gitKey, standing, recordOf, handFrom, prsKeyOf, sameHand } from "./handbook.js";
+import { prKey, prKeys, gitKey, standing, recordOf, handFrom, prsKeyOf, sameHand } from "./handbook.js";
 import { book, sessionsNow, madeOf, takeHand, dropHand } from "./handtake.js";
 import { pressPlan, tickPlan, refusedPlan, needsOf, keptHands, herePlan, handText, wakesOf, dirtyFiles, firstLine, plainBranch } from "./prhandfacts.js";
-import { rootFrom, gitRepo, makeTree, differs as differsFrom } from "./treemake.js";
+import { rootFrom, gitRepo, makeTree, remoteFor, differs as differsFrom } from "./treemake.js";
 
 const base = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 const under = (p, d) => Boolean(p && d) && (p === d || p.startsWith(d === "/" ? d : `${d}/`));
@@ -168,7 +169,7 @@ export class PrHands {
     const facts = await this.facts(h.key), url = prKey(entry.url) ? entry.url : facts ? `https://github.com/${facts.repo}/pull/${h.number}` : null;
     if (!url) { this.fail(k, "Its pull request hasn't been read yet. Try again in a minute."); return false; }
     const head = split((await readTextFile(fileOf(h.key)).catch(() => null)) ?? "").head, tree = await this.ownTree(head, entry);
-    const rec = recordOf(h, url, wakesOf(facts?.f).map((w) => KIND[w.kind])), no = await takeHand(rec, tree ? [gitKey((await realPaths([tree]))[0])] : []);
+    const rec = recordOf(h, url, wakesOf(facts?.f).map((w) => KIND[w.kind])), no = await takeHand(rec, [...prKeys(url, facts && { repo: facts.repo, number: h.number }), ...(tree ? [gitKey((await realPaths([tree]))[0])] : [])]);
     if (!no) { this.recs.set(k, rec); return true; }
     this.lookedAt = 0;
     this.fail(k, no);
@@ -269,7 +270,8 @@ export class PrHands {
     let st = null;
     try { st = JSON.parse(text ?? "null"); } catch {}
     const e = st?.items?.[key];
-    return e?.f?.number && e.repo ? { f: e.f, repo: e.repo, folder: e.folder ?? null } : null;
+    // One that was read before it was asked whether it comes from a fork is read again within a minute.
+    return e?.f?.number && e.repo && e.f.fork !== undefined ? { f: e.f, repo: e.repo, folder: e.folder ?? null } : null;
   }
 
   // The card's worktree when it's there: its worktree: line (not for a spec card's pull request in another repo,
@@ -325,16 +327,18 @@ export class PrHands {
         const { f, repo } = facts;
         const branch = await this.branchOf(f, repo, head, entry);
         let path = await this.ownTree(head, entry), differs = false, found = Boolean(path);
+        const folder = path ?? (await this.repoFolder(def, head, entry, facts.folder)), { remote, why } = await remoteFor(TREES, folder, { repo, fork: f.fork, from: f.from });
         if (!path) {
+          if (why) throw new Error(why);
           if (!branch) throw new Error(`couldn't tell pull request #${f.number}'s branch`);
-          const t = await makeTree(TREES, { folder: await this.repoFolder(def, head, entry, facts.folder), branch, root });
+          const t = await makeTree(TREES, { folder, branch, root, remote });
           path = t.path;
           found = !t.made;
-          differs = await differsFrom(TREES, path, branch, { fetched: t.fetched, ff: t.made && t.local });
+          differs = await differsFrom(TREES, path, branch, { fetched: t.fetched, ff: t.made && t.local, remote });
           // AC5: the card says where its worktree is from now on (not for a spec card's other repo, nor the repo's own
           // folder, which the card's Remove worktree mustn't take for one).
           if (!entry.repo && path !== t.repo) await this.update(file, { worktree: tilde(path) });
-        } else if (branch) differs = await differsFrom(TREES, path, branch);
+        } else if (branch && remote) differs = await differsFrom(TREES, path, branch, { remote });
         // A worktree it didn't make, or the card's own, may have an agent in it already (an orchestrator's implementer, a
         // helper, one Worktrees' Hand to agent started): working, or still starting (an agent's program that isn't an
         // agent yet), nothing starts; free or asking, it's told instead, as Worktrees' Hand to agent does.
@@ -366,7 +370,7 @@ export class PrHands {
         }
         stage = "start";
         const id = entry.repo ? `${entry.taskId} (${entry.repo})` : entry.taskId;
-        const text = handText({ id, repo, f, branch: branch ?? f.branch, dirty: await this.dirty(path), differs });
+        const text = handText({ id, repo, f, branch: branch ?? f.branch, dirty: await this.dirty(path), differs, remote });
         const launch = startPlan({ def, presets: presetsOf(shared("workspaces.presets"), def.id) ?? [], known: await knownAgents().catch(() => []),
           text, launcher: shared("workspaces.launcher") === true, platform: window()?.platform });
         const task = launch.task ? { task: launch.task } : {};
@@ -414,7 +418,8 @@ export class PrHands {
         const tree = (await this.ownTree(head, entry)) ?? rec?.cwd ?? null;
         const branch = (await this.branchOf(facts.f, facts.repo, head, entry)) ?? facts.f.branch;
         const id = entry.repo ? `${h.taskId} (${entry.repo})` : h.taskId;
-        const words = handText({ id, repo: facts.repo, f: facts.f, branch, dirty: await this.dirty(tree) });
+        const { remote } = tree ? await remoteFor(TREES, tree, { repo: facts.repo, fork: facts.f.fork, from: facts.f.from }) : {};
+        const words = handText({ id, repo: facts.repo, f: facts.f, branch, dirty: await this.dirty(tree), remote });
         // Looked at again now the text is ready (that took a while): an agent that went into a turn or a question
         // meanwhile isn't typed into, and this isn't counted as a try (F5); an ended one is tickPlan's to fail.
         const ag = agents().find((x) => String(x.address) === String(h.terminal) && (!h.tab || x.tab === h.tab));

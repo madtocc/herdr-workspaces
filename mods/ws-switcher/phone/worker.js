@@ -186,8 +186,9 @@ export class Worker {
     this.fileSave = new FileSave({ reads: this.reads, does: this.does, before: this.settings.changes.before, dir: d.dir, now: this.d.now, log: this.d.log, ...d.fileSave });
     this.remotes = new Remotes({ files: this.reads.files, home: this.reads.home, dir: d.dir });
     this.longs = new Longs({ gate: this.gate, does: this.does, remotes: this.remotes, dir: d.dir, home: this.reads.home, log: this.d.log, ...d.longs });
+    this.longs.after = (ws, keys) => { this.trees.again(ws); this.reads.changes.done(ws, keys.filter((k) => k.startsWith("git:")).map((k) => k.slice(4))); };
     this.trees = new Trees({ hand: (...a) => this.troubles?.hand(...a) ?? null, reads: this.reads, remotes: this.remotes, longs: this.longs, does: this.does, socket, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.trees });
-    this.starting.leaves = (at) => this.trees.leaves(at);
+    this.starting.leaves = this.buttonRun.goes = (at) => this.trees.leaves(at);
     this.cardOwed = new CardOwed({ reads: this.reads, put: this.owes.put, log: this.d.log }); // what a merge or a new pull request leaves to be written on a card
     this.pulls = new Pulls({ reads: this.reads, remotes: this.remotes, longs: this.longs, home: this.reads.home, dir: d.dir, agents: (top) => this.gitDo?.agents(top) ?? { agents: [], unsure: true }, hand: async (ws, phone, what) => this.troubles?.hand(ws, phone, what) ?? null, now: this.d.now, log: this.d.log, ...d.pulls });
     this.merges = new PrMerge({ reads: this.reads, does: this.does, longs: this.longs, remotes: this.remotes, pulls: this.pulls, cardOwed: this.cardOwed, home: this.reads.home, dir: d.dir, log: this.d.log });

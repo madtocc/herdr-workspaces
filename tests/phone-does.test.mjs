@@ -113,6 +113,16 @@ test("it ended right behind the first line: this Mac's files say what became of 
   }
 });
 
+test("an end that can't be noted is looked for twice, not for ever", async () => {
+  const { w, press, start } = world();
+  press(async (run) => { run.begin({ look: { what: "auto", on: "backup", how: "run" } }); await new Promise(() => {}); }, { wait: 1 });
+  await new Promise((r) => setTimeout(r, 3));
+  w.says = () => ({ is: "in" });
+  const anew = start();
+  anew.presses.end = () => {};
+  assert.equal((await anew.did()).is, "unsure");
+});
+
 test("the disk is full: nothing is done", async () => {
   const { w, press } = world();
   fs.mkdirSync(`${w.dir}/no`);

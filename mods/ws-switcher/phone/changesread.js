@@ -5,6 +5,7 @@
 // In:  { n, fn, ground, args, ms }             a call. ground: what a workspace may see (fence.js). ms: how long a list may take
 //      { n, fn: "read" | "check" | "close", h, … }   a picture that's open
 //      { watch: [ws] }                          the workspaces that are followed, all of them
+//      { past: ws, gits }                       something was done to the checkouts with these git folders: they're read anew when somebody asks
 //      { drop: ws }                             switched off: nothing of it is known any more
 //      { end: true }
 // Out: { n, ok, at, ways }                      at, ways: what was opened, for the gate's last look (filereader.js)
@@ -41,6 +42,7 @@ const YOUNG = 2000;          // ms the next part may go by what was read for the
 const LISTS = 3;             // of files that are kept for their next parts
 const LAST = 250;            // ms for its last answer to arrive, before it ends because it's too large
 const LISTED = 10000;        // files of which it's remembered when they were in a list last
+const CLEAN = 100;           // checkouts without a change that are named
 const ROW = 5000;            // ms after which a row says itself that something in it isn't read
 const PICTURES = `${process.env.HOME}/.herdr/phone/pictures`; // not in run/: the worker empties that when it starts, and takes only files away
 
@@ -161,8 +163,9 @@ async function list(ground, args, ms) {
   let rows = l.rows.map((r) => (held.get(r.place) > ROW && !r.state ? { ...r, state: "reading", read: checkouts.entries.get(`${ws}\n${r.place}`)?.last?.at } : r));
   if (l.none !== "no_git") rows = rows.concat(late.filter((p) => p.git).map((p) => ({ place: p.key, repo: (ground.places.find((x) => x.key === p.of) ?? p).name, kind: p.kind === "tree" ? "worktree" : "project", ...(p.branch ? { branch: p.branch } : p.commit ? { commit: p.commit.slice(0, 7) } : {}), state: "reading" })));
   const reading = l.state || held.size || late.length ? { state: "reading" } : {}, none = l.none && !late.length ? { none: l.none } : {};
-  const says = { all: true, ...reading, looked: l.looked + (l.none === "no_git" ? 0 : late.length), ...none, rows }, n = numberOf(`${ws}\n`, { ...says, rows: rows.map(bare) });
-  return args.since === n ? { n, at: l.at, same: true } : { n, at: l.at, ...says };
+  // The number is the same whether somebody asks for the clean ones or not: whoever follows is told by it.
+  const says = { all: true, ...reading, looked: l.looked + (l.none === "no_git" ? 0 : late.length), ...none, rows }, clean = (l.clean ?? []).slice(0, CLEAN), n = numberOf(`${ws}\n`, { ...says, rows: rows.map(bare), clean });
+  return args.since === n ? { n, at: l.at, same: true } : { n, at: l.at, ...says, ...(args.clean && { clean }) };
 }
 
 // When a file was last in a list that a phone got, for `seen` beside "gone". time: { at, by }, one for each list, so it moves on for
@@ -399,6 +402,11 @@ process.on("message", (m) => {
     for (const ws of followed) if (!m.watch.includes(ws)) followed.delete(ws);
     watches.only(m.watch);
     for (const ws of m.watch) { followed.add(ws); if (!watches.has(ws)) say({ saved: { ws, trees: null } }); } // a new process: it's asked for again, with its ground
+    return;
+  }
+  if (m.past) {
+    checkouts.past(m.past, m.gits);
+    watches.past(m.past, m.gits);
     return;
   }
   if (m.drop) { followed.delete(m.drop); drops.set(m.drop, (drops.get(m.drop) ?? 0) + 1); return forget(m.drop); }
