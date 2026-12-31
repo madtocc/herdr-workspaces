@@ -1,0 +1,384 @@
+#!/usr/bin/env node
+// herdr-ws-quiet: tells an agent when a helper it started has done nothing for 20 minutes, then whoever started that one, and
+// at last the person, in Needs you. macOS and Linux.
+//
+//   herdr-ws-quiet expected <terminal> [--for 1h]   that helper's wait is expected: nothing is said of it until then
+//                                                   (30m, 2h, 1h30m; up to 24h; 1h when left out)
+//   herdr-ws-quiet list [--json]                    the helpers that are quiet now, and those whose wait is expected
+//   herdr-ws-quiet look                             one look. The background runner does it once a minute, or Herdr's window
+//                                                   while that's off (../quietwatch.js); one that comes too early does nothing
+//
+// The rules are ../quietfacts.js. What it remembers is ~/.herdr/runner/quiet.json, read by whoever likes and written under
+// the lock beside it: with a window and the runner both looking, nobody is told twice.
+//
+// Of a helper it only reads: its record, its screen as it stands (never lines above it, which would scroll the program), its
+// conversation's file and its programs' processor time. The one thing it ever types is the message to a coordinator (tell()).
+// It asks the engine's socket itself: an `hc` command would start an engine where none runs.
+// HERDR_QUIET_MS: another time than the 20 minutes, for a test. HERDR_QUIET_STEPS: "2x50", how often and how far apart (ms)
+// programs are looked at closely (closely()), likewise.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
+import * as Q from "../quietfacts.js";
+import { atShell } from "../handfacts.js";
+import { parseSettings, SETTINGS_FILE } from "../settingsfacts.js";
+import { coreSocketPath } from "../runner/herdr.js";
+import { Wire } from "../phone/wire.js";
+import { agentIn, agentOf, startedOf } from "../phone/engine.js";
+import { lineOf } from "../phone/asks.js";
+import { readPicture } from "../phone/picture.js";
+import { maskShort } from "../phone/secret.js";
+import { hide } from "../phone/chatwords.js";
+
+const HOME = os.homedir(), DIR = `${HOME}/.herdr/runner`, FILE = `${DIR}/quiet.json`, LOCK = `${DIR}/quiet.lock`;
+const CLAUDE = process.env.CLAUDE_CONFIG_DIR || `${HOME}/.claude`;
+const TIMES = Q.timesOf(Number(process.env.HERDR_QUIET_MS));
+const LONGEST = 90e3;   // a look takes no longer
+const HOLD = 1000;      // ms: how long a message may wait for someone who types (tell())
+const ANSWER = 15000;   // and then for the engine's word: it watches for up to 5 s whether the agent begins
+const [STEPS, STEP_MS] = /^\d+x\d+$/.test(process.env.HERDR_QUIET_STEPS ?? "") ? process.env.HERDR_QUIET_STEPS.split("x").map(Number) : [Q.STEPS, Q.STEP_MS];
+const USAGE = `usage: herdr-ws-quiet expected <terminal> [--for 1h]
+       herdr-ws-quiet list [--json]
+       herdr-ws-quiet look`;
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return null; } };
+const json = (f) => { try { return JSON.parse(read(f) ?? "null"); } catch { return null; } };
+const hash = (s) => crypto.createHash("sha256").update(s).digest("base64url").slice(0, 22);
+const fail = (msg, code = 1) => { process.stderr.write(`herdr-ws-quiet: ${msg}\n`); process.exit(code); };
+const isOn = () => parseSettings(read(`${HOME}/${SETTINGS_FILE}`)).quietHelpers !== false;
+
+// --- the state and its lock ---
+
+const state = () => Q.parseQuiet(read(FILE));
+function save(s) {
+  fs.mkdirSync(DIR, { recursive: true });
+  const tmp = `${FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
+  fs.renameSync(tmp, FILE);
+}
+// The lock of a process that's gone, or that has held it for longer than any look takes, is taken away by one alone:
+// whoever makes the file beside it, and only while it's still that very lock.
+function stale(word) {
+  const [pid, at] = word.split(" ").map(Number);
+  if (!pid || !at) { try { return Date.now() - fs.statSync(LOCK).mtimeMs > 5000; } catch { return false; } }
+  if (Math.abs(Date.now() - at) > 2 * LONGEST) return true;
+  try { process.kill(pid, 0); return false; } catch (e) { return e.code === "ESRCH"; }
+}
+async function lock(ms) {
+  const mine = `${process.pid} ${Date.now()}`, over = `${LOCK}.over`;
+  fs.mkdirSync(DIR, { recursive: true });
+  for (const by = Date.now() + ms; ;) {
+    try { fs.writeFileSync(LOCK, mine, { flag: "wx", mode: 0o600 }); process.on("exit", () => { if (read(LOCK) === mine) fs.rmSync(LOCK, { force: true }); }); return true; }
+    catch (e) { if (e.code !== "EEXIST") throw e; }
+    const word = read(LOCK);
+    if (word !== null && stale(word)) {
+      try { fs.writeFileSync(over, "", { flag: "wx" }); if (read(LOCK) === word) fs.rmSync(LOCK, { force: true }); fs.rmSync(over, { force: true }); continue; }
+      catch { try { if (Date.now() - fs.statSync(over).mtimeMs > 10000) fs.rmSync(over, { force: true }); } catch {} }
+    }
+    if (Date.now() >= by) return false;
+    await wait(100);
+  }
+}
+
+// --- the engine ---
+
+const CLOSE = 2; // wire.js: a channel's end
+// It said no before it typed, and what that means of the coordinator.
+const UNTYPED = { cancelled: "somebody was typing in it", blocked: "it asks something", status_mismatch: "it was busy", finished: "it has ended", not_found: "it has ended", unavailable: "it couldn't be reached" };
+class Desk extends Wire {
+  // Every terminal of this computer, whole. Not terminal.list: that one asks the other machines first.
+  all() { return this.call("events.subscribe", {}, (r) => { if (Number.isInteger(r?.channel)) this.send(r.channel, CLOSE); return Array.isArray(r?.terminals) ? r.terminals : []; }); }
+  one(id) { return this.call("terminal.get", { terminal: id }); }
+  // Its screen with colours and the cursor, or null. A stream that only looks.
+  async picture(id, size) {
+    const got = [];
+    let st = null, done;
+    const whole = new Promise((r) => { done = r; }), late = setTimeout(() => done(null), 3000);
+    st = await this.watch(id, size, { data: (b) => { got.push(b); const p = readPicture(Buffer.concat(got), size); if (p) done(p); else st?.credit(b.length); }, over: () => done(null) }, { sizes: false });
+    st.credit(got.reduce((n, b) => n + b.length, 0));
+    const p = await whole;
+    clearTimeout(late);
+    st.close();
+    return p;
+  }
+  // The only place that types. "in", "unsure", or why nothing was typed ({ why }).
+  // The engine holds a message back while someone types, and up to 60 s behind a line that isn't sent, and then types it all
+  // the same: both would go off as one. So it's called back after a second. That takes a message back only while it still
+  // waits, and the answer then says so.
+  type(id, text, only) {
+    return new Promise((done) => {
+      const n = ++this.n, ask = (m) => this.send(0, 0, Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...m })));
+      const back = setTimeout(() => ask({ method: "$/cancelRequest", params: { id: n } }), HOLD), late = setTimeout(() => end("unsure"), HOLD + ANSWER);
+      const end = (is) => { clearTimeout(back); clearTimeout(late); this.calls.delete(n); done(is); };
+      this.calls.set(n, { ok: () => end("in"), no: (e) => end(Object.hasOwn(UNTYPED, e?.kind) ? { why: UNTYPED[e.kind] } : "unsure") });
+      if (!ask({ id: n, method: "terminal.send", params: { terminal: id, text, ...(only ? { if: only } : {}) } })) end({ why: UNTYPED.unavailable });
+    });
+  }
+}
+async function desk() {
+  const at = coreSocketPath();
+  if (!fs.existsSync(at)) return null;
+  try { return await new Desk(at).connect(); } catch { return null; }
+}
+
+// --- programs ---
+
+const secs = (t) => { const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(t); return m ? Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3]) * 60 + Number(m[4]) : 0; };
+const ps = (args) => execFileSync("ps", args, { encoding: "utf8", maxBuffer: 256 << 20, timeout: 20000, env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] });
+const LINUX = process.platform === "linux";
+// `ps` counts whole seconds there, and one that rests would seem to work each time its sum passes another one.
+function ticks(pid) { const s = read(`/proc/${pid}/stat`), f = s?.slice(s.lastIndexOf(")") + 2).split(" "); return f ? (Number(f[11]) + Number(f[12])) / 100 : null; }
+
+class Programs {
+  // short: without their words, which is quicker. Then only under() and cpu() are right.
+  constructor(short = false) {
+    this.all = new Map(); this.kids = new Map();
+    for (const l of ps(["-axo", short ? "pid=,ppid=,uid=,time=" : "pid=,ppid=,uid=,time=,args="]).split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)(?:\s+(.*))?$/.exec(l);
+      if (!m) continue;
+      const p = { pid: Number(m[1]), up: Number(m[2]), uid: Number(m[3]), secs: secs(m[4]), args: m[5] ?? "" };
+      this.all.set(p.pid, p);
+      this.kids.set(p.up, [...(this.kids.get(p.up) ?? []), p]);
+    }
+  }
+  under(pid) { const out = [], go = (id) => { for (const p of this.kids.get(id) ?? []) if (!out.includes(p)) { out.push(p); go(p.pid); } }; go(pid); return out; }
+  // Those of this account that let go of what started them (a build's daemon), by the terminal they began in. A program of the
+  // system's own doesn't say.
+  get loose() {
+    if (this.away) return this.away;
+    this.away = new Map();
+    const own = [...this.all.values()].filter((p) => p.up === 1 && p.uid === process.getuid()), sock = coreSocketPath();
+    const add = (pid, words) => {
+      const id = /(?:^|[\s\0])HC_TERMINAL_ID=([^\s\0]+)/.exec(words)?.[1], at = /(?:^|[\s\0])HC_TERMINAL_SOCKET=([^\0]+?)(?=\0|$|\s[A-Za-z_]\w*=)/.exec(words)?.[1];
+      if (id && (!at || at === sock) && this.all.has(pid)) this.away.set(id, [...(this.away.get(id) ?? []), this.all.get(pid)]);
+    };
+    if (LINUX) for (const p of own) add(p.pid, read(`/proc/${p.pid}/environ`) ?? "");
+    else if (own.length) try { for (const l of ps(["-Ewwo", "pid=,command=", "-p", own.map((p) => p.pid).join(",")]).split("\n")) { const m = /^\s*(\d+)\s(.*)$/.exec(l); if (m) add(Number(m[1]), m[2]); } } catch {}
+    return this.away;
+  }
+  // The programs of an agent: what runs below it, without the agent itself, which may be two (a script and what it starts).
+  of(t) {
+    const front = t.foreground?.pid;
+    if (!front) return { list: [], shells: [], own: [] };
+    let self = this.all.get(front);
+    for (let k; self && (k = (this.kids.get(self.pid) ?? []).find((p) => agentIn(p.args.split(" ").slice(0, 1))));) self = k;
+    const mine = new Set(), list = [];
+    for (let p = self; p && p.pid !== front; p = this.all.get(p.up)) mine.add(p.pid);
+    for (const p of [...this.under(front), ...(this.loose.get(t.address) ?? []).flatMap((p) => [p, ...this.under(p.pid)])]) if (!mine.has(p.pid) && !list.includes(p)) list.push(p);
+    // Gradle hands its work to a daemon that another terminal may have started.
+    if (list.some((p) => /gradle/i.test(p.args))) for (const d of this.all.values()) if (/GradleDaemon/.test(d.args) && d.uid === process.getuid()) for (const p of [d, ...this.under(d.pid)]) if (!list.includes(p)) list.push(p);
+    const shells = self ? (this.kids.get(self.pid) ?? []).filter((p) => /^\S*\b(ba|z|da|k|fi)?sh (-\S+ )*-\w*c /.test(p.args)) : [];
+    return { list, shells, own: [front, ...mine] }; // own: the agent itself
+  }
+  cpu(list) { return Object.fromEntries(list.map((p) => [p.pid, (LINUX ? ticks(p.pid) : null) ?? p.secs])); }
+}
+
+// --- one helper ---
+
+const isAgent = (t) => Boolean(t?.status?.state) || Boolean(agentOf(t?.status, t?.foreground)) || startedOf(t?.argv) !== null;
+const appOf = (t) => agentOf(t.status, t.foreground);
+// The programs it started in terminals of their own.
+const started = (t, all) => all.filter((c) => c.state === "live" && c.parent === t.address && c.created_ms >= t.created_ms && !isAgent(c) && !atShell(c));
+
+const bytes = (dir, is) => { try { return fs.readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? bytes(path.join(dir, e.name), is) : e.isFile() && is(e.name) ? fs.statSync(path.join(dir, e.name)).size : 0), 0); } catch { return 0; } };
+// The file of Claude Code's conversation: it keeps a record of each of its processes.
+function talkFile(pid) {
+  const s = json(`${CLAUDE}/sessions/${pid}.json`), id = s?.sessionId;
+  if (typeof id !== "string" || !/^[\w-]+$/.test(id)) return null;
+  const near = `${CLAUDE}/projects/${String(s.cwd ?? "").replace(/[^A-Za-z0-9]/g, "-")}/${id}.jsonl`;
+  if (fs.existsSync(near)) return near;
+  try { return fs.readdirSync(`${CLAUDE}/projects`).map((d) => `${CLAUDE}/projects/${d}/${id}.jsonl`).find((f) => fs.existsSync(f)) ?? null; } catch { return null; }
+}
+// What came to it since the last look: { file, pid, to, said, squeezed }. It begins at its end: what was said before doesn't matter.
+function talk(pid, was) {
+  if (!pid) return null; // so new that the engine doesn't know its program yet
+  const file = talkFile(pid) ?? (was && was.pid === pid ? was.file : null);
+  if (!file) return null;
+  let size;
+  try { size = fs.statSync(file).size; } catch { return null; }
+  if (was?.file !== file || was.to > size) return { file, pid, to: size, said: 0, squeezed: 0 };
+  let { to, said, squeezed } = was;
+  const fd = fs.openSync(file, "r");
+  try {
+    for (const b = Buffer.alloc(8 << 20); to < size;) {
+      const n = fs.readSync(fd, b, 0, Math.min(b.length, size - to), to), end = b.lastIndexOf(10, n - 1) + 1;
+      if (n <= 0 || (end <= 0 && n < b.length)) break;
+      const more = Q.talkIn(b.toString("utf8", 0, end || n));
+      to += end || n; said += more.said; squeezed += more.squeezed;
+    }
+  } finally { fs.closeSync(fd); }
+  return { file, pid, to, said, squeezed };
+}
+// What a look sees of it. was: what the last one saw.
+async function sample(d, t, all, programs, was) {
+  const { list } = programs.of(t), claude = /^claude/.test(appOf(t) ?? ""), said = claude ? talk(t.foreground?.pid, was?.read) : null;
+  const own = started(t, all), screens = [];
+  for (const c of own.slice(0, 10)) screens.push(Q.screenWords(await d.read(c.address).catch(() => "")));
+  let subs = 0, out = 0;
+  if (said) {
+    const dir = path.dirname(said.file), id = path.basename(said.file, ".jsonl"), tmp = process.env.CLAUDE_CODE_TMPDIR || (LINUX ? "/tmp" : "/private/tmp");
+    subs = bytes(`${dir}/${id}/subagents`, (n) => n.endsWith(".jsonl") && !n.startsWith("agent-acompact")); // what it does to compact is no work
+    out = bytes(`${tmp}/claude-${process.getuid()}/${path.basename(dir)}/${id}/tasks`, () => true);
+  }
+  return {
+    talk: said ? `${path.basename(said.file)} ${said.said} ${subs}` : null, read: said, squeezed: said?.squeezed ?? 0,
+    screen: hash(Q.screenWords(await d.read(t.address), appOf(t) ?? "")), size: `${t.cols}x${t.rows}`,
+    out: `${out} ${own.length ? hash(screens.join("\n")) : ""}`,
+    cpu: programs.cpu([...list, ...inOwn(own, programs)]),
+  };
+}
+const inOwn = (own, programs) => own.flatMap((c) => [programs.all.get(c.pid), ...programs.under(c.pid)].filter(Boolean));
+// Which of these helpers work after all, by a close look at their programs for a few seconds: a Set of keys.
+async function closely(helpers, all, programs) {
+  if (!helpers.length) return new Set();
+  // Where to look: below the agent, and at what ran at the beginning, which may have let go of it.
+  const of = helpers.map((t) => { const { list, own } = programs.of(t); return { key: Q.keyOf(t), own: new Set(own), roots: [...own, ...[...list, ...inOwn(started(t, all), programs)].map((p) => p.pid)], looks: [] }; });
+  for (let i = 0; i <= STEPS; i++) {
+    const at = Date.now(), now = new Programs(true);
+    for (const x of of) x.looks.push(now.cpu([...new Set(x.roots.flatMap((pid) => [now.all.get(pid), ...now.under(pid)]))].filter((p) => p && !x.own.has(p.pid))));
+    if (i < STEPS) await wait(Math.max(0, STEP_MS - (Date.now() - at)));
+  }
+  return new Set(of.filter((x) => Q.busy(x.looks)).map((x) => x.key));
+}
+
+const nameOf = (t) => t.name || t.labels?.["hc.name"] || "";
+// Those above a helper as far as they were ever known.
+const knownOf = (s, key) => s.helpers[key]?.up ?? s.above[key] ?? [];
+// The helpers to look at, as quietfacts.js takes them.
+const watchedIn = (all, programs, s) => Q.watched(all, {
+  isAgent: (p, t) => { const known = knownOf(s, Q.keyOf(t)); return p ? isAgent(p) || known.some((x) => x.a === p.address && x.c === p.created_ms) : known.some((x) => x.a === t.parent); },
+  commands: (t) => programs.of(t).shells.length > 0 || started(t, all).length > 0,
+}).filter(({ t }) => !atShell(t));
+
+const quietNow = (s, key) => s.helpers[key]?.due != null;
+const waitsIn = (t, programs) => programs.under(t.foreground?.pid ?? -1).some((x) => /^(\S*\/)?hc (\S+ )*?wait\b/.test(x.args));
+
+// --- a look ---
+
+async function look() {
+  if (process.platform === "win32") return;
+  if (!isOn()) { if (fs.existsSync(FILE) && await lock(5000)) fs.rmSync(FILE, { force: true }); return; }
+  if (!await lock(0)) return;
+  const was = state(), now = Date.now();
+  if (now - was.at >= 0 && now - was.at < 0.8 * TIMES.look) return;
+  const d = await desk();
+  if (!d) return;
+  let odd = null;
+  // One that can't be read now (it ended just then) begins anew, and the look goes on for the others. With the engine away
+  // nothing is known of any: the look ends there and what was known stays, or all would begin anew and be told of twice.
+  const see = (...of) => sample(d, ...of).catch((e) => { if (e?.kind && !["not_found", "finished"].includes(e.kind)) throw e; if (!e?.kind) odd ??= e; return null; });
+  try {
+    const all = await d.all(), programs = new Programs(), list = watchedIn(all, programs, was), seen = [], above = {};
+    for (const t of all) if (t.state === "live" && t.parent && isAgent(t)) { const up = Q.chainOf(t, all, isAgent, knownOf(was, Q.keyOf(t))); if (up.length) above[Q.keyOf(t)] = up; }
+    const isWatched = (c) => list.some(({ t }) => t === c), isExpected = (c) => { const h = was.helpers[Q.keyOf(c)]; return Boolean(h?.expected && now < h.expected.until); };
+    for (const { t } of list) {
+      const key = Q.keyOf(t);
+      seen.push({ key, a: t.address, name: nameOf(t), up: above[key] ?? [],
+        held: Boolean(Q.heldBy(t, all, { isWatched, isExpected, waits: waitsIn(t, programs) })), ev: await see(t, all, programs, was.helpers[key]?.ev) });
+    }
+    const s = { ...Q.next(was, seen, now, { ...TIMES, alive: new Set(all.filter((t) => t.state === "live").map(Q.keyOf)) }), above };
+    // Nothing is typed into one that's quiet itself (tell()), so that one is stepped over too.
+    const climb = (x) => Q.climb(x, now, { ...TIMES, can: (key) => { const t = all.find((y) => Q.keyOf(y) === key); return Q.whyNot(t, { shell: atShell(t) }) ?? (quietNow(x, key) ? { why: "it's quiet itself", gone: false } : null); } });
+    // Whoever would be told of, stepped up or shown now is looked at closely first, all at once.
+    const then = climb(structuredClone(s)), about = new Set(Object.keys(s.helpers).filter((k) => then.helpers[k].level !== s.helpers[k].level || then.helpers[k].row !== s.helpers[k].row));
+    for (const [to, keys] of Q.dueNow(then, TIMES)) {
+      const { why } = await open(d, to, programs);
+      for (const k of keys) if (why === null) about.add(k); else if (then.helpers[k].level === s.helpers[k].level) s.helpers[k].why = why;
+    }
+    save(s);
+    for (const key of await closely(list.map((x) => x.t).filter((t) => about.has(Q.keyOf(t))), all, programs)) Q.goesOn(s.helpers[key], now);
+    climb(s);
+    save(s);
+    for (const [to, keys] of Q.dueNow(s, TIMES)) await tell(d, s, to, keys.filter((k) => about.has(k)), see);
+  } finally { d.close(); }
+  if (odd) throw odd; // said in the log of whoever had it looked
+}
+
+// Tells one coordinator of its helpers, or leaves it for the next look.
+async function tell(d, s, to, keys, see) {
+  if (!keys.length) return;
+  const all = await d.all(), programs = new Programs(), now = Date.now(), watching = watchedIn(all, programs, s), list = [];
+  // Each once more, right before: one that went on is no news.
+  for (const key of keys) {
+    const h = s.helpers[key], t = watching.find((x) => Q.keyOf(x.t) === key)?.t;
+    if (!t) { delete s.helpers[key]; continue; }
+    const ev = await see(t, all, programs, h.ev);
+    if (Q.moved(h.ev, ev, now - s.at)) { Q.goesOn(h, now, ev); continue; }
+    list.push({ h, waits: Q.waitsFor(t, Q.commandOf(programs.of(t).shells[0]?.args) || null, (x) => hide(x, maskShort)) });
+  }
+  save(s);
+  if (!list.length || quietNow(s, to)) return; // never into one that's quiet itself
+  const not = (why) => { for (const { h } of list) Object.assign(h, { told: null, why }); save(s); };
+  const { why } = await open(d, to, programs);
+  if (why !== null) return not(why);
+  for (const { h } of list) h.told = now;
+  save(s);
+  // Once more, after its line was read: it may have ended since. The engine then checks the word itself as it types, but for
+  // "done", which it can't be asked for.
+  const { p, why: late } = await ready(d, to, programs);
+  if (late !== null) return not(late);
+  const word = Q.wordOf(p), is = await d.type(p.address, Q.messageOf(list, now), word === "idle" || word === "working" ? word : null);
+  if (is.why) not(is.why);
+}
+// Whether a coordinator is there and can hear something: { p, why: null } or why not.
+async function ready(d, to, programs) {
+  const p = await d.one(to.split("@")[0]).catch(() => null), shell = atShell(p);
+  if (!p || Q.keyOf(p) !== to) return { p: null, why: "it has ended" };
+  const no = Q.whyNot(p, { shell });
+  return { p, why: no ? no.why : Q.canTell(p, { shell, waits: waitsIn(p, programs) }) === "yes" ? null : "it was busy" };
+}
+// The same, and nobody's words stand in its line. A line that can't be read counts as one with words.
+async function open(d, to, programs) {
+  const { p, why } = await ready(d, to, programs);
+  if (why !== null) return { why };
+  const line = lineOf(appOf(p), await d.picture(p.address, [p.cols, p.rows]).catch(() => null));
+  return { why: line?.empty === true ? null : line ? "there was text in its line" : "its line for messages can't be read" };
+}
+
+// --- what's typed ---
+
+async function expected(args) {
+  let id = null, ms = Q.FOR_MS;
+  for (let i = 0; i < args.length; i++) {
+    const m = /^--for(?:=(.*))?$/.exec(args[i]);
+    if (m) { const v = m[1] ?? args[++i]; ms = Q.forOf(v); if (ms === null) fail(`--for ${v ?? ""}: say it as 30m, 2h or 1h30m, up to 24h`, 2); }
+    else if (id === null && !args[i].startsWith("-")) id = args[i];
+    else fail(`${args[i]}? ${USAGE}`, 2);
+  }
+  if (id === null) fail(`which helper? ${USAGE}`, 2);
+  if (!isOn()) fail("Quiet helpers is off in Settings > Agents, so nothing is said of any helper");
+  const d = await desk();
+  if (!d) fail("Herdr's engine isn't running here, so there's no such helper");
+  const all = await d.all().finally(() => d.close()), named = all.filter((t) => t.address === id || t.name === id), t = named.find((x) => x.state === "live") ?? named[0];
+  if (!t) fail(`there's no terminal ${id} on this computer (hc ls lists them)`);
+  if (t.state !== "live") fail(`${id} has ended`);
+  if (!t.parent) fail(`${id} isn't a helper: no agent started it`);
+  if (!await lock(LONGEST)) fail("another look is still going on: try again in a moment");
+  const s = state(), key = Q.keyOf(t), now = Date.now();
+  const h = s.helpers[key] ?? { a: t.address, name: nameOf(t), up: Q.chainOf(t, all, isAgent, s.above[key]), since: now, quiet: 0, ev: null };
+  s.helpers[key] = { ...h, ...Q.FRESH, over: null, expected: { from: now, until: now + ms } };
+  save(s);
+  process.stdout.write(`Nothing more is said about ${h.name && h.name !== h.a ? `${h.name} (${h.a})` : h.a} until ${Q.clock(now + ms, now)}.\n`);
+}
+
+function list(args) {
+  if (args.some((a) => a !== "--json")) fail(`${args.find((a) => a !== "--json")}? ${USAGE}`, 2);
+  const now = Date.now(), all = isOn() ? Object.values(state().helpers) : [];
+  const out = all.filter((h) => h.due != null || h.expected).map((h) => ({ terminal: h.a, name: h.name || null, coordinator: h.up[0]?.a ?? null, since: h.since, quietMs: h.quiet, told: h.told ?? h.before?.findLast((x) => x.told)?.told ?? null, needsYou: h.row != null, expectedUntil: h.expected?.until ?? null }));
+  if (args.length) { process.stdout.write(`${JSON.stringify({ on: isOn(), quiet: out.filter((h) => !h.expectedUntil), expected: out.filter((h) => h.expectedUntil) }, null, 2)}\n`); return; }
+  if (!isOn()) { process.stdout.write("Quiet helpers is off in Settings > Agents.\n"); return; }
+  for (const h of out) process.stdout.write(`${h.name ? `${h.name} (${h.terminal})` : h.terminal}, a helper of ${h.coordinator}: ${h.expectedUntil ? `its wait is expected until ${Q.clock(h.expectedUntil, now)}` : `quiet since ${Q.clock(h.since, now)}${h.told ? `, told at ${Q.clock(h.told, now)}` : ", not told yet"}${h.needsYou ? ", in Needs you" : ""}`}\n`);
+  if (!out.length) process.stdout.write("No helper is quiet.\n");
+}
+
+const [verb, ...args] = process.argv.slice(2);
+if (!verb || ["--help", "-h", "help"].includes(verb)) process.stdout.write(`${USAGE}\n\nHerdr tells an agent when a helper it started has done nothing for 20 minutes. expected answers that the wait is\nexpected: nothing more is said about that helper until then.\n`);
+else if (verb === "list") list(args);
+else if (process.platform === "win32" && verb === "expected") fail("quiet helpers aren't looked at on Windows yet");
+else if (verb === "expected") { await expected(args); process.exit(0); }
+else if (verb === "look" && !args.length) { setTimeout(() => process.exit(1), LONGEST).unref(); await look(); process.exit(0); }
+else fail(`${verb}? ${USAGE}`, 2);

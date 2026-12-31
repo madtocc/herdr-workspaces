@@ -7,7 +7,7 @@
 //            (macSection, from ~/.herdr/phone/phones.json). It belongs to no workspace, so every scope shows it, and
 //            its heading is only there with a row under it
 //   blocked  Blocked agents & failed runs: the bell's own Needs you rows (notif.js buildItems) that are
-//            an agent or a helper waiting on you, or an automation run that needs you, failed, timed
+//            an agent or a helper waiting on you, a helper that has gone quiet, or an automation run that needs you, failed, timed
 //            out, needs a sign-in or whose check failed; and, while unread, the red updates of a run
 //            that ended badly (failed, no outcome, didn't start, didn't run), which the bell files
 //            under Updates (bellSections)
@@ -128,11 +128,11 @@ export function bellSections(items, { runs = [], prs = {} } = {}) {
       const global = id.startsWith("run:*/");
       out.blocked.push({ ...base, kind: "run", name, status: runStatus(it, r), summary, runId: r?.id ?? null, global: global || undefined, detail: it.detail ?? "", text: `${name} — ${summary}` });
     } else {
-      // agent:<address>:<tab>:blocked, or sub:<address>:blocked|error (a helper without a pane).
-      const m = /^(agent|sub):([^:]+)/.exec(id);
-      const name = String(it.title ?? "").replace(/\s+(needs you|stopped with an error)$/, "");
-      const summary = /stopped with an error$/.test(it.title ?? "") ? "stopped with an error" : "needs you";
-      out.blocked.push({ ...base, kind: "agent", name, status: summary === "needs you" ? "blocked" : "error", summary, terminal: m?.[2] ?? null,
+      // agent:<address>:<tab>:blocked, sub:<address>:blocked|error (a helper without a pane), or quiet:<address>:<since>.
+      const m = /^(agent|sub|quiet):([^:]+)/.exec(id), quiet = m?.[1] === "quiet";
+      const name = String(it.title ?? "").replace(/\s+(needs you|stopped with an error|has gone quiet)$/, "");
+      const summary = quiet ? String(it.detail ?? "").replace(/^Q/, "q").replace(" · A helper", ", a helper") : /stopped with an error$/.test(it.title ?? "") ? "stopped with an error" : "needs you";
+      out.blocked.push({ ...base, kind: "agent", name, status: quiet ? "quiet" : summary === "needs you" ? "blocked" : "error", summary, terminal: m?.[2] ?? null,
         place: it.place ?? "", detail: it.detail ?? "", text: `${name}${it.place ? ` (${it.place})` : ""} — ${summary}` });
     }
   }

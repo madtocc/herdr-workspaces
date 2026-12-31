@@ -15,6 +15,7 @@
 // Where it looks (the rules are ../inboxfacts.js, the bell's ../notif.js):
 //   agents: `hc ls --json` (a terminal's workspace by its folder, as herdr-ws-agent finds it; a helper with
 //     no pane, which hc lists without a "where", is the bell's sub: row: waiting on you or stopped with an error)
+//   helpers that have gone quiet: ~/.herdr/runner/quiet.json (herdr-ws-quiet)
 //   automation runs, what's allowed and cards' pull requests: the background runner's
 //     ~/.herdr/runner/state.json while it runs, else what Herdr's switcher last published (shared.json in
 //     Herdr's home), else the runners' own memory (~/.herdr/runner/automations.json, prs.json)
@@ -32,6 +33,7 @@
 import * as I from "../inboxfacts.js";
 import * as P from "../putawayfacts.js";
 import { buildItems, parseStore, takeCloses, NOTIF_FILE } from "../notif.js";
+import { quietRows } from "../quietfacts.js";
 import { parseJsonc } from "../specfacts.js";
 import { parseSettings, experimentOn } from "../settingsfacts.js";
 import { parseAgentsFile, parseState, agentsPath, statePath, needsYouItems, gapItems, belongsTo } from "../alwaysfacts.js";
@@ -270,7 +272,8 @@ function main() {
   const state = putAway();
   const store = { ...parsed, dismissed: I.agentDismissals(withCloses(state, parsed, listed, st.runs).dismissed) };
   const mine = assistantNow(notes);
-  const items = buildItems({ always: { assistant: mine?.shown }, agents, terminals, spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
+  const quiet = parseSettings(read(`${HOME}/.herdr/settings.jsonc`)).quietHelpers === false ? [] : quietRows(read(`${RUNNER}/quiet.json`), Date.now());
+  const items = buildItems({ always: { assistant: mine?.shown }, quiet, agents, terminals, spaces: [], defs, assigned, runs: st.runs, automations: st.automations, prs: st.prs, store, features: f });
   const sections = { ...I.emptySections(), ...I.bellSections(items, { runs: st.runs, prs: st.prs }) };
   if (process.platform === "darwin" && experimentOn(parseSettings(read(`${HOME}/.herdr/settings.jsonc`)), "phone")) sections.mac = I.macSection(read(`${HOME}/.herdr/phone/phones.json`));
   const names = Object.fromEntries(defs.map((d) => [d.id, d.name]));

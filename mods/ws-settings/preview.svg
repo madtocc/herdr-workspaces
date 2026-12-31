@@ -168,7 +168,7 @@
   <text x="971" y="176.5" fill="#e8e9eb" font-size="13" text-anchor="middle">Hide agent tabs</text>
   <text x="421" y="232" fill="#a5a8ae" font-size="12">What agents started through the launcher get, which agents the + menu lists, and where their tabs show.</text>
   <text x="421" y="275" fill="#e8e9eb" font-size="13" font-weight="600">Starting agents</text>
-  <rect x="419" y="285" width="633" height="192" rx="11" fill="#1b1c20" stroke="#303237"/>
+  <rect x="419" y="285" width="633" height="262" rx="11" fill="#1b1c20" stroke="#303237"/>
   <text x="435" y="310" fill="#e8e9eb" font-size="13.5">Herdr guide for every agent</text>
   <text x="435" y="328" fill="#a5a8ae" font-size="12">Agents started through the launcher get ~/.herdr/AGENTS.md, how to use</text>
   <text x="435" y="345" fill="#a5a8ae" font-size="12">automations, helpers and the board, before the workspace's own instructions.</text>
@@ -182,6 +182,12 @@
   <text x="435" y="441" fill="#a5a8ae" font-size="12">conversation after a reboot or a logout.</text>
   <text x="435" y="460" fill="#a5a8ae" font-size="12">On: 3 agents would come back</text>
   <rect x="1000" y="419" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="429" r="8" fill="#fff"/>
+  <rect x="419" y="477" width="633" height="1" fill="#303237"/>
+  <text x="435" y="502" fill="#e8e9eb" font-size="13.5">Quiet helpers</text>
+  <text x="435" y="520" fill="#a5a8ae" font-size="12">Tells the agent that started a helper when it has done nothing for</text>
+  <text x="435" y="537" fill="#a5a8ae" font-size="12">20 minutes, and you when that didn't help.</text>
+  <rect x="1000" y="502" width="36" height="20" rx="10" fill="#5b8def"/><circle cx="1026" cy="512" r="8" fill="#fff"/>
+  <g transform="translate(0 70)">
   <!-- Quick replies: a row per line with its ×, then the box that adds one; In the + menu is further down the page -->
   <text x="421" y="515" fill="#e8e9eb" font-size="13" font-weight="600">Quick replies</text>
   <rect x="419" y="525" width="633" height="208" rx="11" fill="#1b1c20" stroke="#303237"/>
@@ -198,5 +204,6 @@
   <text x="446" y="711.5" fill="#7d8089" font-size="13">Add a reply</text>
   <rect x="986" y="693" width="50" height="28" rx="7" fill="#2a2b30" stroke="#303237" opacity="0.6"/>
   <text x="1011" y="711.5" fill="#7d8089" font-size="13" text-anchor="middle">Add</text>
+  </g>
   </g>
 </svg>

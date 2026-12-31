@@ -353,6 +353,7 @@ import { spaceNames, SPACE_IN } from "./phone/spacefacts.js";
 import { idFor, freeColor, configText, indexText } from "./phone/newwsfacts.js";
 import { Features, flips, FOLLOWED } from "./featuregate.js";
 import { NotifLog } from "./notiflog.js";
+import { QuietWatch } from "./quietwatch.js";
 import { LOG_FILE, LIST_AT, readState, write, forgetLines, hasWorkspace } from "./putawayfacts.js";
 import { Windows, heldElsewhere, askWindow, sendElsewhere, windowsOn, forgetWindow } from "./windows.js";
 import { mayClaim, goWorkspace } from "./windowfacts.js";
@@ -927,6 +928,9 @@ export default class Workspaces extends View {
       featureOn: (k) => this.features.on(k), log: (m) => console.log(m), secretCli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-secret`,
       // One notice per agent and change: a toast here, which ws-toast puts on the desktop while Herdr isn't in front.
       post: (n) => notify({ title: n.title, body: n.body, level: "info", action: n.action }) });
+    // Helpers that went quiet (quietwatch.js): looked at here only while this copy runs the automations too.
+    this.quiet = new QuietWatch({ exec, cli: () => `${appHome()}/mods/ws-switcher/bin/herdr-ws-quiet`, log: (m) => console.log(`ws-switcher: ${m}`),
+      on: () => { const s = shared("workspaces.settings") ?? this.settings; return !s || window()?.platform === "windows" ? null : s.quietHelpers !== false; } });
     // The agents of the assistant's tasks (assistwork.js): started here by this window's presses, whoever runs the checks;
     // followed here only while this copy does.
     this.replying = new Set(); // the agents an answer is on its way to, from here
@@ -1000,7 +1004,7 @@ export default class Workspaces extends View {
       cx.timer.every(5000, () => setShared("workspaces.switcher.alive", { at: Date.now() }));
       this.updateInit(cx);
     }
-    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.readBlock(cx); this.fitBlock(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) { this.alwaysRun.tick(cx); this.assistWork.tick(cx); this.always.phoneLook(); } if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
+    cx.timer.every(500, (cx) => { this.win.tick(cx); this.sync(); this.readBlock(cx); this.fitBlock(); this.requests(cx); this.notif.tick(); this.followFeatures(); this.followBeside(cx); if (this.mine()) { this.runner.tick(cx); if (!checking()) { this.alwaysRun.tick(cx); this.assistWork.tick(cx); this.always.phoneLook(); this.quiet.tick(); } if (this.features.on("board")) { this.prs.tick(cx); this.gh.tick(cx); } if (this.features.on("specs")) this.tell.tick(cx); } if (this.features.on("board")) this.hands.tick(cx); this.scratch.tick(cx); if (!checking()) { this.always.tick(cx); this.connectors.tick(cx); } if (spaces().some((s) => !this.known.has(s.id))) cx.notify(); });
   }
 
   async close() {
