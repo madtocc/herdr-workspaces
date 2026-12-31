@@ -214,7 +214,22 @@ const ALWAYS = {
   // A spec's episode, by the spec's title.
   listen: (on, how) => `${how === "stopped" ? "Stopped the episode of" : "Made an episode of"} “${on}”`,
 };
-const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what))?.(on, how) ?? null : null);
+// Pull requests, git's own steps and worktrees. on: "Shop · feat/cart", or with the pull request's number.
+const HANDED = { checks: "failing checks", changes: "requested changes", conflicts: "conflicts", behind: "a branch that's behind", pull: "a pull", push: "a push", update: "an update" };
+const CODE = {
+  "pr-merge": (on, how) => (how === "queue" ? `Put ${on} into the merge queue` : `Merged ${on}${text(how) ? ` (${how})` : ""}`),
+  "pr-ready": (on) => `Marked ${on} ready`,
+  "pr-open": (on, how) => `Opened a ${how === "draft" ? "draft " : ""}pull request: ${on}`,
+  "pr-text": (on) => `Had a pull request's text written: ${on}`,
+  commit: (on, how) => `Committed ${/^\d+ files$/.test(how) ? (how === "1 files" ? "1 file" : how) : "changes"} in ${on}`,
+  push: (on) => `Pushed ${on}`,
+  pull: (on) => `Pulled ${on}`,
+  "tree-open": (on) => `Made a worktree: ${on}`,
+  "tree-update": (on) => `Updated the worktree ${on}`,
+  "tree-remove": (on, how) => `Removed the worktree ${on}${how === "lost" ? ", with what was unsaved" : ""}`,
+  "hand-over": (on, how) => { const all = String(how ?? "").split("+").map((k) => of(HANDED, k)).filter(Boolean); return `Handed ${all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0] ?? "something"} of ${on} to an agent`; },
+};
+const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what) ?? of(CODE, what))?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };

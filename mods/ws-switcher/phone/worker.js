@@ -56,6 +56,11 @@ import { NewWs } from "./newws.js";
 import { Does } from "./does.js";
 import { Autos } from "./autos.js";
 import { Listens } from "./listens.js";
+import { Longs } from "./longs.js";
+import { CardOwed } from "./cardowed.js";
+import { PrMerge } from "./prmerge.js";
+import { Remotes } from "./remotes.js";
+import { Pulls } from "./prs.js";
 import { Reads1 } from "./reads1.js";
 import { Tasks } from "./tasks.js";
 import { AlwaysChat } from "./alwayschat.js";
@@ -169,6 +174,11 @@ export class Worker {
     this.autos = new Autos({ reads: this.reads, does: this.does, home: this.reads.home, starts: this.starts, now: this.d.now, log: this.d.log, ...d.autos });
     this.looked.after = (things) => this.autos.texts.tidy(things);
     this.listens = new Listens({ reads: this.reads, does: this.does, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.listen });
+    this.remotes = new Remotes({ files: this.reads.files, home: this.reads.home, dir: d.dir });
+    this.longs = new Longs({ gate: this.gate, does: this.does, remotes: this.remotes, dir: d.dir, home: this.reads.home, log: this.d.log, ...d.longs });
+    this.cardOwed = new CardOwed({ reads: this.reads, put: this.owes.put, log: this.d.log }); // what a merge or a new pull request leaves to be written on a card
+    this.pulls = new Pulls({ reads: this.reads, remotes: this.remotes, longs: this.longs, home: this.reads.home, dir: d.dir, agents: (top) => this.gitDo?.agents(top) ?? { agents: [], unsure: true }, hand: async (ws, phone, what) => this.troubles?.hand(ws, phone, what) ?? null, now: this.d.now, log: this.d.log, ...d.pulls });
+    this.merges = new PrMerge({ reads: this.reads, does: this.does, longs: this.longs, remotes: this.remotes, pulls: this.pulls, cardOwed: this.cardOwed, home: this.reads.home, dir: d.dir, log: this.d.log });
     new Reads1({ gate: this.gate, reads: this.reads, does: this.does, rows: (ws) => this.settings.accounts.rows(ws), now: this.d.now, log: this.d.log });
     this.tasks = new Tasks({ reads: this.reads, does: this.does, starts: this.starts, home: this.reads.home, log: this.d.log, ...d.tasks });
     this.chats = new AlwaysChat({ reads: this.reads, does: this.does, tasks: this.tasks, home: this.reads.home });
@@ -204,6 +214,7 @@ export class Worker {
     await this.newWs.start(); // before the presses that were begun are judged
     await this.settings.start();
     this.autos.start();
+    this.longs.start();
     this.starting.look();
     this.backs.start();
     await this.listen("control", (s) => this.command(s));
@@ -250,6 +261,8 @@ export class Worker {
     this.agentNumbers.stop();
     this.compacts.stop();
     this.listens.stop();
+    this.longs.stop();
+    this.pulls.stop();
     this.reads.stop();
     this.left.stop();
     this.netWatch?.end();

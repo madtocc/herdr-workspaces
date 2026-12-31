@@ -15,13 +15,13 @@ import { covers, inOf, inside, same } from "./fence.js";
 import { mayName } from "./git.js";
 import { decode, textOf } from "./filekind.js";
 import { LEFT_OUT, nfc } from "./gitwords.js";
+import { WIDE, bytesOf, each, head, partOf, takeApart, within } from "./patch.js";
 
 const MB = 1024 * 1024;
 const LARGE = 16 * MB;               // a side over it: only its size
 const OUTPUT = 48 * MB;              // of git's comparison
 const PICTURE = 64 * MB;             // of an old picture that's looked at whole
-const ROWS = 400, BYTES = 64 * 1024; // a part of a change
-const WIDE = 2000, LINE = 60_000;    // of a row: what its part has of it, and what one call brings of the rest
+const LINE = 60_000;                 // of a row's rest: what one call brings of it
 const FULL = 200 * 1024;             // of the rest of a line, or of colours, as they're sent
 const LINES = 1000;                  // rows or lines whose colours are asked for at once
 const FIRST = 100, WAIT = 10_000;    // ms for the colours that go along with a text, and for those asked for alone
@@ -35,7 +35,6 @@ const literal = (file) => `:(top,literal)${file}`; // a name is a name, whatever
 // One path in other capitals, too: git's list may have a name so, and most disks take it for the same.
 const alike = (a, b) => covers(a, b) && covers(b, a);
 const isText = (b) => !b.subarray(0, 8000).includes(0); // as git tells
-const bytesOf = (s) => Buffer.byteLength(JSON.stringify(s));
 const plain = (text) => text.replace(/^\ufeff/, "").replaceAll("\r\n", "\n"); // as Files shows it, so both have the same colours
 const count = (lines) => lines.length - (lines.at(-1) === "" ? 1 : 0);
 // Another path of the place as its repo has it: the repo can begin deeper or further up.
@@ -47,35 +46,6 @@ function pathsOf(repo, command, file, alone) {
   return [literal(file), ...(alone || command === "ls-tree" ? [] : (repo.paths ?? []).filter((p) => p.startsWith(LEFT_OUT)))];
 }
 const NAMELESS = { "cat-file": /^[0-9a-f]{40,64}$/, config: /^[\w.-]+$/ }; // the commands without a file, and how their last word looks: an id that old() gave, a setting
-const within = (v, least, most, other) => (Number.isFinite(v) ? Math.min(most, Math.max(least, Math.trunc(v))) : other);
-
-// --- git's rows ---
-
-const PLACE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-
-// git diff's output for one file: { binary, body, rows, pieces, add, del }. A row is its sign and its text; a piece is
-// [old number, new number, how many rows]. body: the bytes the rows were made from.
-export function takeApart(out) {
-  const at = out.indexOf("\n@@ "), rows = [], pieces = [];
-  if (at < 0) return { binary: /^(Binary files |GIT binary patch)/m.test(out.toString("latin1")), body: Buffer.alloc(0), rows, pieces, add: 0, del: 0 };
-  const body = out.subarray(at + 1), lines = body.toString("utf8").split("\n");
-  if (lines.at(-1) === "") lines.pop(); // git's own last line break
-  let add = 0, del = 0;
-  for (let i = 0; i < lines.length;) {
-    const m = PLACE.exec(lines[i++]);
-    if (!m) throw no("failed");
-    let old = Number(m[2] ?? 1), now = Number(m[4] ?? 1);
-    const first = rows.length;
-    while (i < lines.length && (old > 0 || now > 0 || lines[i][0] === "\\")) {
-      const row = lines[i++] || " "; // diff.suppressBlankEmpty leaves the sign of an empty line out
-      if (row[0] === "+") { now--; add++; } else if (row[0] === "-") { old--; del++; } else if (row[0] === " ") { old--; now--; } else if (row[0] !== "\\") throw no("failed");
-      rows.push(row);
-    }
-    if (old || now) throw no("failed"); // cut off
-    pieces.push([Number(m[1]), Number(m[3]), rows.length - first]);
-  }
-  return { binary: false, body, rows, pieces, add, del };
-}
 
 // A file that's gone, as git would say it.
 function allGone(text) {
@@ -83,24 +53,6 @@ function allGone(text) {
   for (let i = 0; i < n; i++) rows.push(`-${lines[i]}`);
   if (n && !whole) rows.push("\\ No newline at end of file");
   return { rows, pieces: rows.length ? [[1, 0, rows.length]] : [], add: 0, del: n };
-}
-
-// fn(row, its number, old number, new number) for the rows from up to and without upto: the numbers they have or would have.
-function each({ rows, pieces }, from, upto, fn) {
-  let first = 0;
-  for (const [o, n, many] of pieces) {
-    if (first >= upto) return;
-    if (first + many > from) {
-      let old = o, now = n;
-      for (let i = first; i < first + many && i < upto; i++) {
-        const sign = rows[i][0];
-        if (i >= from) fn(rows[i], i, old, now);
-        if (sign !== "+" && sign !== "\\") old++;
-        if (sign !== "-" && sign !== "\\") now++;
-      }
-    }
-    first += many;
-  }
 }
 
 // Do the rows stand in the two texts? old: yes or no. now: "whole", "ends" when only the \r in front of the line breaks is
@@ -122,44 +74,6 @@ function standsIn(change, old, now) {
 function endsOf(text) {
   const all = text.split("\n").length - 1, cr = text.split("\r\n").length - 1;
   return !all ? null : cr === all ? "crlf" : cr ? null : "lf";
-}
-
-// --- parts ---
-
-// The first signs of a text, never half of one that's made of two.
-function head(text, most) {
-  if (text.length <= most) return text;
-  const c = text.charCodeAt(most - 1);
-  return text.slice(0, c >= 0xd800 && c <= 0xdbff ? most - 1 : most);
-}
-const shown = (row) => (row.length > WIDE + 1 ? row[0] + head(row.slice(1, WIDE + 2), WIDE) : row);
-
-// The part of a change that begins at from; or, when it goes backwards, the one that ends at upto.
-function partOf(change, { from = 0, upto = null, most = ROWS }) {
-  const all = change.rows.length, back = upto !== null;
-  let a = within(from, 0, all, 0), b = back ? within(upto, a, all, all) : a, bytes = 0;
-  const text = [], long = [], limit = within(most, 1, ROWS, ROWS), low = a;
-  if (back) a = b;
-  while (text.length < limit && (back ? a > low : b < all)) {
-    const i = back ? a - 1 : b, row = shown(change.rows[i]);
-    bytes += bytesOf(row);
-    if (bytes > BYTES && text.length) break;
-    text.push(row);
-    if (change.rows[i].length > WIDE + 1) long.push([i, change.rows[i].length - 1]);
-    if (back) a--; else b++;
-  }
-  if (back) { text.reverse(); long.reverse(); }
-  const pieces = [];
-  let first = 0;
-  for (const [o, n, many] of change.pieces) {
-    const x = Math.max(first, a), y = Math.min(first + many, b);
-    if (x < y) {
-      if (x === first) pieces.push([o, n, y - x]);
-      else each(change, x, x + 1, (_row, _i, old, now) => pieces.push([old, now, y - x])); // it goes on: with its next numbers
-    }
-    first += many;
-  }
-  return { from: a, upto: b, text: text.join("\n"), pieces, ...(long.length && { long }) };
 }
 
 // The row somebody was at: the nearest that has these words, else the nearest by its number.

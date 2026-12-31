@@ -8,15 +8,16 @@
 //   { is: "no", why, … }     nothing was done, and nothing will be
 //   { is: "running", step, since }
 //   { is: "never" }          it never came, or was stopped before anything was done, and can't count any more
-//   { is: "unsure" }         the part for phones ended at that very moment, and nothing on this Mac tells
+//   { is: "unsure", stands? } the part for phones ended at that very moment, and nothing on this Mac tells. stands: how the thing is now
 //
 // While its workspace is off it says `is` alone.
 //
-//   does.kind(what, { judge(entry), tells(entry), nows?(entry), off?, over?(entry) })
-//     judge: what this Mac's files say of one that was begun and has no end: { is: "in" | "no" | "never" | "unsure", why?, later? }; later:
-//     it still goes on. At once, and without waiting. tells: the fields beside `in`, asked each time (may be a promise). off: which
+//   does.kind(what, { judge(entry), tells(entry), nows?(entry), stands?(entry), off?, over?(entry) })
+//     judge: what this Mac's files say of one that was begun and has no end: { is: "in" | "no" | "never" | "unsure", why?, later?, step?, since? }; later:
+//     it still goes on, at that step. At once, and without waiting. tells: the fields beside `in`, asked each time (may be a promise). off: which
 //     switch in Settings, Features it needs. nows: what stands beside a `no` ({ now }), asked each time as tells is and never kept, for what may
 //     have to stay on this Mac by the time it's asked again. over: its end is on the disk, so what it left can go.
+//     stands: the fields beside `unsure`, as nows.
 //   does.once({ phone, ws, what, act, asked, wait }, async (run) => …)
 //     asked: all that was asked with it, so the same number with other words is no number. What fn answers: { is: "in", … }, { is: "no",
 //     why, … }, or null: judge() is to say. An error with a word of the gate's ends it before anything counts.
@@ -94,11 +95,15 @@ export class Does {
 
   // As the phone hears it.
   async says(x) {
-    const running = () => ({ is: "running", step: x.how?.step ?? "begins", since: x.how?.since ?? x.at });
+    const running = (at) => ({ is: "running", step: x.how?.step ?? at?.step ?? "begins", since: x.how?.since ?? at?.since ?? x.at });
     if (!x.going && x.state === "begun") { this.presses.settle(x); this.over(x); }
     let r;
     if (x.going) r = running();
-    else if (x.state === "begun") r = this.kinds.get(x.what).judge(x)?.later ? running() : { is: "unsure" };
+    else if (x.state === "begun") {
+      const kind = this.kinds.get(x.what), said = kind.judge(x);
+      if (["in", "no", "never"].includes(said?.is) && !said.later) return this.says(x); // it ended since it was settled above
+      r = said?.later ? running(said) : { is: "unsure", ...(await kind.stands?.(x)) };
+    }
     else if (x.state === "in") r = { is: "in", ...x.more, ...(await this.kinds.get(x.what).tells?.(x)) };
     // What it was refused with isn't written down: after a new start of this program it's to be asked again.
     else if (x.state === "no") { const { off, nows } = this.kinds.get(x.what); r = no(x.why, { ...(x.more ?? (x.why === "changed" ? { now: null } : x.why === "off" && off ? { off } : {})), ...(await nows?.(x)) }); }

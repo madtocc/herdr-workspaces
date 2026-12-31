@@ -110,13 +110,17 @@ const said = (out) => String(out ?? "").split(/\r?\n/).map((l) => l.trim().repla
 // What stops any git that reaches a remote: a login, or the network. verb: "push" or "pull". null: neither.
 // Only git's own last words and ssh's count: a hook's output may well say "Connection refused" of something else.
 const REACH = /^(remote: )?(fatal:|error: RPC failed|ssh:|kex_exchange|Host key verification failed|Connection (closed|reset|timed out)|\S+: Permission denied \()/;
-export function reachWhy(out, { verb, remote = "origin" }) {
+// In one word: signed_out or offline.
+export function reachWord(out) {
   const s = String(out ?? "").split(/\r?\n/).filter((l) => REACH.test(l.trim())).join("\n");
-  if (/could not read (Username|Password)|terminal prompts disabled|Authentication failed|authentication required|Permission denied \(|Host key verification failed|unable to get password|HTTP 401|user interactivity has been disabled/i.test(s))
-    return `git needs your login for ${remote}: ${verb} once from a terminal, then try again.`;
-  if (/Could not resolve host|unable to access .*(resolve|connect|timed out|unreachable)|(Connection|Operation) (timed out|refused|reset)|Network is (unreachable|down)|No route to host/i.test(s))
-    return `Couldn't reach ${remote}. Check the connection, then try again.`;
+  if (/could not read (Username|Password)|terminal prompts disabled|Authentication failed|authentication required|Permission denied \(|Host key verification failed|unable to get password|HTTP 401|user interactivity has been disabled/i.test(s)) return "signed_out";
+  if (/Could not resolve host|unable to access .*(resolve|connect|timed out|unreachable)|(Connection|Operation) (timed out|refused|reset)|Network is (unreachable|down)|No route to host/i.test(s)) return "offline";
   return null;
+}
+export function reachWhy(out, { verb, remote = "origin" }) {
+  const word = reachWord(out);
+  if (word === "signed_out") return `git needs your login for ${remote}: ${verb} once from a terminal, then try again.`;
+  return word === "offline" ? `Couldn't reach ${remote}. Check the connection, then try again.` : null;
 }
 
 // Why origin refused a push: { text, behind }. behind: origin has commits this checkout lacks, so Pull comes first.

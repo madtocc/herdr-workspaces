@@ -8,6 +8,7 @@ import { verified } from "../mods/ws-switcher/signfacts.js";
 import { Does } from "../mods/ws-switcher/phone/does.js";
 import { Presses } from "../mods/ws-switcher/phone/presses.js";
 
+const CODE = JSON.parse(fs.readFileSync(new URL("./phone-code-vectors.json", import.meta.url), "utf8"));
 const V = JSON.parse(fs.readFileSync(new URL("./phone-act-vectors.json", import.meta.url), "utf8")), un = (s) => Buffer.from(s, "base64");
 
 test("the message: the same bytes from its parts and back, and nothing that's written another way", () => {
@@ -21,6 +22,25 @@ test("the message: the same bytes from its parts and back, and nothing that's wr
   const other = un(V.bad.find((b) => b.name === "another version").text);
   assert.deepEqual([A.otherVersion(other), A.otherVersion(un(V.good[0].text))], [true, false]);
   assert.equal(A.messageOf({ ...V.good[4].parts, do: "constructor" }), null);
+});
+
+test("the messages of a pull request and a worktree: the same bytes from their parts and back, and nothing written another way", () => {
+  for (const g of CODE.good) {
+    assert.equal(A.messageOf(g.parts)?.toString("base64"), g.text, g.name);
+    assert.deepEqual(A.partsOf(un(g.text)), g.parts, g.name);
+    assert.ok(verified(un(g.text), un(g.sig), CODE.signKey), g.name);
+  }
+  for (const b of CODE.bad) assert.equal(A.partsOf(un(b.text)), null, b.name);
+});
+
+test("one that ends between two looks is told as it ended, not as one nobody can tell", async () => {
+  const { w, press, start } = world();
+  let asked = 0;
+  w.says = () => ({ is: "unsure", later: true });
+  await press(async (run) => { run.begin({ look: { what: "auto", on: "backup", how: "run" } }); return null; });
+  w.says = () => (++asked < 2 ? { is: "unsure", later: true } : { is: "in" });
+  const next = start();
+  assert.deepEqual(await next.did(), { is: "in", run: "r1" });
 });
 
 const dirs = [];
