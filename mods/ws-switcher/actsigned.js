@@ -6,12 +6,15 @@
 //   herdr-phone act 1             what it's for, and the version
 //   do allow                      allow (an automation's check and script), read (an agent's one-time read), run (with words of the person's own), task (Start on a task),
 //                                 listen (make a spec's episode), button (allow a run button's command and run it), and of a pull request or a worktree: merge, ready, open, remove
+//                                 listen (make a spec's episode), of a pull request or a worktree: merge, ready, open, remove,
+//                                 and file (a changed file that tells agents what to do, or its text from before)
 //   ws acme                       the workspace
 //   item own daily-review         the automation: own <name>, or every <name> for one that every workspace has. read: the request, rq-…
 //                                 task: helper g1 t-mjr0a1-2 6, the assistant's id, its gen, the task and its rev
 //                                 listen: the spec's id, acme/order-emails
 //                                 merge, ready: github.com/acme/shop#12, in small letters; open: without the number; remove: the worktree's key
 //                                 button: its id in commands.json
+//                                 file: the place's key and the path in it, k3f9a1c2d4e5 docs/agents.md
 //   seen <64 hex>                 what the page showed, as this Mac gave it; handed back unread
 //   check <64 hex>                allow: the sum of the check's text as it was shown, or -
 //   script <64 hex>               allow: of the script's text as it was shown, or -; never both -
@@ -34,13 +37,15 @@
 //   title, body <64 hex>          open: the sums of both texts
 //   lost <64 hex>                 remove: the sum of what goes with it, as it was shown
 //   command <64 hex>              button: the sum of its command as it was shown. Then place: the key of the folder it runs in, or -
+//   to <64 hex>                   file: the sum of the text it gets
+//   back 0123456789abcdef         file: the press whose text goes, for Put it back, or -
 //   mac AAAAC3Nz…                 this Mac's own SSH key, the word the phone has from its code
 //   phone p0123456789             its id on this Mac's list
 //   at 1766480580000              when, in milliseconds by this Mac's clock
 //   n 0123456789abcdef            the press's own number, its `act`: used once
 //
 // A sum is SHA-256 in 64 small hex digits. UTF-8, each line ended by one LF, in this order and nothing else: of the lines from
-// check to lost only the word's own. Whatever isn't written exactly so isn't a message.
+// check to back only the word's own. Whatever isn't written exactly so isn't a message.
 
 import { LONGEST, NUMBER, unbase64, partsSum } from "./signfacts.js";
 import { okBranch } from "./prcreatefacts.js";
@@ -67,6 +72,7 @@ const DOES = {
   merge: { item: pull, own: { head, into: branch, method: (v) => /^(squash|merge|rebase)$/.test(v) } },
   ready: { item: pull, own: { head } },
   open: { item: repo, own: { place, branch, head, into: branch, title: sum, body: sum } },
+  file: { item: (v) => { const i = v.indexOf(" "), path = v.slice(i + 1); return i > 0 && place(v.slice(0, i)) && line(path, 1000) && !/^[/~]/.test(path) && !path.split("/").includes(".."); }, own: { to: sum, back: (v) => v === "-" || NUMBER.test(v) } },
   remove: { item: place, own: { branch: (v) => v === "-" || branch(v), head, lost: sum } },
 };
 // The `uses` of these connectors, by their ids.

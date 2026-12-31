@@ -58,6 +58,7 @@ import { Autos } from "./autos.js";
 import { Buttons } from "./buttons.js";
 import { ButtonRun } from "./buttonrun.js";
 import { Listens } from "./listens.js";
+import { FileSave } from "./filesave.js";
 import { Longs } from "./longs.js";
 import { CardOwed } from "./cardowed.js";
 import { PrMerge } from "./prmerge.js";
@@ -180,6 +181,7 @@ export class Worker {
     this.buttonRun = new ButtonRun({ reads: this.reads, does: this.does, buttons: this.buttons, texts: this.autos.texts, lock: (ws, name) => this.cardStarts.lock(ws, name), script: fileURLToPath(new URL("../runbutton.sh", import.meta.url)), home: this.reads.home, now: this.d.now, log: this.d.log, ...d.buttons });
     this.looked.after = (things) => this.autos.texts.tidy(things);
     this.listens = new Listens({ reads: this.reads, does: this.does, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.listen });
+    this.fileSave = new FileSave({ reads: this.reads, does: this.does, before: this.settings.changes.before, dir: d.dir, now: this.d.now, log: this.d.log, ...d.fileSave });
     this.remotes = new Remotes({ files: this.reads.files, home: this.reads.home, dir: d.dir });
     this.longs = new Longs({ gate: this.gate, does: this.does, remotes: this.remotes, dir: d.dir, home: this.reads.home, log: this.d.log, ...d.longs });
     this.cardOwed = new CardOwed({ reads: this.reads, put: this.owes.put, log: this.d.log }); // what a merge or a new pull request leaves to be written on a card
@@ -223,6 +225,7 @@ export class Worker {
     await this.settings.start();
     this.autos.start();
     this.longs.start();
+    this.fileSave.start(); // it waits for disks, so nobody waits for it
     this.starting.look();
     this.backs.start();
     await this.listen("control", (s) => this.command(s));

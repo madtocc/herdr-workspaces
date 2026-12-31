@@ -55,7 +55,7 @@ export function dress(old, text) {
 }
 
 // A text's lines, each with its LF; the last one may have none.
-const linesOf = (text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+export const linesOf = (text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 
 function mixed(was, ends, text) {
   const a = linesOf(was), b = linesOf(text), from = sameLines(a, b);
@@ -87,7 +87,7 @@ const WORK = 2e6;      // and never more comparisons than this at once: thousand
 // For each line of b the line of a that it is, or -1. Rising. First what's the same at the start and at the end; then what
 // is left is compared as a diff does it. When that takes too long, lines that are there only once on both sides hold the
 // rest together, and what's between them is compared in steps.
-function sameLines(a, b) {
+export function sameLines(a, b) {
   const ids = new Map(), num = (l) => ids.get(l) ?? (ids.set(l, ids.size), ids.size - 1);
   const A = Int32Array.from(a, num), B = Int32Array.from(b, num), from = new Int32Array(b.length).fill(-1);
   const trim = (r) => {

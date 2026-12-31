@@ -8,7 +8,7 @@
 import { FRESH, clock, dateWords, daysAgo, whenWords } from "./phonefacts.js";
 
 export const DID = "What phones did";
-export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every file opened after Show and everything shared. Of what was read or written, only a card's or a task's title, a note's first line or what a one-time read asked for is ever in it. A workspace stands there by its name.";
+export const DID_ABOUT = "The last 100 things, and for 30 days also every agent started or continued, every changed setting, every commit, merge, run button and changed file, every file opened after Show and everything shared. Of what was read or written, only a card's or a task's title, a note's first line or what a one-time read asked for is ever in it. A workspace stands there by its name.";
 export const DID_STEP = 20; // lines at first, and with each "Show 20 more"
 export const DID_MOST = 100; // lines at once; after that "Older" puts the next ones in their place, because a render has 50 ms
 export const LOOKED = "What phones looked at";
@@ -214,7 +214,8 @@ const ALWAYS = {
   // A spec's episode, by the spec's title.
   listen: (on, how) => `${how === "stopped" ? "Stopped the episode of" : "Made an episode of"} “${on}”`,
 };
-// Pull requests, git's own steps and worktrees. on: "Shop · feat/cart", or with the pull request's number.
+// Pull requests, git's own steps, worktrees and changed files. on: "Shop · feat/cart", or with the pull request's number; of a file with its path
+// behind it, "Shop · feat/cart: docs/plan.md", or the path alone and its project in item.
 const HANDED = { checks: "failing checks", changes: "requested changes", conflicts: "conflicts", behind: "a branch that's behind", pull: "a pull", push: "a push", update: "an update" };
 const CODE = {
   "pr-merge": (on, how) => (how === "queue" ? `Put ${on} into the merge queue` : `Merged ${on}${text(how) ? ` (${how})` : ""}`),
@@ -227,12 +228,16 @@ const CODE = {
   "tree-open": (on) => `Made a worktree: ${on}`,
   "tree-update": (on) => `Updated the worktree ${on}`,
   "tree-remove": (on, how) => `Removed the worktree ${on}${how === "lost" ? ", with what was unsaved" : ""}`,
+  file: (on, how, item) => {
+    const [, where, file] = (text(item) ? null : /^(.+? · [^:]+): (.+)$/su.exec(on)) ?? [null, text(item), on], of = where ? ` in ${where}` : "", back = /^back/.test(how);
+    return `${back ? "Put" : "Changed"} ${file}${of}${back ? " back" : ""}${/-steers$/.test(how) ? ", which agents follow" : ""}`;
+  },
   "hand-over": (on, how) => { const all = String(how ?? "").split("+").map((k) => of(HANDED, k)).filter(Boolean); return `Handed ${all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0] ?? "something"} of ${on} to an agent`; },
 };
 // A workspace's run buttons: started in the folder or worktree that was picked (item), also after its command was allowed.
 const BUTTON = { start: "Started", stop: "Stopped", again: "Started again:", allow: "Allowed and started" };
 const buttonWords = ({ on, how, item }) => (text(on) && of(BUTTON, how) ? `${of(BUTTON, how)} ${on}${text(item) ? ` in ${item}` : ""}` : null);
-const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : what === "button" ? buttonWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what) ?? of(CODE, what))?.(on, how) ?? null : null);
+const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : what === "button" ? buttonWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what) ?? of(CODE, what))?.(on, how, item) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };

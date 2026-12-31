@@ -2,15 +2,13 @@
 // instructions or to the Herdr guide, and Put it back. The file is written whole or not at all, only while the text the phone
 // was shown still stands there, and what stood there is kept first (before.js).
 //
-// Two phones come one after the other (texts.lock). The Mac's own editors and the agents know no such lock: against them the
-// file is compared once more right before the new one takes its place (put.js).
+// How it's written, kept and judged after a stop is textput.js's; here is which file it is and what it says then.
 
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { instructionsStarter } from "../rulesfacts.js";
-import { put, hold } from "./put.js";
 import { textFile } from "./setfacts.js";
+import { TextPut, Stop, bytesOf } from "./textput.js";
 import { opened, dress, sumOf, WHOLE_MOST } from "./texts.js";
 import { putRule, ruleOk } from "./ruleput.js";
 
@@ -21,13 +19,10 @@ const READ_MOST = 8 << 20; // a longer file isn't read: it's too long for each o
 const SLOW = 2000;         // ms a file may take to open. Then macOS is asking the person, or a share doesn't answer
 
 const no = (why) => ({ is: "no", why });
-const bytesOf = (text) => (text === null ? null : Buffer.from(text, "utf8"));
-const printOf = (bytes) => (bytes === null ? null : crypto.createHash("sha256").update(bytes).digest("hex"));
-class Stop extends Error { constructor(word) { super(word); this.why = word; } }
 
 export class DoTexts {
   // dir: ~/.herdr/phone. before: the one Before there is. waits: how often to look for the lock, for a test.
-  constructor({ dir, gate, homes, before, log = () => {}, waits }) { Object.assign(this, { DOES, gate, homes, before, log, waits, lock: `${dir}/texts.lock` }); }
+  constructor({ dir, gate, homes, before, log = () => {}, waits }) { Object.assign(this, { DOES, gate, homes, before, log, writer: new TextPut({ dir, homes, before, log, waits }) }); }
 
   // parts: changefacts.js. ctx: { with, still(), begin(was, to, more) }. Answers { is: "in", now, same? }, now: the sum of the
   // text that was written, null when the file went, or { is: "no", why }.
@@ -55,24 +50,12 @@ export class DoTexts {
     if (typeof first === "string") return no(ctx.still() ?? first);
     // The file that the settings name now, and where it leads: still the one that was looked at.
     const stands = () => { const f = this.find(ws.id, which); return typeof f === "string" ? f : f.file !== first.file || f.at !== first.at ? "changed" : null; };
-    let kept = false, r = null;
-    try {
-      r = await put(first.file, (raw) => {
-        const why = stands();
-        return why ? { no: why } : this.next(parts, raw, first, ctx);
-      }, {
-        lock: this.lock, waits: this.waits,
-        begin: (was, to) => {
-          const old = bytesOf(was), next = bytesOf(to);
-          this.keep({ act: parts.n, file: first.at, which, ws: ws.id, by: parts.do === "rule" || parts.do === "back" ? parts.do : "save", was: old, to: next });
-          kept = true;
-          ctx.begin(parts.was, opened(next).sum, { by: { which, was: printOf(old), to: printOf(next) }, ...(parts.do === "back" ? { look: { how: which } } : {}) });
-        },
-        last: () => { const why = stands() ?? ctx.still(); if (why) throw new Stop(why); },
-      });
-    } catch (e) { if (!(e instanceof Stop)) throw e; r = no(e.why); }
-    finally { if (kept && r?.is !== "in") this.drop(parts.n); }
-    if (r.is === "in") return { is: "in", now: opened(bytesOf(r.text)).sum, ...(kept ? {} : { same: true }) };
+    const r = await this.writer.put(first.file, {
+      entry: { act: parts.n, file: first.at, which, ws: ws.id, by: parts.do === "rule" || parts.do === "back" ? parts.do : "save" },
+      next: (raw) => this.next(parts, raw, first, ctx), stands, still: ctx.still,
+      begin: ({ next, was, to }) => ctx.begin(parts.was, opened(next).sum, { by: { which, was, to }, ...(parts.do === "back" ? { look: { how: which } } : {}) }),
+    });
+    if (r.is === "in") return { is: "in", now: opened(bytesOf(r.text)).sum, ...(r.kept ? {} : { same: true }) };
     if (r.why === "unsafe") return no(parts.do === "back" ? "changed" : "not_text"); // it isn't UTF-8, so next() was never asked
     return no(r.why);
   }
@@ -140,15 +123,6 @@ export class DoTexts {
     return Promise.race([said, new Promise((done) => { t = setTimeout(done, SLOW, "busy"); })]).finally(() => clearTimeout(t));
   }
 
-  // --- the text from before ---
-
-  keep(what) {
-    try { this.before.keep(what); }
-    catch (e) { if (e?.held) throw new Stop("busy"); if (e?.syscall) throw new Stop("write"); throw e; }
-  }
-  // Its change wasn't written: left there, it would hide the one before it. When it can't go now, tidy() finds it.
-  drop(act) { try { this.before.drop(act); } catch (e) { this.log("a text from before that wasn't needed:", e?.code ?? e?.name); } }
-
   // --- after a stop ---
 
   // What became of one that was begun and never ended: "in", "never", "unsure" (something else stands there since), or "later"
@@ -156,35 +130,10 @@ export class DoTexts {
   async judge({ act, ws, by }) {
     await this.settle();
     if (!by?.which || await this.opens(ws, by.which)) return "later";
-    const held = await hold(this.lock, { waits: this.waits });
-    if (typeof held === "string") return "later";
-    try {
-      const f = this.find(ws, by.which);
-      if (typeof f === "string") return "later";
-      const now = printOf(readOr(f.at));
-      if (now === by.to) return "in";
-      if (now !== by.was) return "unsure";
-      this.drop(act);
-      return "never";
-    } catch (e) { this.log("a text that was begun:", e?.code ?? e?.name); return "later"; }
-    finally { held.free(); }
+    return this.writer.judge({ act, by }, () => { const f = this.find(ws, by.which); return typeof f === "string" ? null : f.at; });
   }
-  // At the start, once all that were begun are judged. A text that was kept, and then the program ended before the change was
-  // begun: nobody asks for that one, and it would hide the entry before it. counted(act): whether that change was begun or is in.
-  async tidy(counted) {
-    const held = await hold(this.lock, { waits: this.waits });
-    if (typeof held === "string") return;
-    try {
-      const seen = new Set();
-      for (const e of this.before.look().reverse()) {
-        if (seen.has(e.file)) continue; // only the newest of a file, and the next one once that has gone
-        const r = counted(e.act) ? null : await this.homes.bytes(e.file, (at) => at === e.file, READ_MOST).catch((x) => (x.word === "not_there" && !isThere(e.file) ? { bytes: null } : null));
-        if (r && printOf(r.bytes) === e.was) this.drop(e.act); else seen.add(e.file);
-      }
-    } finally { held.free(); }
-  }
+  tidy(counted) { return this.writer.tidy(counted); }
 }
 const isThere = (f) => { try { fs.lstatSync(f); return true; } catch { return false; } };
-const readOr = (f) => { try { return fs.readFileSync(f); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
 // What the Mac starts the guide with. Without it there's no guide to add to: a rule alone would take its place for good.
 const guideStarter = () => { try { return fs.readFileSync(new URL("../guide.md", import.meta.url), "utf8"); } catch { throw new Stop("write"); } };
