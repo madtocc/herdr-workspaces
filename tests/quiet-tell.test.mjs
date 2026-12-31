@@ -46,6 +46,19 @@ on("a line that can't be read", async (w) => {
   assert.deepEqual(w.e.calls.filter(([m]) => m === "terminal.send"), []);
 });
 
+on("one that ends between the look at its line and the message gets nothing: its shell would run it", async (w) => {
+  const { c } = await pair(w, {}, { state: "done" });
+  let n = 0;
+  w.e.onLook = (t) => { if (t === c && ++n === 2) w.ends(c); };
+  await w.after(20);
+  assert.deepEqual([n, w.e.calls.filter(([m]) => m === "terminal.send"), w.helper("t2").told, w.helper("t2").why], [2, [], null, "it has ended"]);
+});
+on("the engine is given the word it was seen with, which it checks as it types; there's none for done", async (w) => {
+  const { c, t } = await pair(w), only = () => w.e.calls.filter(([m]) => m === "terminal.send").map(([, , p]) => p.if ?? null);
+  await w.after(20); w.says(c, "working", "1 shell still running"); t.screen += "\na"; await w.after(1); await w.after(20); w.says(c, "done"); t.screen += "\nb"; await w.after(1); await w.after(20);
+  assert.deepEqual(only(), ["idle", "working", null]);
+});
+
 on("helpers that go quiet together come in one message, also a minute apart", async (w) => {
   await pair(w);
   await w.after(1);
@@ -62,6 +75,21 @@ on("one that goes on just before the message isn't told of", async (w) => {
   w.e.onRead = (x) => { if (x === t && ++n === 2) t.screen = "⏺ The suite passed"; };
   await w.after(20);
   assert.deepEqual([w.e.got, w.helper("t2").quiet, w.helper("t2").told], [[], 0, null]);
+});
+
+on("one that hangs in a command of its own is told of while a helper under it works or is expected", async (w) => {
+  w.agent("t1", { state: "idle" }); w.agent("t2", { parent: "t1", name: "mid", msg: "Running npm test" });
+  const a = w.agent("t3", { parent: "t2", name: "a" }); w.agent("t4", { parent: "t2", name: "dev", msg: "1 shell still running", titles: ["npm run dev"] });
+  await w.look(); await w.run("expected", "t4", "--for", "24h");
+  await w.after(19); a.screen += "\na step"; await w.after(1);
+  assert.deepEqual(w.e.got.map((x) => [x.to, /helper mid \(t2\).*a command: "npm test"/.test(x.text)]), [["t1", true]]);
+});
+on("one that sits in hc wait isn't, while that helper works", async (w) => {
+  w.agent("t1", { state: "idle" }); w.agent("t2", { parent: "t1", name: "mid", msg: "Running hc wait --children all", runs: ["sh", ["-c", `perl -e '$0 = "hc wait --children all"; sleep 600' & wait`]] });
+  const a = w.agent("t3", { parent: "t2", name: "a" });
+  await new Promise((r) => setTimeout(r, 300));
+  await w.look(); await w.after(19); a.screen += "\na step"; await w.after(1); a.screen += "\nanother"; await w.after(1);
+  assert.deepEqual([w.e.got, w.helper("t2").quiet], [[], 0]);
 });
 
 on("quiet, at work, quiet again: a new message after 20 new minutes", async (w) => {

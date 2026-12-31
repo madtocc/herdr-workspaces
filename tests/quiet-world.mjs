@@ -11,17 +11,18 @@ export const CLI = fileURLToPath(new URL("../mods/ws-switcher/bin/herdr-ws-quiet
 const COLS = 100, RULE = "─".repeat(COLS), BORN = Date.now() - 5 * 3600e3;
 
 export class Desks extends StandIn {
-  constructor(file) { super(file); Object.assign(this, { got: [], held: new Map(), streams: 0, onRead: () => {} }); }
+  constructor(file) { super(file); Object.assign(this, { got: [], held: new Map(), streams: 0, onRead: () => {}, onLook: () => {} }); }
   rows(t) { return [...t.screen.split("\n"), "", RULE, `❯ ${t.line}`, RULE, `  ${t.foot ?? "? for shortcuts"}`]; }
   call(c, m) {
     const { id, method, params = {} } = m, ok = (result) => c.send({ jsonrpc: "2.0", id, result }), no = (kind) => c.send({ jsonrpc: "2.0", id, error: { message: kind, data: { kind } } }), t = this.terminals.get(params.terminal);
     if (method === "$/cancelRequest") return this.held.get(params.id)?.();
     if (!["terminal.read", "terminal.attach", "terminal.send"].includes(method) || !t) return super.call(c, m);
     this.calls.push([method, t.address, params]);
-    if (method === "terminal.read") { this.onRead(t); return ok({ text: this.rows(t).join("\n") }); }
+    if (method === "terminal.read") { if (this.onRead(t) === "gone") return no("not_found"); return ok({ text: this.rows(t).join("\n") }); }
     if (method === "terminal.attach") {
       const channel = ++this.streams, rows = this.rows(t);
       ok({ channel, terminal: t });
+      this.onLook(t); // its line is being read
       return c.s.write(frame(channel, 0, Buffer.from(`\x18\x1b[!p\x1b[?2004h\x1b[H${rows.join("\r\n")}\x1b[${rows.length - 2};${3 + t.line.length}H\x1b[?9001h`)));
     }
     // As the real one: a message waits behind someone who types, can be called back only for so long, and then goes in with what stands there.
@@ -37,10 +38,10 @@ export class Desks extends StandIn {
 
 export async function world() {
   const h = home(), e = await new Desks(`${h}/e.sock`).open(), kids = [], file = `${h}/.herdr/runner/quiet.json`;
-  const env = { ...process.env, HOME: h, HC_SOCKET: `${h}/e.sock`, CLAUDE_CODE_TMPDIR: `${h}/tmp`, TZ: "Europe/Berlin" };
+  const env = { ...process.env, HOME: h, HC_SOCKET: `${h}/e.sock`, CLAUDE_CODE_TMPDIR: `${h}/tmp`, HERDR_QUIET_STEPS: "2x20", TZ: "Europe/Berlin" };
   for (const k of ["CLAUDE_CONFIG_DIR", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SESSION", "HERDR_QUIET_MS"]) delete env[k];
   const w = {
-    h, e, file,
+    h, e, file, env,
     program(cmd, args) { const p = spawn(cmd, args, { stdio: "ignore", env, detached: true }); kids.push(p); return p; },
     // An agent: state is what it reports (null: its shell is back), runs what its own programs are: [command, args].
     agent(address, { parent = null, name = null, state = "working", msg = "", titles = [], screen = "⏺ Reading the change", line = "", app = "claude-code", runs = ["sleep", ["600"]], at = 0 } = {}) {

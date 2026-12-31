@@ -3,6 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as Q from "../mods/ws-switcher/quietfacts.js";
 import { QuietWatch } from "../mods/ws-switcher/quietwatch.js";
+import { hide } from "../mods/ws-switcher/phone/chatwords.js";
+import { maskShort } from "../mods/ws-switcher/phone/secret.js";
 import { open } from "../scripts/drive.mjs";
 import { MIN, SQUEEZED } from "./quiet-world.mjs";
 
@@ -35,8 +37,39 @@ test("the command it waits for is said as the agent gave it, without the line Cl
   const wrapped = `/bin/zsh -c source ~/.claude/shell-snapshots/s.sh 2>/dev/null || true && { \\builtin unalias -- 'which'; } || true && eval 'until grep -q '"'"'PASSED'"'"' run.log; do sleep 5; done\\012echo it' < /dev/null && pwd -P >| /tmp/x`;
   assert.equal(Q.commandOf(wrapped), "until grep -q 'PASSED' run.log; do sleep 5; done echo it");
   assert.equal(Q.commandOf("/bin/bash -lc npm test -- --watch=false"), "npm test -- --watch=false");
-  assert.equal(Q.waitsFor({ status: { state: "working" } }, Q.commandOf(wrapped)), `a command: "until grep -q 'PASSED' run.log; do sleep 5; done echo it"`);
-  assert.equal(Q.waitsFor({ status: { state: "working", msg: "Thinking" } }, Q.commandOf(undefined)), null);
+  assert.equal(Q.waitsFor({ status: { state: "working" } }, Q.commandOf(wrapped), (x) => x), `a command: "until grep -q 'PASSED' run.log; do sleep 5; done echo it"`);
+  assert.equal(Q.waitsFor({ status: { state: "working", msg: "Thinking" } }, Q.commandOf(undefined), (x) => x), null);
+});
+
+test("a key in a command or its title is dots, before the words are cut", () => {
+  const says = (msg, titles = []) => Q.waitsFor({ status: { state: "working", msg: `Running ${msg}` }, records: Object.fromEntries(titles.map((title, i) => [i, { state: "working", title }])) }, null, (x) => hide(x, maskShort));
+  const HEAD = "Authorization: Bearer sk-live-0123456789abcdef";
+  assert.equal(says(`curl -N -H '${HEAD}' https://api.example.com/x`), `a command: "curl -N -H 'Authorization: Bearer •••' https://api.example.com/x"`);
+  assert.equal(says("x", [`curl -H '${HEAD}'`]), `a background command: "curl -H 'Authorization: Bearer •••'"`);
+  for (const [cmd, is] of [["deploy --token hunter2 --region eu", "deploy --token ••• --region eu"], ["DB_PASSWORD=hunter2 npm test", "DB_PASSWORD=••• npm test"], ["curl -u ann:hunter2 https://x.example", "curl -u ann:••• https://x.example"], ["curl -H 'X-Api-Key: abc123' x", "curl -H 'X-Api-Key: •••' x"], ["curl -H 'Authorization: Basic YW5uOmh1bnRlcjI=' x", "curl -H 'Authorization: Basic •••' x"]]) assert.equal(says(cmd), `a command: "${is}"`);
+  // What only names where one comes from, and ordinary words, stay.
+  for (const cmd of ["deploy --token $TOKEN --region eu", "git log --author Ann", "npm test -- --grep token", "until grep -q PASSED run.log; do sleep 5; done", "TOKEN=$(cat t) npm test"]) assert.equal(says(cmd), `a command: "${cmd}"`);
+  assert.ok(!/sk-l|0123/.test(says(`${"a".repeat(60)} -H '${HEAD}'`)), "cut in the middle of it");
+});
+
+test("a close look: programs that use the processor in most steps work, all together; a loop that polls, a hang and servers at rest don't", () => {
+  const steps = (each) => each.reduce((all, used) => [...all, { 1: all.at(-1)[1] + used }], [{ 1: 5 }]);
+  assert.equal(Q.busy(steps(Array(12).fill(0.02))), true);
+  assert.equal(Q.busy(steps([...Array(7).fill(0.24), ...Array(5).fill(0)])), true);
+  assert.equal(Q.busy(steps([...Array(6).fill(0.24), ...Array(6).fill(0)])), false, "half isn't most");
+  assert.equal(Q.busy(steps(Array(12).fill(0.01))), false);
+  assert.equal(Q.busy(steps([3, ...Array(11).fill(0)])), false, "one burst");
+  assert.equal(Q.busy(Array.from({ length: 13 }, (_, i) => ({ [i]: 0.2 }))), true, "a new program each time");
+  assert.equal(Q.busy(Array.from({ length: 13 }, (_, i) => Object.fromEntries(Array.from({ length: 4 }, (_, k) => [k, i * 0.01])))), true, "four that use a little each");
+  assert.equal(Q.busy(Array.from({ length: 13 }, () => ({}))), false);
+});
+
+test("an entry of the state's file that isn't as it should be is dropped, the others stay", () => {
+  const good = { a: "t2", name: "a", up: [{ a: "t1", c: 1, name: "" }], since: 1, quiet: 5, ev: null }, read = (h) => Object.keys(Q.parseQuiet(JSON.stringify({ at: 7, helpers: { bad: h, good } })).helpers);
+  for (const bad of [{ up: [null] }, { up: [{ a: 1, c: 1 }] }, { up: null }, { before: [null] }, { before: {} }, { quiet: "5" }, { ev: "x" }, { level: -1 }, { due: "now" }, { expected: {} }, { over: 5 }, { row: true }, { a: 3 }]) assert.deepEqual(read({ ...good, ...bad }), ["good"], JSON.stringify(bad));
+  for (const bad of [null, 5, "x", []]) assert.deepEqual(read(bad), ["good"]);
+  assert.deepEqual(read(good), ["bad", "good"], "a good one stays");
+  assert.deepEqual(Q.parseQuiet(JSON.stringify({ at: 7, helpers: [], above: { x: [null], y: good.up } })), { at: 7, helpers: {}, above: { y: good.up } });
 });
 
 test("--for takes minutes and hours up to a day", () => {

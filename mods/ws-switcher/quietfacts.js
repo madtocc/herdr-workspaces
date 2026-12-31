@@ -2,8 +2,8 @@
 // told. bin/herdr-ws-quiet does the looking and the sending. Pure: no imports, no files, no clock.
 //
 // A helper is quiet when three things stood still at every look: its conversation, its screen without what moves by
-// itself (screenWords), and the processor time of its programs (worked). Quiet, not stuck: a wait for something
-// elsewhere looks the same from here.
+// itself (screenWords), and the processor time of its programs (worked). Before anything is said of it, its programs are
+// looked at once more, closely (busy). Quiet, not stuck: a wait for something elsewhere looks the same from here.
 //
 // A helper is known by its address and when it was made (keyOf), because addresses are used again.
 //
@@ -15,11 +15,13 @@
 //   level              whose turn it is to hear of it, a place in up
 //   due, from          since when that one has to hear of it, null: not yet; and for how long it had been quiet then
 //   told               when that went out, null: not yet. It's set before the sending, so a crash never tells twice
+//   why                why it didn't go in at the last try, null: it wasn't tried
 //   before             those below that one: [{ a, name, told, why }], why: why it wasn't told
 //   row                since when it's in Needs you, because nobody is left above, null: it isn't
 //   expected           { from, until }: its coordinator said that this wait is expected
 //   over               the same, once that time has passed
-// } } }
+// } }, above: { key: up } } of every agent that another one started, also while it isn't looked at: one whose coordinator
+//                    has ended is known by it for a helper
 
 export const QUIET_MS = 20 * 60e3;
 export const LOOK_MS = 60e3;      // how often it's looked
@@ -32,12 +34,26 @@ const arr = (v) => (Array.isArray(v) ? v : []);
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 
 export const keyOf = (t) => `${t.address}@${t.created_ms}`;
-export const emptyState = () => ({ at: 0, helpers: {} });
-export function parseQuiet(text) {
+export const emptyState = () => ({ at: 0, helpers: {}, above: {} });
+// Nobody has heard of it.
+export const FRESH = { level: 0, due: null, from: 0, told: null, why: null, before: [], row: null };
+
+// The file is data: an entry that isn't as it's written here is dropped, and that helper begins anew. What's missing is
+// as in a new one.
+const num = Number.isFinite, or = (is) => (v) => v === null || is(v), text = (v) => typeof v === "string", plain = (v) => v === obj(v);
+const all = (is) => (v) => Array.isArray(v) && v.every((x) => plain(x) && is(x)), time = or((v) => plain(v) && num(v.from) && num(v.until));
+const ways = all((x) => text(x.a) && num(x.c) && text(x.name ?? ""));
+const IS = { a: text, name: or(text), up: ways, since: num, quiet: num, ev: or(plain), level: (v) => Number.isInteger(v) && v >= 0, due: or(num), from: num, told: or(num), why: or(text),
+  before: all((x) => text(x.a) && or(num)(x.told ?? null)), row: or(num), expected: time, over: time };
+export function parseQuiet(words) {
   let o = null;
-  try { o = JSON.parse(text ?? "null"); } catch {}
-  const helpers = Object.fromEntries(Object.entries(obj(o?.helpers)).filter(([, h]) => h && typeof h.a === "string" && Array.isArray(h.up)));
-  return { at: Number.isFinite(o?.at) ? o.at : 0, helpers };
+  try { o = JSON.parse(words ?? "null"); } catch {}
+  const helpers = {};
+  for (const [key, was] of Object.entries(obj(o?.helpers))) {
+    const h = { name: "", since: 0, quiet: 0, ev: null, ...FRESH, expected: null, over: null, ...obj(was) };
+    if (Object.keys(IS).every((k) => IS[k](h[k]))) helpers[key] = h;
+  }
+  return { at: num(o?.at) ? o.at : 0, helpers, above: Object.fromEntries(Object.entries(obj(o?.above)).filter(([, up]) => ways(up))) };
 }
 
 // --- one terminal, as the engine has it ---
@@ -55,7 +71,8 @@ export function parentOf(t, byAddress) {
   return p && p.created_ms <= t.created_ms ? p : null;
 }
 
-// Those above a helper, its coordinator first: what's there now, and behind one that's gone what was known of them.
+// Those above a helper, its coordinator first: what's there now, and behind one that's gone what was known of them. One
+// that's gone and was never seen as an agent may have been a person's shell, so it isn't one of them.
 // isAgent(t): not a person's shell at the top.
 export function chainOf(t, terminals, isAgent, known = []) {
   const by = new Map(arr(terminals).map((x) => [x.address, x])), out = [];
@@ -63,7 +80,7 @@ export function chainOf(t, terminals, isAgent, known = []) {
     const p = parentOf(cur, by);
     if (!p) {
       const at = cur.parent ? known.findIndex((k) => k.a === cur.parent) : -1;
-      if (at >= 0) out.push(...known.slice(at)); else if (cur.parent) out.push({ a: cur.parent, c: 0, name: "" });
+      if (at >= 0) out.push(...known.slice(at));
       break;
     }
     const was = known.find((k) => k.a === p.address && k.c === p.created_ms);
@@ -75,20 +92,27 @@ export function chainOf(t, terminals, isAgent, known = []) {
 }
 
 // The helpers to look at: { t, parent } of each live agent that another agent started and that works, or whose turn is
-// over while a command of its own goes on. isAgent(p, t): whether t's parent holds, or was, an agent.
-// commands(t): whether a command of it runs that it doesn't report. One that asks or has failed is in Needs you already.
+// over while a command of its own goes on. isAgent(p, t): whether t's parent holds, or was, an agent; p is null when it's
+// gone. commands(t): whether a command of it runs that it doesn't report. One that asks or has failed is in Needs you already.
 export function watched(terminals, { isAgent, commands = () => false }) {
   const by = new Map(arr(terminals).filter((t) => typeof t?.address === "string").map((t) => [t.address, t]));
   return arr(terminals).filter((t) => live(t) && word(t) && typeof t.parent === "string" && t.parent && !t.parent.includes("/")).filter((t) => {
-    const w = word(t), p = parentOf(t, by);
-    if (p && !isAgent(p, t)) return false; // a person's shell
+    const w = word(t);
+    if (!isAgent(parentOf(t, by), t)) return false; // a person's shell
     return w === "working" || ((w === "done" || w === "idle") && (reported(t).length > 0 || commands(t)));
   }).map((t) => ({ t, parent: parentOf(t, by) }));
 }
 
-// Whether something under a helper lives on, so that it waits for that and isn't quiet itself: an agent it started that
-// works or asks, or that waits as expected. Also further down. What programs it started do is its own (ev.cpu, ev.out).
-export function heldBy(t, terminals, { isWatched, isExpected = () => false }) {
+// Whether an agent in a turn sits in an `hc wait`. waits: such a program runs below it. With another command in front that
+// one is only in the background.
+const inWait = (t, waits) => waits && (!reported(t).length || /\bhc wait\b/.test(String(t.status?.msg ?? "")));
+
+// Whether a helper waits for something under it that lives on, so that it isn't quiet itself: an agent it started that
+// works or asks, or that waits as expected. Also further down. Only one whose turn is over, or that sits in an `hc wait`,
+// waits for those; one in a command of its own is looked at like any other. What programs it started do is its own
+// (ev.cpu, ev.out).
+export function heldBy(t, terminals, { isWatched, isExpected = () => false, waits = false }) {
+  if (word(t) === "working" && !turnOver(t) && !inWait(t, waits)) return null;
   const seen = new Set([t.address]);
   for (let level = [t]; level.length;) {
     const next = arr(terminals).filter((c) => live(c) && !seen.has(c.address) && level.some((p) => c.parent === p.address && c.created_ms >= p.created_ms));
@@ -161,6 +185,19 @@ export function worked(was, is, ms) {
   return Object.entries(obj(is)).some(([pid, s]) => s - (obj(was)[pid] ?? 0) >= limit);
 }
 
+// A run of short programs never has one that old, and what the ended ones used is told nowhere. So before anything is said of
+// a helper, its programs are looked at STEPS times, STEP_MS apart: it works when all of them together used STEP_CPU
+// seconds in more than half of these steps. Measured on 2026-12-30 (the same Mac, load 38 to 44, four rounds each), the
+// steps of 12 with that much: node programs of 0.25 s one after another 11 or 12, the same with 0.3 s between them 8 to
+// 10, `ls | grep` without a rest 12; `until grep …; do sleep 5; done` 0, with `sleep 1` and `sleep 0.2` 0, a node test that hangs
+// 0, ten servers that rest, together, 0 to 2, a resting headless browser with its helpers 0 to 2.
+export const STEPS = 12, STEP_MS = 400, STEP_CPU = 0.02;
+// looks: what each of them saw, { pid: seconds }, one more than there are steps.
+export function busy(looks) {
+  const used = looks.slice(1).map((is, i) => Object.entries(is).reduce((n, [pid, s]) => n + Math.max(0, s - (looks[i][pid] ?? 0)), 0));
+  return used.filter((s) => s >= STEP_CPU - 1e-6).length * 2 > used.length;
+}
+
 // Whether a helper did something between two looks. After it was compacted, or when its window has another size, its
 // screen only says how it looks now.
 export function moved(was, is, ms) {
@@ -191,8 +228,8 @@ export function next(state, seen, now, { quiet = QUIET_MS, gap = GAP_MS, alive =
   }
   return { at: now, helpers };
 }
-// Nobody has heard of it.
-export const FRESH = { level: 0, due: null, from: 0, told: null, before: [], row: null };
+// One that turned out to do something after all.
+export const goesOn = (h, now, ev = h.ev) => Object.assign(h, FRESH, { ev, since: now, quiet: 0, over: null });
 
 // Goes up a level where it's time, and past the last one into Needs you. can(key): null, or why that one can't be told:
 // { why, gone }. One that can't is stepped over at once; one that was told and asks something since has its 20 minutes.
@@ -203,8 +240,8 @@ export function climb(state, now, { quiet = QUIET_MS, can }) {
       if (!to) { h.row = now; break; }
       const no = can(`${to.a}@${to.c}`), late = h.quiet - h.from >= quiet;
       if (!late && !(no && (h.told === null || no.gone))) break;
-      h.before = [...h.before, { a: to.a, name: to.name, told: h.told, why: h.told !== null ? null : no?.why ?? "it was busy" }];
-      Object.assign(h, { level: h.level + 1, due: now, from: h.quiet, told: null });
+      h.before = [...h.before, { a: to.a, name: to.name, told: h.told, why: h.told !== null ? null : no?.why ?? h.why ?? "it couldn't be reached" }];
+      Object.assign(h, { level: h.level + 1, due: now, from: h.quiet, told: null, why: null });
     }
   }
   return state;
@@ -240,12 +277,12 @@ export function whyNot(t, { shell = false } = {}) {
   return word(t) === "blocked" ? { why: "it asks something", gone: false } : word(t) === "error" ? { why: "it stopped with an error", gone: false } : null;
 }
 // Whether a coordinator can be written to: "yes", "busy" (in the middle of a turn: later) or "no" (it asks, has failed, or
-// has ended: at its shell the text would be run). shell: its own shell is back in front. waits: it sits in an `hc wait`,
-// which ends for a message, or it would never hear.
+// has ended: at its shell the text would be run). shell: its own shell is back in front. waits: as for inWait; an `hc wait`
+// ends for a message, or it would never hear.
 export function canTell(t, { shell = false, waits = false } = {}) {
   if (whyNot(t, { shell })) return "no";
   if (word(t) !== "working" || turnOver(t)) return "yes";
-  return waits && (!reported(t).length || /\bhc wait\b/.test(String(t.status?.msg ?? ""))) ? "yes" : "busy";
+  return inWait(t, waits) ? "yes" : "busy";
 }
 
 // --- words ---
@@ -266,12 +303,22 @@ export function commandOf(args) {
   return (wrapped ? wrapped.replace(/'"'"'|'\\''/g, "'") : said.replace(/^\S+ (?:-\S+ )*?-\w*c /, "")).trim();
 }
 
+// A command's words with dots for what looks like a key. hide: the phone's for a chat (phone/secret.js), which goes by a
+// key's form. A command also says it by the word before: --token x, PASSWORD=x, 'X-Api-Key: x', -u name:x. A variable stays.
+const WORD = "(?:token|passw(?:or)?d|secret|api[-_]?key|access[-_]?key|auth(?!or))";
+const SAID = [
+  new RegExp(`((?:^|[\\s"'])--?[\\w-]*${WORD}[\\w-]*(?:=|\\s+)["']?)(?![-$])[^\\s"']+`, "gi"), new RegExp(`(\\b\\w*${WORD}\\w*=["']?)(?!\\$)[^\\s"'&]+`, "gi"),
+  /((?:token|key|secret|password|authorization|cookie)["']?:\s*["']?(?:(?:basic|bearer|token)\s+)?)(?!\$)(?=[^\s"']*\d|[^\s"']{12})[^\s"']+/gi, /(\s(?:-u|--user)[=\s]*["']?[^\s:"'$]+:)(?!\$)[^\s"']+/g,
+];
+export const covered = (words, hide) => SAID.reduce((s, form) => s.replace(form, "$1•••"), hide(String(words ?? ""))).replace(/•{4,}/g, "•••");
+
 // What it waits for, or null. t: its terminal. command: of its programs, one that a look found and it didn't report.
-export function waitsFor(t, command = null) {
-  const titles = reported(t).map((x) => line(x)).filter(Boolean), more = titles.length > 1 ? ` and ${titles.length - 1} more` : "";
+// hide: see covered. The whole is covered before it's cut: half a key isn't found any more.
+export function waitsFor(t, command, hide) {
+  const titles = reported(t).map((x) => line(covered(x, hide))).filter(Boolean), more = titles.length > 1 ? ` and ${titles.length - 1} more` : "";
   if (titles.length) return `a background command: "${titles[0]}"${more}`;
   const says = /^Running (\S.*)$/s.exec(String(t?.status?.msg ?? ""))?.[1] ?? command;
-  return says ? `a command: "${line(says)}"` : null;
+  return says ? `a command: "${line(covered(says, hide))}"` : null;
 }
 
 // The one line that a coordinator gets. list: [{ h, waits }].

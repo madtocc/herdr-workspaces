@@ -83,3 +83,34 @@ on("a build that computes for half an hour without a word isn't reported, also i
   } finally { process.kill(pid, "SIGKILL"); }
   assert.deepEqual([w.e.got, c.line], [[], ""]);
 });
+
+on("a run of many short programs without a word isn't reported, nor stepped up; a loop that polls is", async (w) => {
+  delete w.env.HERDR_QUIET_STEPS; // the close look as it is
+  const script = `${w.h}/short.cjs`; fs.writeFileSync(script, "const e = process.cpuUsage().user + 250000; while (process.cpuUsage().user < e);");
+  w.agent("t1", { state: "idle" });
+  w.agent("t2", { parent: "t1", name: "suite", msg: "Running sh run-tests.sh", runs: ["sh", ["-c", `sh -c 'while :; do "${process.execPath}" "${script}"; done' & wait`]] });
+  w.agent("t3", { parent: "t1", name: "polls", runs: ["sh", ["-c", `sh -c 'until grep -q PASSED "${w.file}.none" 2>/dev/null; do sleep 1; done' & wait`]] });
+  await new Promise((r) => setTimeout(r, 500));
+  await w.look(); await w.after(20);
+  assert.deepEqual(w.e.got.map((x) => [x.to, /your helper polls \(t3\)/.test(x.text)]), [["t1", true]]);
+  assert.deepEqual([w.helper("t2").quiet, w.helper("t2").due, w.helper("t3").told > 0], [0, null, true]);
+});
+
+on("a helper so new that the engine doesn't know its program yet, or one that ends during the look, doesn't stop the look for the others", async (w) => {
+  await pair(w);
+  const young = w.agent("t3", { parent: "t1", name: "new" }), gone = w.agent("t4", { parent: "t1", name: "gone" });
+  young.foreground = null; // no program, and no file of Claude's to look for
+  w.e.onRead = (x) => (x === gone ? "gone" : null);
+  await w.after(20);
+  assert.deepEqual(w.e.got.map((x) => /your helper review \(t2\)/.test(x.text)), [true]);
+  assert.deepEqual(Object.values(w.state().helpers).map((h) => h.a), ["t2", "t3", "t4"]);
+});
+
+on("a wrong entry in its file is dropped and the look goes on", async (w) => {
+  await pair(w);
+  const bad = w.agent("t3", { parent: "t1", name: "build" }), key = `t3@${bad.created_ms}`;
+  await w.after(1); w.later(20);
+  const s = w.state(); s.helpers[key] = { a: "t3", up: [null] }; s.helpers.x = null; fs.writeFileSync(w.file, JSON.stringify(s));
+  await w.look();
+  assert.deepEqual([w.helper("t3").quiet, w.helper("t3").up.map((x) => x.a), w.e.got.length], [0, ["t1"], 1]);
+});

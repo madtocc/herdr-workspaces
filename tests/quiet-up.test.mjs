@@ -38,12 +38,35 @@ on("20 minutes after the message whoever started the coordinator gets one, sayin
 
 on("a coordinator in one long turn is passed by after 20 minutes too, and hears nothing late", async (w) => {
   const { b } = await three(w, { lead: { state: "working", msg: "Running make" } });
-  b.parent = "t1"; w.says(b, "working", "Running make");
-  await w.after(20); await w.after(20);
+  const goes = () => { b.screen += "\n⏺ A step"; }; // else it's quiet itself
+  goes(); await w.after(20); goes(); await w.after(20);
   assert.deepEqual(w.e.got.map((x) => x.to), ["t1"]);
   assert.match(w.e.got[0].text, /lead \(t2\) wasn't told: it was busy\./);
   w.says(b, "idle"); await w.after(1);
   assert.equal(w.e.got.length, 1);
+});
+
+on("why it didn't go in is said as it was: text in its line, or a line that can't be read", async (w) => {
+  const { b } = await three(w);
+  b.line = "wait, first"; await w.after(20); await w.after(20);
+  assert.match(w.e.got[0].text, /lead \(t2\) wasn't told: there was text in its line\./);
+  assert.deepEqual([w.e.got.length, b.line], [1, "wait, first"]);
+});
+on("a line that can't be read", async (w) => {
+  await three(w, { lead: { app: "opencode" } });
+  await w.after(20); await w.after(20);
+  assert.match(w.e.got[0].text, /lead \(t2\) wasn't told: its line for messages can't be read\./);
+});
+
+on("an agent that a person started is no helper, also once the shell it was started from is closed; one whose coordinator ended while it asked is", async (w) => {
+  Object.assign(w.agent("t1", { state: null }), { argv: ["zsh"], foreground: { pid: 1, name: "zsh", argv: ["-zsh"] } });
+  w.agent("t2", { parent: "t1", name: "mine" }); w.agent("t3", { name: "lead", state: "idle" }); const c = w.agent("t4", { parent: "t3", name: "low", state: "blocked" });
+  await w.look(); w.e.terminals.delete("t1"); w.e.terminals.delete("t3"); await w.after(1);
+  assert.deepEqual(w.state().helpers, {});
+  w.says(c, "working"); await w.after(1);
+  assert.deepEqual(Object.values(w.state().helpers).map((h) => h.a), ["t4"]);
+  await w.after(20);
+  assert.deepEqual([rows(w).map((r) => [r.terminal, r.ofName]), w.e.got], [[["t4", "lead"]], []]);
 });
 
 on("one that asks the person gets nothing typed into its question: the next one up hears at once", async (w) => {
