@@ -23,7 +23,8 @@ export function world() {
   Object.assign(process.env, { GIT_CONFIG_GLOBAL: `${h}/gitconfig`, GIT_CONFIG_NOSYSTEM: "1" });
   put(`${h}/gitconfig`, "[user]\n\tname = Sam\n\temail = sam@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n");
   fs.copyFileSync(`${h}/gitconfig`, `${h}/.gitconfig`); // for what gets no word of ours: the Mac's part never hands on a GIT_ setting
-  const env = { HOME: h, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" };
+  const env = { HOME: h, PATH: `${h}/bin:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1" };
+  put(`${h}/bin/ssh`, "#!/bin/sh\necho 'ssh: Could not resolve hostname github.com' >&2\nexit 255\n", 0o755); // ssh takes the person's own key whatever HOME says. A test that wants an origin puts its own here
   const git = (at, ...args) => execFileSync("git", args, { cwd: at, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const repo = (at, { files = { "README.md": "one\n" }, remote } = {}) => {
     fs.mkdirSync(at, { recursive: true });

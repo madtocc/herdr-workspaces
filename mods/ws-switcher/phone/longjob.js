@@ -22,6 +22,8 @@ import { clean } from "../mergefacts.js";
 import { GIT_SH } from "../syncfacts.js";
 import { masked } from "./does.js";
 import { MERGE } from "./prmergejob.js";
+import { GIT } from "./gitsteps.js";
+import { OPEN } from "./opensteps.js";
 import { end, ghBin, lockOf, read, sleep, toolEnv } from "./tools.js";
 
 const KEPT = 64 * 1024, MOST = 8e6; // bytes of what one says that are kept, and that it may say
@@ -29,7 +31,11 @@ const TICK = 250, SLEPT = 3000;     // a look that comes later than that: the Ma
 const LOCKED = 5000;                // ms that another git's lock is waited for
 const GO = 'IFS= read -r go && [ "$go" = go ] || exit 125; exec "$@" < /dev/null';
 
-export const JOBS = { "pr-merge": MERGE };
+export const JOBS = {
+  "pr-merge": MERGE,
+  ...GIT,
+  ...OPEN,
+};
 
 export const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 export function writeJson(f, value) {

@@ -28,6 +28,7 @@ import { Checkouts, limited } from "./checkouts.js";
 import { OneChange } from "./onechange.js";
 import { Colours } from "./colours.js";
 import { about, screen } from "./pictures.js";
+import { gitLook, prBefore } from "./gitlook.js";
 import { markOf } from "./mark.js";
 import { isSecretName } from "./secret.js";
 import { Watches } from "./changeswatch.js";
@@ -311,9 +312,12 @@ function tidy() {
 }
 const runs = (pid) => { if (pid === process.pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
 
+const itself = (ground, args) => { notes.get(ground).at = [ground.places.find((p) => p.key === args.place)].filter((p) => p && !p.gone).map((p) => p.at); };
 const CALLS = {
   changes: list,
-  changes_files: async (ground, args, ms) => { const r = await files(ground, args, ms); notes.get(ground).at = [ground.places.find((p) => p.key === args.place)].filter((p) => p && !p.gone).map((p) => p.at); return r; },
+  git_look: async (ground, args) => { const r = await gitLook(one, ground, args); itself(ground, args); return r; },
+  pr_before: async (ground, args) => { const r = await prBefore(one, ground, args); itself(ground, args); return r; },
+  changes_files: async (ground, args, ms) => { const r = await files(ground, args, ms); itself(ground, args); return r; },
   changes_file: async (ground, args) => withSeen(ground, args, await about1(ground, args, (on) => change.file(on, args))),
   changes_line: async (ground, args) => withSeen(ground, args, await about1(ground, args, (on) => change.line(on, args))),
   colors: (ground, args) => (args.what === undefined ? fileColors(ground, args) : about1(ground, args, (on) => change.colors(on, args))),

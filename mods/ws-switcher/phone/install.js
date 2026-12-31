@@ -32,7 +32,7 @@ export const AUTOS = ["actsigned.js", "phoneasks.js", "autoread.js", "when.js", 
 // A spec's episode: what makes one (herdr-ws-listen) and what speaks it. Came later still.
 export const LISTEN = ["bin/herdr-ws-listen", "listen/", "listen/brave/", "listen/voices/brave", "playfacts.js"];
 // Pull requests, git's own steps and worktrees, by the rules the windows go by. Came later still.
-export const CODE = ["mergefacts.js", "syncfacts.js", "prcreatefacts.js", "prreadfacts.js", "mergeloop.js", "prmergedfacts.js"];
+export const CODE = ["sync.js", "prprompt.js", "prlearntfacts.js", "mergefacts.js", "syncfacts.js", "prcreatefacts.js", "prreadfacts.js", "mergeloop.js", "prmergedfacts.js"];
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",

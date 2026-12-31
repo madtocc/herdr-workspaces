@@ -102,6 +102,10 @@ alphafacts.js ws-agents ws-pane ws-changes ws-settings ws-vault
 # tells by them whether a workspace's PR rules, instructions or brief say anything.
 prdrafter.js ws-changes ws-specs ws-switcher
 
+# Push and Pull's git runs, and what a pull request's title and text are written from: Changes, and the part for phones.
+sync.js ws-changes ws-switcher
+prprompt.js ws-switcher ws-changes
+
 # A workspace's settings on a phone: the switcher's part for phones runs from a copy of ws-switcher alone, and reads the
 # projects and says Specs' choices by the same rules as the Mac.
 projfacts.js ws-spaces ws-switcher

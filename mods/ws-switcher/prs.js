@@ -41,6 +41,7 @@ import { afterEach, cardAfterMerge, foldersOf, holdAt, holdOf, linked, onBranchO
 // A spec card's Slices table: a merge closes its rows by spec sync's rule, and the card once every row is closed
 // (prmergedfacts.js); parentMoves leaves a spec card alone (its rows are its slices).
 import { sliceRows, prUnits, withPrCells, terminalFits, prRef } from "./slicetable.js";
+import { withLearnt } from "./prlearntfacts.js";
 
 const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
@@ -423,16 +424,7 @@ export class PrWatcher {
     if (!t.spec) return this.update(t, { pr: f.url });
     // A merged one's link goes into its rows when the merge closes them (note(), rowsMergedSync): a row still being built
     // on that branch may get its own pull request, and a row linked to the merge would no longer be held back by it.
-    const ok = await this.update(t, {}, (text) => {
-      let next = f.state === "merged" ? text : withPrCells(text, { repo: t.repo, branch: t.branch, pr: f.url, home: t.home }, f.url).text;
-      if (t.main && !t.multi) {
-        const head = split(next).head, set = {};
-        if (!field(head, "pr")) set.pr = f.url;
-        if (!field(head, "branch") && t.branch) set.branch = t.branch;
-        if (Object.keys(set).length) next = withFields(next, set);
-      }
-      return next;
-    });
+    const ok = await this.update(t, {}, (text) => withLearnt(text, t, f));
     if (ok) t.fill = false;
     return ok;
   }

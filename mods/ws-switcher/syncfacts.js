@@ -122,26 +122,30 @@ export function reachWhy(out, { verb, remote = "origin" }) {
   if (word === "signed_out") return `git needs your login for ${remote}: ${verb} once from a terminal, then try again.`;
   return word === "offline" ? `Couldn't reach ${remote}. Check the connection, then try again.` : null;
 }
+// A run its caller ended for taking too long (Herdr's exec says it so, and the phone's part the same way).
+export const tookTooLong = (out) => /took longer than .* and was stopped/i.test(String(out ?? ""));
 
-// Why origin refused a push: { text, behind }. behind: origin has commits this checkout lacks, so Pull comes first.
+// Why origin refused a push: { text, behind, word }. behind: origin has commits this checkout lacks, so Pull comes first.
+// word: the same for a program: "hook", "behind", "signed_out", "offline", "slow" or "refused".
 export function pushWhy(out, { branch }) {
   const s = String(out ?? "");
   // Git says no more than that it failed (no fatal: line, no ref refused): a hook here stopped it, and the rest is the hook's.
   const hook = said(s).filter((l) => !/^failed to push some refs/.test(l));
   if (hook.length && /^error: failed to push some refs/m.test(s) && !/^fatal:|\[(remote )?rejected\]|^error: (RPC failed|src refspec)/m.test(s))
-    return { text: `A pre-push hook stopped the push: ${hook[hook.length - 1]}`, behind: false };
+    return { text: `A pre-push hook stopped the push: ${hook[hook.length - 1]}`, behind: false, word: "hook" };
   const reach = reachWhy(s, { verb: "push" });
-  if (reach) return { text: reach, behind: false };
+  if (reach) return { text: reach, behind: false, word: reachWord(s) };
   const no = /\[remote rejected\][^\n]*\(([^\n]*)\)/.exec(s);
   if (no) {
     // GitHub's and GitLab's own sentence, past the line that only names the rule (GH006, GH013).
     const line = said(s).map((l) => l.replace(/^(-|GitLab:|GH\d+:)\s*/, "")).find((l) => /must|not allowed|cannot|can't|denied|not permitted/i.test(l) && !/\[remote rejected\]|failed to push/.test(l));
     const guarded = /protected branch|rule violations|protected branches/i.test(s);
-    return { text: `origin refused the push: ${guarded ? `${branch} is protected. ` : ""}${line ?? (guarded ? "Push a branch and open a pull request instead." : no[1])}`, behind: false };
+    return { text: `origin refused the push: ${guarded ? `${branch} is protected. ` : ""}${line ?? (guarded ? "Push a branch and open a pull request instead." : no[1])}`, behind: false, word: "refused" };
   }
   if (/\[rejected\]|non-fast-forward|fetch first|Updates were rejected/i.test(s))
-    return { text: `origin has commits on ${branch} that this checkout lacks, so the push was refused. Pull first, then push again.`, behind: true };
-  return { text: prError("push", s, { branch }).text, behind: false };
+    return { text: `origin has commits on ${branch} that this checkout lacks, so the push was refused. Pull first, then push again.`, behind: true, word: "behind" };
+  const e = prError("push", s, { branch });
+  return { text: e.text, behind: false, word: e.word };
 }
 // origin/<branch> moved on, but the branch follows something else (or nothing), so Pull can't bring those commits in:
 // a merge for an agent. s: the counts read after the refusal.
@@ -186,7 +190,7 @@ export function fileWords(files, most = 5) {
   return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0] ?? "";
 }
 
-// Why a pull was refused: { why: "diverged" | "dirty" | "failed", text, files }. The first two are a merge someone has
+// Why a pull was refused: { why: "diverged" | "dirty" | "failed", word, text, files }. word says "failed" closer, as pushWhy's. The first two are a merge someone has
 // to make, so they offer Hand to agent. s: the counts read after it (its fetch is in them). ignored: which of the files
 // git ignores here.
 export function pullWhy(out, s, ignored = []) {
@@ -195,17 +199,17 @@ export function pullWhy(out, s, ignored = []) {
   if (files.length) {
     const seen = files.filter((f) => !ignored.includes(f)), hidden = files.filter((f) => ignored.includes(f));
     const what = [seen.length ? `uncommitted changes in ${fileWords(seen)}` : "", hidden.length ? `${fileWords(hidden)}, which git ignores here` : ""].filter(Boolean);
-    return { why: "dirty", files, ignored: hidden, text: `Pull would overwrite ${what.join(", and ")}. Nothing was changed.` };
+    return { why: "dirty", word: "dirty", files, ignored: hidden, text: `Pull would overwrite ${what.join(", and ")}. Nothing was changed.` };
   }
   if (/not possible to fast-forward|can't be fast-forwarded|have diverged|divergent branches/i.test(t))
-    return { why: "diverged", files, text: `Not possible to fast-forward: ${branch} and ${upstream} have both moved${s?.ahead > 0 && s?.behind > 0 ? ` (${plural(s.ahead, "commit")} here, ${s.behind} there)` : ""}. Nothing was changed.` };
+    return { why: "diverged", word: "diverged", files, text: `Not possible to fast-forward: ${branch} and ${upstream} have both moved${s?.ahead > 0 && s?.behind > 0 ? ` (${plural(s.ahead, "commit")} here, ${s.behind} there)` : ""}. Nothing was changed.` };
   const remote = s?.remote && s.remote !== "." ? s.remote : "origin";
   const reach = reachWhy(t, { verb: "pull", remote });
-  if (reach) return { why: "failed", files, text: reach };
-  if (/took longer than .* and was stopped/i.test(t)) return { why: "failed", files, text: "The pull gave up after 5 minutes. Pull from a terminal to see what git is doing." };
+  if (reach) return { why: "failed", word: reachWord(t), files, text: reach };
+  if (tookTooLong(t)) return { why: "failed", word: "slow", files, text: "The pull gave up after 5 minutes. Pull from a terminal to see what git is doing." };
   // git's reason, not the refs its fetch printed on the way.
   const own = t.split(/\r?\n/).filter((l) => /^(fatal|error):/.test(l));
-  return { why: "failed", files, text: `Pull failed: ${said(own.length ? own.join("\n") : t).filter((l) => !/ -> /.test(l)).slice(0, 2).join(" ") || "no answer from git"}` };
+  return { why: "failed", word: "refused", files, text: `Pull failed: ${said(own.length ? own.join("\n") : t).filter((l) => !/ -> /.test(l)).slice(0, 2).join(" ") || "no answer from git"}` };
 }
 
 // Hand to agent after a refused Pull, or a Push that Pull can't help: what the agent is told. note: runPull's or

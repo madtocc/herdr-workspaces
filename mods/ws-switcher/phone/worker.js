@@ -59,6 +59,8 @@ import { Listens } from "./listens.js";
 import { Longs } from "./longs.js";
 import { CardOwed } from "./cardowed.js";
 import { PrMerge } from "./prmerge.js";
+import { GitDo } from "./gitdo.js";
+import { PrOpen } from "./propen.js";
 import { Remotes } from "./remotes.js";
 import { Pulls } from "./prs.js";
 import { Reads1 } from "./reads1.js";
@@ -179,6 +181,8 @@ export class Worker {
     this.cardOwed = new CardOwed({ reads: this.reads, put: this.owes.put, log: this.d.log }); // what a merge or a new pull request leaves to be written on a card
     this.pulls = new Pulls({ reads: this.reads, remotes: this.remotes, longs: this.longs, home: this.reads.home, dir: d.dir, agents: (top) => this.gitDo?.agents(top) ?? { agents: [], unsure: true }, hand: async (ws, phone, what) => this.troubles?.hand(ws, phone, what) ?? null, now: this.d.now, log: this.d.log, ...d.pulls });
     this.merges = new PrMerge({ reads: this.reads, does: this.does, longs: this.longs, remotes: this.remotes, pulls: this.pulls, cardOwed: this.cardOwed, home: this.reads.home, dir: d.dir, log: this.d.log });
+    this.gitDo = new GitDo({ reads: this.reads, does: this.does, longs: this.longs, dir: d.dir, home: this.reads.home, hand: async (...a) => (await this.troubles?.hand(...a)) ?? null, now: this.d.now, log: this.d.log });
+    this.prOpen = new PrOpen({ reads: this.reads, does: this.does, longs: this.longs, git: this.gitDo, owed: this.cardOwed, pulls: this.pulls, runs: this.autos.runs, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log });
     new Reads1({ gate: this.gate, reads: this.reads, does: this.does, rows: (ws) => this.settings.accounts.rows(ws), now: this.d.now, log: this.d.log });
     this.tasks = new Tasks({ reads: this.reads, does: this.does, starts: this.starts, home: this.reads.home, log: this.d.log, ...d.tasks });
     this.chats = new AlwaysChat({ reads: this.reads, does: this.does, tasks: this.tasks, home: this.reads.home });

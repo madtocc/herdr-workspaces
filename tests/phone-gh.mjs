@@ -5,11 +5,13 @@
 //     status, conclusion, … }], files: [{ filename, status, additions, deletions, patch }]
 //     down: "offline", "signed_out", "limit", or a number of ms after which it answers
 //     before: { "pr view": { repo, number, set } }: what changes right before the first such call is answered, once
+//     fails: what gh says instead of making one
+//     cut: the line breaks right after the next pull request is made: gh says so, and not that there's one. "away": and GitHub is away from then on
 //     late: how many reads after a merge still say open
 //     after: { down, fails? }: from the end of the next merge on GitHub is away, and with fails gh didn't hear that it merged. queue "quiet": gh says nothing of it
 //   calls        one line of JSON for each call: its words
 //   deeds        one line for each merge, pull request made or marked ready
-//   hold         while it's there, a merge that was done doesn't answer
+//   hold         while it's there, a merge or a pull request that was made doesn't answer
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -33,6 +35,7 @@ function gh(dir, args) {
   const out = (o) => { process.stdout.write(typeof o === "string" ? o : JSON.stringify(o)); return 0; }, err = (t, code = 1) => { process.stderr.write(`${t}\n`); return code; };
   const say = (f, o) => fs.appendFileSync(`${dir}/${f}`, `${JSON.stringify(o)}\n`), opt = (...k) => { const i = args.findIndex((a) => k.includes(a)); return i < 0 ? undefined : args[i + 1]; };
   say("calls", args);
+  args = args.flatMap((a) => (/^--[a-z-]+=/.test(a) ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a]));
   let s = github(dir);
   const what = `${args[0]} ${args[1]}`, first = s.before?.[what];
   if (first) s = change(dir, (g) => { delete g.before[what]; Object.assign(g.repos[first.repo].pulls.find((p) => p.number === first.number), first.set); });
@@ -64,9 +67,12 @@ function gh(dir, args) {
   if (what === "pr create") {
     const branch = opt("--head"), had = s.repos[repo].pulls.find((p) => p.headRefName === branch && (p.state ?? "OPEN") === "OPEN"), url = (k) => `https://github.com/${repo}/pull/${k}`;
     if (had) return err(`a pull request for branch "${branch}" into branch "${had.baseRefName}" already exists:\n${url(had.number)}`);
+    if (s.fails) return err(s.fails);
     const number = Math.max(0, ...s.repos[repo].pulls.map((p) => p.number)) + 1, body = opt("--body-file") ? fs.readFileSync(opt("--body-file"), "utf8") : opt("--body") ?? "";
     change(dir, (g) => g.repos[repo].pulls.push({ number, title: opt("--title"), body, headRefName: branch, baseRefName: opt("--base") ?? "main", isDraft: args.includes("--draft"), ...(g.pushed && { headRefOid: g.pushed }) }));
     say("deeds", { do: "create", repo, number, draft: args.includes("--draft") });
+    while (fs.existsSync(`${dir}/hold`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+    if (s.cut) { change(dir, (g) => { if (g.cut === "away") g.down = "offline"; delete g.cut; }); return err('Post "https://api.github.com/graphql": read tcp: connection reset by peer'); }
     return out(`${url(number)}\n`);
   }
   const p = read(repo, n);

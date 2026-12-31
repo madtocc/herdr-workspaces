@@ -21,7 +21,8 @@ export function toolEnv(home, dir) {
 
 const runs = (f) => { try { fs.accessSync(f, fs.constants.X_OK); return fs.statSync(f).isFile(); } catch { return false; } };
 // Looked for each time: one that was missing may be there by now.
-export const ghBin = (env) => [...String(env.PATH ?? "").split(":").filter((d) => d.startsWith("/")), "/opt/homebrew/bin", "/usr/local/bin"].map((d) => `${d}/gh`).find(runs) ?? null;
+export const programIn = (env, name) => [...String(env.PATH ?? "").split(":").filter((d) => d.startsWith("/")), "/opt/homebrew/bin", "/usr/local/bin"].map((d) => `${d}/${name}`).find(runs) ?? null;
+export const ghBin = (env) => programIn(env, "gh");
 
 export const group = (pid, signal) => { try { process.kill(-pid, signal); return true; } catch { return false; } };
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
