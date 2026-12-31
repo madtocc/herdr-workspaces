@@ -885,6 +885,9 @@ ours at the end, after Privacy:
   or asks for changes to a spec or decision, also with Herdr's window closed.
   It shows a workspace's board and notes, where you tick what you tried, send back what
   doesn't work, write cards and notes, and put an agent on a card.
+  It can also merge, commit, push and open pull requests, handle worktrees and run
+  buttons, hand a failed check or a conflict to an agent, and make small edits to Markdown
+  and text files. For GitHub it needs `gh` on the Mac, signed in.
   It also shows a workspace's settings, and changes its name, color, group, place in the
   list, whether it's hidden and which projects show in the sidebar. With Face ID it also
   changes what agents are told (instructions, brief, PR rules, a rule for one workspace or
@@ -902,11 +905,12 @@ ours at the end, after Privacy:
     that's off a phone gets nothing, not even its name, and no conversation that ever
     worked in its folders or was started from one that did. Conversations in folders of
     no workspace stay on the Mac until you switch them on there.
-  - **Files, to read**: the root folder, the projects and their worktrees, a search in
+  - **Files**: the root folder, the projects and their worktrees, a search in
     Open file's order, texts of any size, pictures and PDFs, with Herdr's window closed
     too. Nothing outside those folders opens, whichever link leads there. A file whose
     name says that it holds secrets (`.env`, a key) comes only after Show, here and in
-    Changes, and can't be shared. Reading changes nothing in a repo.
+    Changes, and can't be shared. Reading changes nothing in a repo. A Markdown or text file
+    of up to 60 KB can be changed too; one that agents follow takes Face ID.
   - **Changes, to look at**: which projects and worktrees differ from their main branch, and
     their files, with everything since the branch left it or only what isn't committed. A
     file opens with its changed lines in color, a changed picture as it is and as it was.
@@ -1269,9 +1273,9 @@ a pull request row in the bell or Needs you starts your board agent in the card'
 worktree, else the worktree that has the branch checked out, else one it makes under
 Herdr's worktrees folder (`git fetch origin <branch>`, `git worktree add`, `git merge
 --ff-only`, `git worktree prune` for one whose folder is gone, and the repo's setup script),
-writing the card's `worktree:`, `terminal:` and `tab:` and keeping its hands in
-`~/.herdr/runner/prhands.json`, or types the same message into the card's open agent with `hc send`; the agent is
-told to push to the pull request's branch without asking. With Keep running
+writing the card's `worktree:`, `terminal:` and `tab:`, or types the same message into the card's open agent with `hc send`; the agent is
+told to push to the pull request's branch without asking. Who has it in hand, from there, from
+Changes, Worktrees or a phone, is kept in `~/.herdr/hands/`. With Keep running
 on, that work is done by a Node process herdr-core holds as the terminal
 `herdr-ws-runner`: it writes `~/.herdr/runner/` (a shell automation's output goes to
 `~/.herdr/runner/logs/`, deleted with its run), lists the workspace, automation, card and preset files
@@ -1594,7 +1598,9 @@ a rule into those instructions or into the guide every agent gets (`~/.herdr/AGE
 Specs in `workspace.jsonc`, and the build style for every workspace in `~/.herdr/settings.jsonc`. No phone is ever sent the
 guide's text. Check again on a phone runs the same check as on the Mac, with `claude` on that
 account (it uses a little of its plan) or `gh`, and never by itself. An answer to a spec or decision from a phone writes what the same press in Specs writes, and is kept with
-its signature, a sentence or note in it included, in `~/.herdr/workspaces/<id>/decisions/signed.jsonl`. Before a key goes in it runs `ps` on that terminal, to see which program
+its signature, a sentence or note in it included, in `~/.herdr/workspaces/<id>/decisions/signed.jsonl`. A merge, commit, push,
+pull, pull request or worktree from a phone runs git and `gh` in your repo as the same press here
+would, hooks included, and keeps what it did in `~/.herdr/phone/longs/` for 30 days. Before a key goes in it runs `ps` on that terminal, to see which program
 is in front, and while an agent's session is open on a phone, and for 8 seconds after a phone asked about one, it
 reads that session's screen, to see what's asked; none of that is kept either. After a crash it runs `stty`, to read the size a session really has. After
 an update of Herdr's core the first one you open also starts `/bin/cat` in it for a moment, to see whether typing
