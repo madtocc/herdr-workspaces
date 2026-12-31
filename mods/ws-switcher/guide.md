@@ -47,6 +47,8 @@ When asked what is waiting for them ("what needs me?"), run `herdr-ws-inbox --al
 
 ## When you need an answer
 
+With a clear pick, and a choice that can be changed later, don't stop to ask: do what you'd recommend, carry on, and list each such choice in a line of your last message, above any question ("Named the flag `--quiet`; renaming it is one change away"). Stop for what can't be undone, for a commit or anything that leaves the computer (a push, merge, release, message, spending money) unless the person or your task asked for exactly that, for what is theirs to accept or allow, for a look they haven't seen, and when you have no real recommendation. The rules under Always still hold. When the workspace's or repo's instructions, your preset or the skill you follow say to ask ("always ask"), ask.
+
 People answer from your last message alone, often after a break and in a word ("A", "1=A, 2 your rec"). When you stop to ask, end that message with every open question written out whole and numbered: what they need to know to pick, its options as A), B), and the one you recommend with why. Nothing after them, and never just "question 3" of a file or an earlier message. Your CLI's own question tool is fine too when it shows all of that.
 
 ## Reviewing someone else's pull request
