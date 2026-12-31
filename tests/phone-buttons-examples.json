@@ -1,0 +1,1523 @@
+{
+ "act_did.button-changed-forgotten": {
+  "ask": {
+   "call": "act_did",
+   "id": 951,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 951,
+   "ok": {
+    "is": "no",
+    "why": "changed",
+    "now": null
+   }
+  }
+ },
+ "act_did.button-in-closed": {
+  "ask": {
+   "call": "act_did",
+   "id": 949,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 949,
+   "ok": {
+    "is": "in"
+   }
+  }
+ },
+ "act_did.button-in": {
+  "ask": {
+   "call": "act_did",
+   "id": 948,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 948,
+   "ok": {
+    "is": "in",
+    "run": {
+     "session": "t21",
+     "made": 1798612200000,
+     "place": "k3f9a1c2d4e5",
+     "state": "runs",
+     "since": 1798612200000
+    }
+   }
+  }
+ },
+ "act_did.button-never": {
+  "ask": {
+   "call": "act_did",
+   "id": 950,
+   "ws": "acme",
+   "act": "0123456789abcdef"
+  },
+  "answer": {
+   "re": 950,
+   "ok": {
+    "is": "never"
+   }
+  }
+ },
+ "button.broken": {
+  "ask": {
+   "call": "button",
+   "id": 922,
+   "ws": "acme",
+   "button": "web",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 922,
+   "ok": {
+    "state": "broken",
+    "line": 7
+   }
+  }
+ },
+ "button.changed-since": {
+  "ask": {
+   "call": "button",
+   "id": 913,
+   "ws": "acme",
+   "button": "seed-db",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 913,
+   "ok": {
+    "state": "here",
+    "button": "seed-db",
+    "name": "Seed DB",
+    "command": "export NODE_ENV=development\nnode scripts/seed.mjs --all",
+    "mode": "space",
+    "folder": {
+     "name": "shop",
+     "inside": true
+    },
+    "allowed": false,
+    "place": "k3f9a1c2d4e5",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": true,
+    "was": "node scripts/seed.mjs",
+    "seen": "fcfabb30d2fb2ca4bda4c078a4d1a5d475058f37bfc79fef7f1f74fcf3106385"
+   }
+  }
+ },
+ "button.dots": {
+  "ask": {
+   "call": "button",
+   "id": 914,
+   "ws": "acme",
+   "button": "sync",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 914,
+   "ok": {
+    "state": "here",
+    "button": "sync",
+    "name": "Sync",
+    "command": "API_KEY=••••••••••••••••••••••••••••• npm run sync",
+    "mode": "space",
+    "folder": {
+     "name": "shop",
+     "inside": true
+    },
+    "allowed": true,
+    "place": "k3f9a1c2d4e5",
+    "there": true,
+    "hidden": 1,
+    "odd": 0,
+    "sign": false,
+    "seen": null
+   }
+  }
+ },
+ "button.failed-covered": {
+  "ask": {
+   "call": "button",
+   "id": 911,
+   "ws": "acme",
+   "button": "web",
+   "place": "r7t1c5n9zb4e"
+  },
+  "answer": {
+   "re": 911,
+   "ok": {
+    "state": "here",
+    "button": "web",
+    "name": "Web",
+    "command": "npm run dev",
+    "mode": "space",
+    "folder": {
+     "name": "shop/apps/web",
+     "inside": true
+    },
+    "allowed": true,
+    "place": "r7t1c5n9zb4e",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": "f7e531c5659e72d0fe7137ae20c16b1ce269d9fc29b7c827ad30f897a1ad47c2",
+    "run": {
+     "session": "t7",
+     "made": 1798611660000,
+     "place": "r7t1c5n9zb4e",
+     "state": "failed",
+     "since": 1798611720000,
+     "code": 1
+    },
+    "covered": true
+   }
+  }
+ },
+ "button.failed-cut": {
+  "ask": {
+   "call": "button",
+   "id": 910,
+   "ws": "acme",
+   "button": "web",
+   "session": "t7",
+   "made": 1798611660000
+  },
+  "answer": {
+   "re": 910,
+   "ok": {
+    "state": "here",
+    "button": "web",
+    "name": "Web",
+    "command": "npm run dev",
+    "mode": "space",
+    "folder": {
+     "name": "shop/apps/web",
+     "inside": true
+    },
+    "allowed": true,
+    "place": "r7t1c5n9zb4e",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": "f7e531c5659e72d0fe7137ae20c16b1ce269d9fc29b7c827ad30f897a1ad47c2",
+    "run": {
+     "session": "t7",
+     "made": 1798611660000,
+     "place": "r7t1c5n9zb4e",
+     "state": "failed",
+     "since": 1798611720000,
+     "code": 1
+    },
+    "lines": [
+     "> shop@1.4.0 dev",
+     "> vite --port 5173",
+     "error when starting dev server:",
+     "Error: Port 5173 is already in use"
+    ],
+    "cut": true
+   }
+  }
+ },
+ "button.failed": {
+  "ask": {
+   "call": "button",
+   "id": 909,
+   "ws": "acme",
+   "button": "web",
+   "place": "r7t1c5n9zb4e"
+  },
+  "answer": {
+   "re": 909,
+   "ok": {
+    "state": "here",
+    "button": "web",
+    "name": "Web",
+    "command": "npm run dev",
+    "mode": "space",
+    "folder": {
+     "name": "shop-cart/apps/web",
+     "inside": true
+    },
+    "allowed": true,
+    "place": "r7t1c5n9zb4e",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": "6e15fbcadf8c62999bd54f1709a2e9c4885bfee4626709ad9c11be5d8abefecc",
+    "run": {
+     "session": "t7",
+     "made": 1798611660000,
+     "place": "r7t1c5n9zb4e",
+     "state": "failed",
+     "since": 1798611720000,
+     "code": 1
+    },
+    "lines": [
+     "> shop@1.4.0 dev",
+     "> vite --port 5173",
+     "error when starting dev server:",
+     "Error: Port 5173 is already in use"
+    ]
+   }
+  }
+ },
+ "button.folder-gone": {
+  "ask": {
+   "call": "button",
+   "id": 918,
+   "ws": "acme",
+   "button": "web",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 918,
+   "ok": {
+    "state": "here",
+    "button": "web",
+    "name": "Web",
+    "command": "npm run dev",
+    "mode": "space",
+    "folder": {
+     "name": "shop/apps/web",
+     "inside": true
+    },
+    "allowed": true,
+    "place": "k3f9a1c2d4e5",
+    "there": false,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": null
+   }
+  }
+ },
+ "button.folder-outside": {
+  "ask": {
+   "call": "button",
+   "id": 919,
+   "ws": "acme",
+   "button": "docs"
+  },
+  "answer": {
+   "re": 919,
+   "ok": {
+    "state": "here",
+    "button": "docs",
+    "name": "Docs",
+    "command": "npm run docs",
+    "mode": "fixed",
+    "folder": {
+     "name": "handbook",
+     "inside": false
+    },
+    "allowed": true,
+    "place": null,
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": "70ad1642f75fae709bab939bb7bea45c9aef9a7be9ab057c58296adb40ac02b9"
+   }
+  }
+ },
+ "button.gone": {
+  "ask": {
+   "call": "button",
+   "id": 921,
+   "ws": "acme",
+   "button": "old",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 921,
+   "ok": {
+    "state": "gone"
+   }
+  }
+ },
+ "button.long": {
+  "ask": {
+   "call": "button",
+   "id": 917,
+   "ws": "acme",
+   "button": "seed-db",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 917,
+   "ok": {
+    "state": "here",
+    "button": "seed-db",
+    "name": "Seed DB",
+    "command": null,
+    "mode": "space",
+    "folder": {
+     "name": "shop",
+     "inside": true
+    },
+    "allowed": false,
+    "place": "k3f9a1c2d4e5",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": true,
+    "long": true,
+    "seen": null
+   }
+  }
+ },
+ "button.no-place": {
+  "ask": {
+   "call": "button",
+   "id": 920,
+   "ws": "acme",
+   "button": "web"
+  },
+  "answer": {
+   "re": 920,
+   "ok": {
+    "state": "here",
+    "button": "web",
+    "name": "Web",
+    "command": "npm run dev",
+    "mode": "space",
+    "allowed": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": null
+   }
+  }
+ },
+ "button.not-allowed": {
+  "ask": {
+   "call": "button",
+   "id": 912,
+   "ws": "acme",
+   "button": "seed-db",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 912,
+   "ok": {
+    "state": "here",
+    "button": "seed-db",
+    "name": "Seed DB",
+    "command": "export NODE_ENV=development\nnode scripts/seed.mjs --all",
+    "mode": "space",
+    "folder": {
+     "name": "shop",
+     "inside": true
+    },
+    "allowed": false,
+    "place": "k3f9a1c2d4e5",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": true,
+    "seen": "b63361cc2aba0c1b83e9fe56be6fc1fc898f1eed116a579bd75657d7198145fe"
+   }
+  }
+ },
+ "button.odd": {
+  "ask": {
+   "call": "button",
+   "id": 916,
+   "ws": "acme",
+   "button": "seed-db",
+   "place": "k3f9a1c2d4e5"
+  },
+  "answer": {
+   "re": 916,
+   "ok": {
+    "state": "here",
+    "button": "seed-db",
+    "name": "Seed DB",
+    "command": "export NODE_ENV=development\nnode scripts/seed.mjs --all",
+    "mode": "space",
+    "folder": {
+     "name": "shop",
+     "inside": true
+    },
+    "allowed": false,
+    "place": "k3f9a1c2d4e5",
+    "there": true,
+    "hidden": 0,
+    "odd": 2,
+    "sign": true,
+    "seen": "b63361cc2aba0c1b83e9fe56be6fc1fc898f1eed116a579bd75657d7198145fe"
+   }
+  }
+ },
+ "button.shown": {
+  "ask": {
+   "call": "button",
+   "id": 915,
+   "ws": "acme",
+   "button": "sync",
+   "place": "k3f9a1c2d4e5",
+   "show": true
+  },
+  "answer": {
+   "re": 915,
+   "ok": {
+    "state": "here",
+    "button": "sync",
+    "name": "Sync",
+    "command": "API_KEY=made-up-value-for-this-example npm run sync",
+    "mode": "space",
+    "folder": {
+     "name": "shop",
+     "inside": true
+    },
+    "allowed": true,
+    "place": "k3f9a1c2d4e5",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": "bf843818ac039c1e14f015b4e3db0a34efa365e10c17f6caf2b945cc0b049ac6"
+   }
+  }
+ },
+ "button.usual": {
+  "ask": {
+   "call": "button",
+   "id": 908,
+   "ws": "acme",
+   "button": "web",
+   "place": "k3f9a1c2d4e5",
+   "follow": true
+  },
+  "answer": {
+   "re": 908,
+   "ok": {
+    "state": "here",
+    "button": "web",
+    "name": "Web",
+    "command": "npm run dev",
+    "mode": "space",
+    "folder": {
+     "name": "shop/apps/web",
+     "inside": true
+    },
+    "allowed": true,
+    "place": "k3f9a1c2d4e5",
+    "there": true,
+    "hidden": 0,
+    "odd": 0,
+    "sign": false,
+    "seen": "abdd98f292ac4cf135fd342792a7d7f50e49a95e2e115e5fbad97cd1607f928e",
+    "run": {
+     "session": "t4",
+     "made": 1798609800000,
+     "place": "k3f9a1c2d4e5",
+     "state": "runs",
+     "since": 1798609800000
+    }
+   }
+  }
+ },
+ "button_do.again-only-stopped": {
+  "ask": {
+   "call": "button_do",
+   "id": 929,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "again",
+   "session": "t4",
+   "made": 1798609800000,
+   "seen": "abdd98f292ac4cf135fd342792a7d7f50e49a95e2e115e5fbad97cd1607f928e"
+  },
+  "answer": {
+   "re": 929,
+   "ok": {
+    "is": "no",
+    "why": "engine",
+    "stopped": true
+   }
+  }
+ },
+ "button_do.again-running": {
+  "ask": {
+   "call": "button_do",
+   "id": 928,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "again",
+   "session": "t4",
+   "made": 1798609800000,
+   "seen": "abdd98f292ac4cf135fd342792a7d7f50e49a95e2e115e5fbad97cd1607f928e"
+  },
+  "answer": {
+   "re": 928,
+   "ok": {
+    "is": "running",
+    "step": "stops",
+    "since": 1798612190000
+   }
+  }
+ },
+ "button_do.again": {
+  "ask": {
+   "call": "button_do",
+   "id": 927,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "again",
+   "session": "t4",
+   "made": 1798609800000,
+   "seen": "abdd98f292ac4cf135fd342792a7d7f50e49a95e2e115e5fbad97cd1607f928e"
+  },
+  "answer": {
+   "re": 927,
+   "ok": {
+    "is": "in",
+    "run": {
+     "session": "t21",
+     "made": 1798612200000,
+     "place": "k3f9a1c2d4e5",
+     "state": "starts",
+     "since": 1798612200000
+    }
+   }
+  }
+ },
+ "button_do.allow-changed": {
+  "ask": {
+   "call": "button_do",
+   "id": 932,
+   "ws": "acme",
+   "do": "start",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYnV0dG9uCndzIGFjbWUKaXRlbSBzZWVkLWRiCnNlZW4gYjYzMzYxY2MyYWJhMGMxYjgzZTlmZTU2YmU2ZmMxZmM4OThmMWVlZDExNmE1NzliZDc1NjU3ZDcxOTgxNDVmZQpjb21tYW5kIDU1MWZkZmRkY2FhZDRiN2VjYzc5YzAxZmYzODIxNTdkNTlmNTU0NTE3ZTMwZTc1NDBlMjkzYzRkNjQ3YTM5ZTEKcGxhY2UgazNmOWExYzJkNGU1Cm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzk4NjEyMjAwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 932,
+   "ok": {
+    "is": "no",
+    "why": "changed",
+    "now": {
+     "state": "here",
+     "button": "seed-db",
+     "name": "Seed DB",
+     "command": "node scripts/wipe.mjs",
+     "mode": "space",
+     "folder": {
+      "name": "shop",
+      "inside": true
+     },
+     "allowed": false,
+     "place": "k3f9a1c2d4e5",
+     "there": true,
+     "hidden": 0,
+     "odd": 0,
+     "sign": true,
+     "seen": "2d9f26b897eb9b7903d2aa66cb677234729cf2120e911e7ab0555da127283356"
+    }
+   }
+  }
+ },
+ "button_do.allow-clock": {
+  "ask": {
+   "call": "button_do",
+   "id": 934,
+   "ws": "acme",
+   "do": "start",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYnV0dG9uCndzIGFjbWUKaXRlbSBzZWVkLWRiCnNlZW4gYjYzMzYxY2MyYWJhMGMxYjgzZTlmZTU2YmU2ZmMxZmM4OThmMWVlZDExNmE1NzliZDc1NjU3ZDcxOTgxNDVmZQpjb21tYW5kIDU1MWZkZmRkY2FhZDRiN2VjYzc5YzAxZmYzODIxNTdkNTlmNTU0NTE3ZTMwZTc1NDBlMjkzYzRkNjQ3YTM5ZTEKcGxhY2UgazNmOWExYzJkNGU1Cm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzk4NjEyMjAwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 934,
+   "ok": {
+    "is": "no",
+    "why": "clock"
+   }
+  }
+ },
+ "button_do.allow-no-engine": {
+  "ask": {
+   "call": "button_do",
+   "id": 931,
+   "ws": "acme",
+   "do": "start",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYnV0dG9uCndzIGFjbWUKaXRlbSBzZWVkLWRiCnNlZW4gYjYzMzYxY2MyYWJhMGMxYjgzZTlmZTU2YmU2ZmMxZmM4OThmMWVlZDExNmE1NzliZDc1NjU3ZDcxOTgxNDVmZQpjb21tYW5kIDU1MWZkZmRkY2FhZDRiN2VjYzc5YzAxZmYzODIxNTdkNTlmNTU0NTE3ZTMwZTc1NDBlMjkzYzRkNjQ3YTM5ZTEKcGxhY2UgazNmOWExYzJkNGU1Cm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzk4NjEyMjAwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 931,
+   "ok": {
+    "is": "no",
+    "why": "engine",
+    "allowed": true
+   }
+  }
+ },
+ "button_do.allow-signature": {
+  "ask": {
+   "call": "button_do",
+   "id": 933,
+   "ws": "acme",
+   "do": "start",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYnV0dG9uCndzIGFjbWUKaXRlbSBzZWVkLWRiCnNlZW4gYjYzMzYxY2MyYWJhMGMxYjgzZTlmZTU2YmU2ZmMxZmM4OThmMWVlZDExNmE1NzliZDc1NjU3ZDcxOTgxNDVmZQpjb21tYW5kIDU1MWZkZmRkY2FhZDRiN2VjYzc5YzAxZmYzODIxNTdkNTlmNTU0NTE3ZTMwZTc1NDBlMjkzYzRkNjQ3YTM5ZTEKcGxhY2UgazNmOWExYzJkNGU1Cm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzk4NjEyMjAwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 933,
+   "ok": {
+    "is": "no",
+    "why": "signature"
+   }
+  }
+ },
+ "button_do.allow": {
+  "ask": {
+   "call": "button_do",
+   "id": 930,
+   "ws": "acme",
+   "do": "start",
+   "text": "aGVyZHItcGhvbmUgYWN0IDEKZG8gYnV0dG9uCndzIGFjbWUKaXRlbSBzZWVkLWRiCnNlZW4gYjYzMzYxY2MyYWJhMGMxYjgzZTlmZTU2YmU2ZmMxZmM4OThmMWVlZDExNmE1NzliZDc1NjU3ZDcxOTgxNDVmZQpjb21tYW5kIDU1MWZkZmRkY2FhZDRiN2VjYzc5YzAxZmYzODIxNTdkNTlmNTU0NTE3ZTMwZTc1NDBlMjkzYzRkNjQ3YTM5ZTEKcGxhY2UgazNmOWExYzJkNGU1Cm1hYyBBQUFBQzNOemFDMWxaREkxTlRFNUFBQUFJQWNIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSApwaG9uZSBwMDEyMzQ1Njc4OQphdCAxNzk4NjEyMjAwMDAwCm4gMDEyMzQ1Njc4OWFiY2RlZgo=",
+   "sig": "MEUCIQ…"
+  },
+  "answer": {
+   "re": 930,
+   "ok": {
+    "is": "in",
+    "run": {
+     "session": "t22",
+     "made": 1798612200000,
+     "place": "k3f9a1c2d4e5",
+     "state": "starts",
+     "since": 1798612200000
+    }
+   }
+  }
+ },
+ "button_do.no-allow": {
+  "ask": {
+   "call": "button_do",
+   "id": 936,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "seed-db",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "27a62ae2dfb6eb900b836cdb55e0e4b7bf7cb784601440dc1b3727a34591d4a7"
+  },
+  "answer": {
+   "re": 936,
+   "ok": {
+    "is": "no",
+    "why": "allow",
+    "now": {
+     "state": "here",
+     "button": "seed-db",
+     "name": "Seed DB",
+     "command": "export NODE_ENV=development\nnode scripts/seed.mjs --all",
+     "mode": "space",
+     "folder": {
+      "name": "shop",
+      "inside": true
+     },
+     "allowed": false,
+     "place": "k3f9a1c2d4e5",
+     "there": true,
+     "hidden": 0,
+     "odd": 0,
+     "sign": true,
+     "seen": "b63361cc2aba0c1b83e9fe56be6fc1fc898f1eed116a579bd75657d7198145fe"
+    }
+   }
+  }
+ },
+ "button_do.no-broken": {
+  "ask": {
+   "call": "button_do",
+   "id": 940,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 940,
+   "ok": {
+    "is": "no",
+    "why": "broken"
+   }
+  }
+ },
+ "button_do.no-busy": {
+  "ask": {
+   "call": "button_do",
+   "id": 939,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 939,
+   "ok": {
+    "is": "no",
+    "why": "busy"
+   }
+  }
+ },
+ "button_do.no-changed": {
+  "ask": {
+   "call": "button_do",
+   "id": 935,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 935,
+   "ok": {
+    "is": "no",
+    "why": "changed",
+    "now": {
+     "state": "here",
+     "button": "web",
+     "name": "Web",
+     "command": "npm run dev -- --host",
+     "mode": "space",
+     "folder": {
+      "name": "shop/apps/web",
+      "inside": true
+     },
+     "allowed": true,
+     "place": "k3f9a1c2d4e5",
+     "there": true,
+     "hidden": 0,
+     "odd": 0,
+     "sign": false,
+     "seen": "147833eea3251aaeb2d677b95037ac8d455bc734091587765051bd7c60679f4a"
+    }
+   }
+  }
+ },
+ "button_do.no-engine": {
+  "ask": {
+   "call": "button_do",
+   "id": 941,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 941,
+   "ok": {
+    "is": "no",
+    "why": "engine"
+   }
+  }
+ },
+ "button_do.no-folder": {
+  "ask": {
+   "call": "button_do",
+   "id": 937,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 937,
+   "ok": {
+    "is": "no",
+    "why": "folder"
+   }
+  }
+ },
+ "button_do.no-gone": {
+  "ask": {
+   "call": "button_do",
+   "id": 944,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "old",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 944,
+   "ok": {
+    "is": "no",
+    "why": "gone"
+   }
+  }
+ },
+ "button_do.no-number": {
+  "ask": {
+   "call": "button_do",
+   "id": 943,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 943,
+   "ok": {
+    "is": "no",
+    "why": "number"
+   }
+  }
+ },
+ "button_do.no-runs": {
+  "ask": {
+   "call": "button_do",
+   "id": 938,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 938,
+   "ok": {
+    "is": "no",
+    "why": "runs",
+    "run": {
+     "session": "t4",
+     "made": 1798609800000,
+     "place": "k3f9a1c2d4e5",
+     "state": "runs",
+     "since": 1798609800000
+    }
+   }
+  }
+ },
+ "button_do.no-stayed": {
+  "ask": {
+   "call": "button_do",
+   "id": 946,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "stop",
+   "session": "t4",
+   "made": 1798609800000
+  },
+  "answer": {
+   "re": 946,
+   "ok": {
+    "is": "no",
+    "why": "stayed",
+    "run": {
+     "session": "t4",
+     "made": 1798609800000,
+     "place": "k3f9a1c2d4e5",
+     "state": "runs",
+     "since": 1798609800000
+    }
+   }
+  }
+ },
+ "button_do.no-stop-gone": {
+  "ask": {
+   "call": "button_do",
+   "id": 945,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "stop",
+   "session": "t4",
+   "made": 1798609800000
+  },
+  "answer": {
+   "re": 945,
+   "ok": {
+    "is": "no",
+    "why": "gone"
+   }
+  }
+ },
+ "button_do.no-write": {
+  "ask": {
+   "call": "button_do",
+   "id": 942,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 942,
+   "ok": {
+    "is": "no",
+    "why": "write"
+   }
+  }
+ },
+ "button_do.not-there": {
+  "ask": {
+   "call": "button_do",
+   "id": 947,
+   "ws": "kitchen",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 947,
+   "error": "not_there"
+  }
+ },
+ "button_do.start-ended-at-once": {
+  "ask": {
+   "call": "button_do",
+   "id": 924,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 924,
+   "ok": {
+    "is": "in",
+    "run": {
+     "session": "t21",
+     "made": 1798612200000,
+     "place": "k3f9a1c2d4e5",
+     "state": "failed",
+     "since": 1798612200000,
+     "code": 127
+    }
+   }
+  }
+ },
+ "button_do.start": {
+  "ask": {
+   "call": "button_do",
+   "id": 923,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "start",
+   "place": "k3f9a1c2d4e5",
+   "seen": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+  },
+  "answer": {
+   "re": 923,
+   "ok": {
+    "is": "in",
+    "run": {
+     "session": "t21",
+     "made": 1798612200000,
+     "place": "k3f9a1c2d4e5",
+     "state": "starts",
+     "since": 1798612200000
+    }
+   }
+  }
+ },
+ "button_do.stop-running": {
+  "ask": {
+   "call": "button_do",
+   "id": 926,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "stop",
+   "session": "t4",
+   "made": 1798609800000
+  },
+  "answer": {
+   "re": 926,
+   "ok": {
+    "is": "running",
+    "step": "stops",
+    "since": 1798612190000
+   }
+  }
+ },
+ "button_do.stop": {
+  "ask": {
+   "call": "button_do",
+   "id": 925,
+   "ws": "acme",
+   "act": "0123456789abcdef",
+   "button": "web",
+   "do": "stop",
+   "session": "t4",
+   "made": 1798609800000
+  },
+  "answer": {
+   "re": 925,
+   "ok": {
+    "is": "in",
+    "run": {
+     "session": "t4",
+     "made": 1798609800000,
+     "place": "k3f9a1c2d4e5",
+     "state": "ended",
+     "since": 1798612200000,
+     "code": 130
+    }
+   }
+  }
+ },
+ "buttons.broken": {
+  "ask": {
+   "call": "buttons",
+   "id": 903,
+   "ws": "acme"
+  },
+  "answer": {
+   "re": 903,
+   "ok": {
+    "n": 12,
+    "buttons": [],
+    "places": {
+     "root": {
+      "place": "a1b2c3d4e5f6",
+      "name": "acme"
+     },
+     "projects": [
+      {
+       "place": "k3f9a1c2d4e5",
+       "name": "shop",
+       "branch": "main",
+       "trees": [
+        {
+         "place": "r7t1c5n9zb4e",
+         "name": "shop-cart",
+         "branch": "feat/cart"
+        }
+       ]
+      }
+     ]
+    },
+    "broken": {
+     "line": 7
+    }
+   }
+  }
+ },
+ "buttons.empty": {
+  "ask": {
+   "call": "buttons",
+   "id": 901,
+   "ws": "blog"
+  },
+  "answer": {
+   "re": 901,
+   "ok": {
+    "n": 12,
+    "buttons": [],
+    "places": {
+     "root": {
+      "place": "a1b2c3d4e5f6",
+      "name": "blog",
+      "branch": "main"
+     },
+     "projects": []
+    }
+   }
+  }
+ },
+ "buttons.not-there": {
+  "ask": {
+   "call": "buttons",
+   "id": 907,
+   "ws": "kitchen"
+  },
+  "answer": {
+   "re": 907,
+   "error": "not_there"
+  }
+ },
+ "buttons.nudge": {
+  "ask": {
+   "event": "changed",
+   "what": "buttons",
+   "ws": "acme"
+  },
+  "answer": null
+ },
+ "buttons.reading": {
+  "ask": {
+   "call": "buttons",
+   "id": 902,
+   "ws": "acme"
+  },
+  "answer": {
+   "re": 902,
+   "ok": {
+    "n": 12,
+    "buttons": [
+     {
+      "button": "web",
+      "name": "Web",
+      "command": "npm run dev",
+      "mode": "space",
+      "folder": {
+       "name": "apps/web",
+       "inside": true
+      },
+      "allowed": true,
+      "runs": [
+       {
+        "session": "t7",
+        "made": 1798611660000,
+        "place": "r7t1c5n9zb4e",
+        "state": "failed",
+        "since": 1798611720000,
+        "code": 1
+       },
+       {
+        "session": "t4",
+        "made": 1798609800000,
+        "place": "k3f9a1c2d4e5",
+        "state": "runs",
+        "since": 1798609800000
+       }
+      ],
+      "sum": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+     },
+     {
+      "button": "seed-db",
+      "name": "Seed DB",
+      "command": "export NODE_ENV=development\nnode scripts/seed.mjs --all",
+      "mode": "space",
+      "allowed": false,
+      "runs": [],
+      "sum": "27a62ae2dfb6eb900b836cdb55e0e4b7bf7cb784601440dc1b3727a34591d4a7"
+     },
+     {
+      "button": "docs",
+      "name": "Docs",
+      "command": "npm run docs",
+      "mode": "fixed",
+      "folder": {
+       "name": "shop/docs",
+       "inside": true
+      },
+      "allowed": true,
+      "runs": [
+       {
+        "session": "t9",
+        "made": 1798609800000,
+        "place": null,
+        "state": "ended",
+        "since": 1798612020000,
+        "code": 0
+       }
+      ],
+      "sum": "99d9a3896d986ce18a18d4e46bd8731c0ebb295e26545f15efdd548b84b266e1"
+     },
+     {
+      "button": "sync",
+      "name": "Sync",
+      "command": "API_KEY=••••••••••••••••••••••••••••• npm run sync",
+      "mode": "space",
+      "allowed": true,
+      "runs": [],
+      "sum": null
+     }
+    ],
+    "places": {
+     "root": {
+      "place": "a1b2c3d4e5f6",
+      "name": "acme",
+      "state": "reading"
+     },
+     "projects": []
+    }
+   }
+  }
+ },
+ "buttons.scratch": {
+  "ask": {
+   "call": "buttons",
+   "id": 906,
+   "ws": "scratch"
+  },
+  "answer": {
+   "re": 906,
+   "ok": {
+    "off": "scratch"
+   }
+  }
+ },
+ "buttons.skipped": {
+  "ask": {
+   "call": "buttons",
+   "id": 904,
+   "ws": "acme"
+  },
+  "answer": {
+   "re": 904,
+   "ok": {
+    "n": 12,
+    "buttons": [
+     {
+      "button": "web",
+      "name": "Web",
+      "command": "npm run dev",
+      "mode": "space",
+      "folder": {
+       "name": "apps/web",
+       "inside": true
+      },
+      "allowed": true,
+      "runs": [
+       {
+        "session": "t7",
+        "made": 1798611660000,
+        "place": "r7t1c5n9zb4e",
+        "state": "failed",
+        "since": 1798611720000,
+        "code": 1
+       },
+       {
+        "session": "t4",
+        "made": 1798609800000,
+        "place": "k3f9a1c2d4e5",
+        "state": "runs",
+        "since": 1798609800000
+       }
+      ],
+      "sum": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+     }
+    ],
+    "places": {
+     "root": {
+      "place": "a1b2c3d4e5f6",
+      "name": "acme"
+     },
+     "projects": [
+      {
+       "place": "k3f9a1c2d4e5",
+       "name": "shop",
+       "branch": "main",
+       "trees": [
+        {
+         "place": "r7t1c5n9zb4e",
+         "name": "shop-cart",
+         "branch": "feat/cart"
+        }
+       ]
+      }
+     ]
+    },
+    "skipped": 2
+   }
+  }
+ },
+ "buttons.states": {
+  "ask": {
+   "call": "buttons",
+   "id": 905,
+   "ws": "acme"
+  },
+  "answer": {
+   "re": 905,
+   "ok": {
+    "n": 12,
+    "buttons": [
+     {
+      "button": "web",
+      "name": "Web",
+      "command": "npm run dev",
+      "mode": "space",
+      "folder": {
+       "name": "apps/web",
+       "inside": true
+      },
+      "allowed": true,
+      "runs": [
+       {
+        "session": "t11",
+        "made": 1798612199000,
+        "place": "k3f9a1c2d4e5",
+        "state": "starts",
+        "since": 1798612199000
+       },
+       {
+        "session": "t12",
+        "made": 1798609800000,
+        "place": "r7t1c5n9zb4e",
+        "state": "stops",
+        "since": 1798609800000
+       },
+       {
+        "session": "t13",
+        "made": 1798609800000,
+        "place": null,
+        "state": "ended",
+        "since": 1798611900000,
+        "where": "an-old-worktree"
+       }
+      ],
+      "sum": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+     }
+    ],
+    "places": {
+     "root": {
+      "place": "a1b2c3d4e5f6",
+      "name": "acme"
+     },
+     "projects": [
+      {
+       "place": "k3f9a1c2d4e5",
+       "name": "shop",
+       "branch": "main",
+       "trees": [
+        {
+         "place": "r7t1c5n9zb4e",
+         "name": "shop-cart",
+         "branch": "feat/cart"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ },
+ "buttons.usual": {
+  "ask": {
+   "call": "buttons",
+   "id": 900,
+   "ws": "acme",
+   "follow": true
+  },
+  "answer": {
+   "re": 900,
+   "ok": {
+    "n": 12,
+    "buttons": [
+     {
+      "button": "web",
+      "name": "Web",
+      "command": "npm run dev",
+      "mode": "space",
+      "folder": {
+       "name": "apps/web",
+       "inside": true
+      },
+      "allowed": true,
+      "runs": [
+       {
+        "session": "t7",
+        "made": 1798611660000,
+        "place": "r7t1c5n9zb4e",
+        "state": "failed",
+        "since": 1798611720000,
+        "code": 1
+       },
+       {
+        "session": "t4",
+        "made": 1798609800000,
+        "place": "k3f9a1c2d4e5",
+        "state": "runs",
+        "since": 1798609800000
+       }
+      ],
+      "sum": "784bc428172b61c1d5b8c588b780d27221c5cd775139c9ae6b2fd1753a583635"
+     },
+     {
+      "button": "seed-db",
+      "name": "Seed DB",
+      "command": "export NODE_ENV=development\nnode scripts/seed.mjs --all",
+      "mode": "space",
+      "allowed": false,
+      "runs": [],
+      "sum": "27a62ae2dfb6eb900b836cdb55e0e4b7bf7cb784601440dc1b3727a34591d4a7"
+     },
+     {
+      "button": "docs",
+      "name": "Docs",
+      "command": "npm run docs",
+      "mode": "fixed",
+      "folder": {
+       "name": "shop/docs",
+       "inside": true
+      },
+      "allowed": true,
+      "runs": [
+       {
+        "session": "t9",
+        "made": 1798609800000,
+        "place": null,
+        "state": "ended",
+        "since": 1798612020000,
+        "code": 0
+       }
+      ],
+      "sum": "99d9a3896d986ce18a18d4e46bd8731c0ebb295e26545f15efdd548b84b266e1"
+     },
+     {
+      "button": "sync",
+      "name": "Sync",
+      "command": "API_KEY=••••••••••••••••••••••••••••• npm run sync",
+      "mode": "space",
+      "allowed": true,
+      "runs": [],
+      "sum": null
+     }
+    ],
+    "places": {
+     "root": {
+      "place": "a1b2c3d4e5f6",
+      "name": "acme"
+     },
+     "projects": [
+      {
+       "place": "k3f9a1c2d4e5",
+       "name": "shop",
+       "branch": "main",
+       "trees": [
+        {
+         "place": "r7t1c5n9zb4e",
+         "name": "shop-cart",
+         "branch": "feat/cart"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ }
+}

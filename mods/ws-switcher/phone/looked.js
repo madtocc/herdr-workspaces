@@ -27,7 +27,7 @@ const LATER = 5000;              // ms until something without a number is writt
 const MINUTE = 60000, HOUR = 3600000;
 const THINGS = ["show", "share", "setting", "start", "continue", "card", "build", "spec", "hand", "second", "fork", "terminal", "space", "scratch", "workspace", "auto", "read",
   "task-done", "task-away", "task-back", "task-undo", "task-place", "task-reply", "task-start", "task-answer", "task-stop", "found-handled", "found-snooze", "agent-check", "agent-pause", "agent-resume", "chat-say", "chat-cancel", "chat-again", "listen",
-  "pr-merge", "pr-ready", "pr-open", "pr-text", "commit", "push", "pull", "tree-open", "tree-update", "tree-remove", "hand-over"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
+  "pr-merge", "pr-ready", "pr-open", "pr-text", "commit", "push", "pull", "tree-open", "tree-update", "tree-remove", "hand-over", "button"], OF = ["file", "change", "step", "text", "lines"], AREAS = ["files", "changes", "chats"];
 
 // What the file holds. None there: nothing yet. Throws when it isn't such a list.
 export function read(file) {

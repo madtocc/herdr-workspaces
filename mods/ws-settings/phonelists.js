@@ -229,7 +229,10 @@ const CODE = {
   "tree-remove": (on, how) => `Removed the worktree ${on}${how === "lost" ? ", with what was unsaved" : ""}`,
   "hand-over": (on, how) => { const all = String(how ?? "").split("+").map((k) => of(HANDED, k)).filter(Boolean); return `Handed ${all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0] ?? "something"} of ${on} to an agent`; },
 };
-const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what) ?? of(CODE, what))?.(on, how) ?? null : null);
+// A workspace's run buttons: started in the folder or worktree that was picked (item), also after its command was allowed.
+const BUTTON = { start: "Started", stop: "Stopped", again: "Started again:", allow: "Allowed and started" };
+const buttonWords = ({ on, how, item }) => (text(on) && of(BUTTON, how) ? `${of(BUTTON, how)} ${on}${text(item) ? ` in ${item}` : ""}` : null);
+const otherWords = ({ what, on, how, item }) => (what === "workspace" ? madeWords({ how }) : what === "read" ? readWords({ on, item, how }) : what === "button" ? buttonWords({ on, item, how }) : text(on) ? (of(STARTED, what) ?? of(ALWAYS, what) ?? of(CODE, what))?.(on, how) ?? null : null);
 // An agent on a card. on: who; item: the card's number and title; how: new (in a worktree made for it), own (carried on in its worktree) or folder.
 const cardNamed = (item, whole) => (text(item) ? quote(item, whole) : "a card");
 const WHERE = { new: ", in a new worktree", own: ", to carry on in its worktree" };
@@ -251,7 +254,7 @@ const autoWords = ({ on, how }) => (text(on) ? of(AUTO, how)?.(on) ?? null : nul
 export const ALLOWED = { show: "Show what was allowed", hide: "Hide what was allowed", gone: "This text isn't there any more." };
 const PARTS = { "allow-check": ["Check"], "allow-script": ["Script"], "allow-both": ["Check", "Script"] };
 function allowedOf({ what, how, kept: sums }) {
-  const titles = what === "auto" ? of(PARTS, how) : null;
+  const titles = what === "auto" ? of(PARTS, how) : what === "button" && how === "allow" ? ["Command"] : null;
   return titles && Array.isArray(sums) && sums.length === titles.length && sums.every((s) => /^[0-9a-f]{64}$/.test(s)) ? sums.map((sum, i) => ({ title: titles[i], sum })) : null;
 }
 // Such a text as it's drawn: a sign that can't be seen, or that turns the direction of writing, stands there as its number, and a very long one is cut.

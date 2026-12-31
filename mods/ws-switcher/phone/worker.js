@@ -55,6 +55,8 @@ import { Beside } from "./beside.js";
 import { NewWs } from "./newws.js";
 import { Does } from "./does.js";
 import { Autos } from "./autos.js";
+import { Buttons } from "./buttons.js";
+import { ButtonRun } from "./buttonrun.js";
 import { Listens } from "./listens.js";
 import { Longs } from "./longs.js";
 import { CardOwed } from "./cardowed.js";
@@ -174,6 +176,8 @@ export class Worker {
     this.newWs = new NewWs({ ...its, beside: this.beside, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now });
     this.does = new Does({ gate: this.gate, presses: this.settings.sets.presses, book: this.book, dir: d.dir, refuses: (id) => this.refuse(id), used: (n) => Boolean(this.settings.accounts.pressed(n)), now: this.d.now, log: this.d.log });
     this.autos = new Autos({ reads: this.reads, does: this.does, home: this.reads.home, starts: this.starts, now: this.d.now, log: this.d.log, ...d.autos });
+    this.buttons = new Buttons({ reads: this.reads, starts: this.starts, home: this.reads.home, now: this.d.now, log: this.d.log });
+    this.buttonRun = new ButtonRun({ reads: this.reads, does: this.does, buttons: this.buttons, texts: this.autos.texts, lock: (ws, name) => this.cardStarts.lock(ws, name), script: fileURLToPath(new URL("../runbutton.sh", import.meta.url)), home: this.reads.home, now: this.d.now, log: this.d.log, ...d.buttons });
     this.looked.after = (things) => this.autos.texts.tidy(things);
     this.listens = new Listens({ reads: this.reads, does: this.does, dir: d.dir, home: this.reads.home, now: this.d.now, log: this.d.log, ...d.listen });
     this.remotes = new Remotes({ files: this.reads.files, home: this.reads.home, dir: d.dir });

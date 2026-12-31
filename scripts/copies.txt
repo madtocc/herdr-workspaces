@@ -33,8 +33,8 @@ skipfacts.js ws-new-menu ws-switcher
 # file the Worktrees tab writes them with.
 treescripts.js ws-worktrees ws-board ws-switcher
 
-# One start at a time on a card: the board, the assistant and the part for phones take its lock by one rule.
-cardhold.js ws-switcher ws-board
+# One start at a time on a card: the board, the assistant and the part for phones take its lock by one rule. A run button's start takes one too.
+cardhold.js ws-switcher ws-board ws-tabs
 
 # The board's GitHub view and the watcher of taken cards read GitHub by the same rules.
 ghfacts.js ws-switcher ws-board
@@ -207,7 +207,12 @@ splitfacts.js ws-pane ws-switcher
 compacted.svg ws-agents ws-pane ws-history
 
 # The bottom terminal panel: ws-tabs' controller, the panel's header and the status bar's Terminal ask and read it by the same rules.
-drawerfacts.js ws-tabs ws-terminal ws-status
+# A run button started from a phone is a terminal of that panel (phone/buttonrun.js).
+drawerfacts.js ws-tabs ws-terminal ws-status ws-switcher
+
+# Run buttons: the bar and the part for phones start, stop and list them by the same rules, through the same script.
+buttonfacts.js ws-tabs ws-switcher
+runbutton.sh ws-tabs ws-switcher
 
 # A workspace's group in Workspace settings (ws-spaces) follows the switcher's own rules: the name typed, the
 # "group" line and its note, and the menu's order after a change.
