@@ -252,7 +252,11 @@ needs you and blue for unread updates only.
 - **Needs you** stays at the top until it's resolved: an agent or a helper
   waiting on you, an automation run stuck at a question, a check you haven't
   allowed or that fails, a card's pull request failing, with changes asked for
-  or conflicting while no agent works on it.
+  or conflicting while no agent works on it, or a helper that has gone quiet
+  and nobody is left to tell. (A helper that has done nothing for 20 minutes is
+  first told of to the agent that started it, then to whoever started that one:
+  Settings > Agents, Quiet helpers. `herdr-ws-quiet expected <terminal> --for 1h`
+  answers that the wait is expected.)
 - **Updates**: an agent or an automation run that finished (not one with
   nothing to do), an automation that didn't start or was missed while Herdr was
   closed, a card's pull request ready to merge, merged or closed, and what only
@@ -1102,6 +1106,7 @@ says how), or by hand:
    `herdr-ws-icon` changes Herdr's icon (Settings > App icon),
    `herdr-ws-spec` lists, checks and records a workspace's decisions (Specs),
    `herdr-ws-inbox` lists what's waiting for you (`--all` for every workspace),
+   `herdr-ws-quiet` tells an agent when a helper it started has gone quiet (Settings > Agents),
    `herdr-ws-phone` is the Mac's part of Herdr on your phone (Settings > Phone runs it) and
    `herdr-ws-browser` is their headless browser (all but `herdr-ws-icon` need Node 20 or newer;
    the browser also `herdr-ws-browser engine install` once):
@@ -1117,6 +1122,7 @@ says how), or by hand:
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-browser ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-spec ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-inbox ~/.local/bin/
+   ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-quiet ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-connector ~/.local/bin/
    ln -s ~/.config/herdr-app/mods/ws-switcher/bin/herdr-ws-phone ~/.local/bin/
    ```

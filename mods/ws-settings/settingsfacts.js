@@ -360,6 +360,15 @@ export const ACTIVE_RECENT_SETTING = {
   comment: "how many minutes a workspace you left stays in the switcher's Active, 0 (off), 10, 30 or 60. Workspaces with agents at work stay there either way.",
 };
 
+// Whether an agent hears of a helper it started that has done nothing for a while (Settings > Agents; ws-switcher's
+// herdr-ws-quiet): the top-level "quiet-helpers", true unless the file says false.
+export const QUIET_SETTING = {
+  key: "quiet-helpers", title: "Quiet helpers",
+  what: "Tells the agent that started a helper when it has done nothing for 20 minutes, and you when that didn't help.",
+  comment: "tells the agent that started a helper when it has done nothing for 20 minutes, and you when that didn't help. false: helpers aren't looked at.",
+};
+const quietLines = (on) => [...wrap(`${QUIET_SETTING.title}: ${QUIET_SETTING.comment}`, "  // "), `  "${QUIET_SETTING.key}": ${on}`].join("\n");
+
 const activeRecentValue = (v) => (ACTIVE_RECENT_SETTING.values.some((x) => x.value === v) ? v : undefined);
 
 // The switcher's Active setting in minutes, for parseSettings()' result or shared "workspaces.settings".
@@ -605,7 +614,7 @@ function stripJsonc(text) {
 // The settings: { experimental: { <key>: true|false }, features: { <key>: true|false },
 // files: { <key>: value }, automations: { <key>: value }, vault: { <key>: value },
 // usage: { <plan or plan/part>: true|false } (only the keys the file gives), tabs: "all" |
-// "no-agents" } with every
+// "no-agents", quietHelpers: true|false (on unless the file says false) } with every
 // experiment present (off unless the file says true), every feature present (on unless the file
 // says false) and every Files, automations and Vault setting present (its default unless the file
 // gives one of its values), updates: { check: true|false } (on unless the file says false),
@@ -615,14 +624,14 @@ function stripJsonc(text) {
 export function parseSettings(text) {
   const experimental = Object.fromEntries(EXPERIMENTS.map((e) => [e.key, false]));
   const features = Object.fromEntries(FEATURE_KEYS.map((k) => [k, true]));
-  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null), quickReplies: readQuickReplies(null) };
+  if (text == null || !String(text).trim()) return { experimental, features, files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, quietHelpers: true, updates: readUpdates(null), quickReplies: readQuickReplies(null) };
   try {
     const raw = JSON.parse(stripJsonc(String(text)));
     for (const e of EXPERIMENTS) experimental[e.key] = raw?.experimental?.[e.key] === true;
     for (const k of FEATURE_KEYS) features[k] = raw?.features?.[k] !== false;
-    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default, activeRecent: activeRecentValue(raw?.["active-recent"]) ?? ACTIVE_RECENT_SETTING.default, updates: readUpdates(raw?.updates), quickReplies: readQuickReplies(raw?.quickReplies) };
+    return { experimental, features, files: readFiles(raw?.files), automations: readAutomations(raw?.automations), vault: readVault(raw?.vault), usage: readUsagePrefs(raw?.usage), tabs: tabsValue(raw?.tabs) ?? TABS_SETTING.default, activeRecent: activeRecentValue(raw?.["active-recent"]) ?? ACTIVE_RECENT_SETTING.default, quietHelpers: raw?.["quiet-helpers"] !== false, updates: readUpdates(raw?.updates), quickReplies: readQuickReplies(raw?.quickReplies) };
   } catch (err) {
-    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, updates: readUpdates(null), quickReplies: readQuickReplies(null), error: String(err?.message ?? err) };
+    return { experimental, features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), files: { ...FILES_DEFAULTS }, automations: { ...AUTOMATIONS_DEFAULTS }, vault: { ...VAULT_DEFAULTS }, usage: {}, tabs: TABS_SETTING.default, activeRecent: ACTIVE_RECENT_SETTING.default, quietHelpers: true, updates: readUpdates(null), quickReplies: readQuickReplies(null), error: String(err?.message ?? err) };
   }
 }
 
@@ -825,6 +834,16 @@ export function withActiveRecentSetting(text, value) {
   if (VAULT_KEYS.some((k) => now.vault[k] !== was.vault[k])) return null;
   if (!sameUsage(now, was)) return null;
   return next;
+}
+
+// The file's text with Quiet helpers turned on or off (Settings > Agents), its comments kept, as withActiveRecentSetting().
+// Null when the text can't be changed safely.
+export function withQuietHelpers(text, on) {
+  const base = text == null || !String(text).trim() ? starter() : text;
+  const next = editTopKey(base, QUIET_SETTING.key, JSON.stringify(on === true), quietLines(on === true));
+  if (next == null) return null;
+  const { quietHelpers: _was, ...was } = parseSettings(text), { quietHelpers, ...now } = parseSettings(next);
+  return !now.error && quietHelpers === (on === true) && JSON.stringify(now) === JSON.stringify(was) ? next : null;
 }
 
 // The file's text with a quick answer added at the end of "quickReplies" ({ add: line }) or taken out of it

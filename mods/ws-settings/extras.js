@@ -14,7 +14,8 @@
 //     (settingsfacts.js TABS_SETTING; ws-tabs follows shared "workspaces.settings").
 //   - STARTING AGENTS: Herdr guide for every agent (herdr-ws-agent --guide on/off, Edit / Write
 //     one for ~/.herdr/AGENTS.md, which opens it in Files' one-file editor stacked over this window,
-//     floatfile.js; the window stays on Agents) and Bring agents back after a restart (herdr-ws-resume --on/--off).
+//     floatfile.js; the window stays on Agents) and Bring agents back after a restart (herdr-ws-resume --on/--off),
+//     then Quiet helpers (settingsfacts.js QUIET_SETTING, "quiet-helpers"; ws-switcher's herdr-ws-quiet reads it).
 //   - QUICK REPLIES: the lines a Reply in the bell or Needs you shows as chips over its box, "quickReplies"
 //     in ~/.herdr/settings.jsonc (settingsfacts.js QUICK_SETTING, withQuickReply): a cell each with a ×,
 //     and a last one with a box (view.wsx.quickAdd) and Add.
@@ -70,7 +71,7 @@ import { v_flex, h_flex, Popup, InputState, Input } from "gpui-base";
 import { theme, shared, setShared, home, appHome, readTextFile, writeTextFile, notify, checking, knownAgents, props, closeOverlay, openOverlay, window } from "herdr";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, ACTIVE_RECENT_SETTING, UPDATES_SETTING, withUpdatesCheck, parseSettings, withExperiment, withTabsSetting, tabsSetting, withActiveRecentSetting, activeRecentSetting, QUICK_SETTING, quickWhy, withQuickReply, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
+import { SETTINGS_FILE, EXPERIMENTS, FEATURES, FILES_SETTINGS, EDITOR_CATALOG, LINUX_APPS_SH, parseLinuxApps, AUTOMATIONS_SETTINGS, VAULT_SETTINGS, TABS_SETTING, ACTIVE_RECENT_SETTING, UPDATES_SETTING, withUpdatesCheck, parseSettings, withExperiment, withTabsSetting, tabsSetting, withActiveRecentSetting, activeRecentSetting, QUICK_SETTING, quickWhy, withQuickReply, QUIET_SETTING, withQuietHelpers, withFeature, withFileSetting, withAutomationSetting, withVaultSetting, experimentOn, featureOn, fileSetting, automationSetting, vaultSetting, appChoices, appLabel, automationCount, automationsLine, platformWords } from "./settingsfacts.js";
 import { BROKER_OPS, STATUS_ARGS, parseBrokerStatus, actionError, brokerView, pressBroker } from "./brokerfacts.js";
 import { ENGINE_STATUS_ARGS, ENGINE_INSTALL_ARGS, ENGINE_UNINSTALL_ARGS, SESSIONS_ARGS, PROFILES_ARGS, CLOSE_ARGS, CLOSE_ALL_ARGS, RESET_PROFILE_ARGS, INTRO as BROWSER_INTRO, NO_SESSIONS, NO_PROFILES, BUSY as BROWSER_BUSY, parseEngineStatus, parseSessions, parseProfiles, browserActionError, browserEngineView, pressBrowser, keepConfirm, sessionsMoved, sessionRow, profileRow, sessionsHeading, profileKey, UNLINK_ARGS, linkRows, linksMoved, addCookiesButton, addedLine, unlinkedLine, AFTER_MS } from "./browserfacts.js";
 import { HIDDEN, hiddenFile, parseHidden, saveHidden, shownAgents, countLine, notInstalledLine } from "./hidefacts.js";
@@ -417,6 +418,9 @@ function setSetting(x, edit, isOn, key, cx) {
 const setTabsSetting = (x, value, cx) => setTopSetting(x, value, tabsSetting, withTabsSetting, "tabs", cx);
 // The switcher's Recent in Active chosen (Settings > Features, Switcher), the same way.
 const setActiveRecent = (x, value, cx) => setTopSetting(x, value, activeRecentSetting, withActiveRecentSetting, "active-recent", cx);
+
+// Quiet helpers on or off (Settings > Agents), the same way: herdr-ws-quiet reads the file at each look.
+const setQuietHelpers = (x, on, cx) => setTopSetting(x, on, (s) => s.quietHelpers !== false, withQuietHelpers, QUIET_SETTING.key, cx);
 
 function setTopSetting(x, value, get, withIt, key, cx) {
   if (x.busy || x.settings.error) return;
@@ -1140,7 +1144,9 @@ function agentsPage(t, x) {
       "Claude and Antigravity agents started through the launcher continue their conversation after a reboot or a logout.",
       x.resume && !r.ready ? v_flex().items_start().gap(8).child(div().child(resumeNote)).child(resumeCopy) : resumeNote,
       toggle(t, "wsx-s-resume-switch", r.on, (_e, cx) => flipResume(x, cx)),
-      Boolean(x.resume && !r.ready && r.on))]),
+      Boolean(x.resume && !r.ready && r.on)),
+    row(t, "wsx-s-quiet", QUIET_SETTING.title, QUIET_SETTING.what, null,
+      toggle(t, "wsx-s-quiet-switch", x.settings?.quietHelpers !== false, (_e, cx) => setQuietHelpers(x, x.settings?.quietHelpers === false, cx), Boolean(x.settings?.error)))]),
     quickGroup(t, x),
     // Each installed agent a row of the card; checking and none are a row too. The sentence over
     // the list, the not-installed line and the closing sentence are its caption.

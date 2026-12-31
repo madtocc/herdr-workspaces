@@ -1,7 +1,7 @@
 // @ts-nocheck
 // The background runner: the workspaces' automations (../automations.js) and
 // board cards' pull requests (../prs.js), GitHub board items (../ghboard.js) and Specs' answers to a waiting
-// agent (../specstell.js), run by Node instead of by Herdr's window,
+// agent (../specstell.js), and helpers that went quiet (../quietwatch.js), run by Node instead of by Herdr's window,
 // so they keep going while Herdr is closed. bin/herdr-ws-runner starts it as a
 // terminal herdr-core holds (`hc ls` shows it, `hc read herdr-ws-runner` is its log).
 //
@@ -46,6 +46,8 @@ import { SpecsTell } from "../specstell.js";
 import { AlwaysRunner } from "../alwaysrun.js";
 import { AlwaysStore } from "../always.js";
 import { PutAway } from "../putawaywatch.js";
+import { QuietWatch } from "../quietwatch.js";
+import { timesOf } from "../quietfacts.js";
 import { dir, loadDefs, templatesDir, loadPresetDir, presetsFor, presetLaunch, withTask, notesOnly } from "../defs.js";
 import { SETTINGS_FILE, parseSettings, automationSetting } from "../settingsfacts.js";
 import { Features, flips, FOLLOWED } from "../featuregate.js";
@@ -215,6 +217,8 @@ async function main() {
   tell = new SpecsTell();
   // What's put away in Needs you (../putawaywatch.js): a card that leaves Review is seen with Herdr closed too.
   const away = new PutAway({ home, readTextFile, exec, shared, setShared, specCli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-spec") });
+  // Helpers that went quiet (../quietwatch.js): their coordinators hear of it with Herdr closed too.
+  const quiet = new QuietWatch({ exec, cli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-quiet"), on: () => settings?.quietHelpers !== false, log, every: timesOf(Number(process.env.HERDR_QUIET_MS)).look });
   // Always-on agents' checks (../alwaysrun.js): here while the runner is on, so they go on with Herdr closed.
   always = new AlwaysRunner({ home, exec, readTextFile, writeTextFile, defs: () => shared("workspaces.defs") ?? [], presetsFor, featureOn: (k) => features.on(k),
     log: (m) => log(m), secretCli: () => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "herdr-ws-secret"),
@@ -276,7 +280,7 @@ async function main() {
     if (busy) return;
     busy = true;
     try { await refresh(); } catch {} // herdr-core is away: the schedules still tick
-    try { runner.tick(cx); always?.tick(cx); work?.tick(cx); store?.phoneLook(); store?.chatLook(windowOpen()); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); away.tick(); } catch (e) { log("tick failed:", said(e)); }
+    try { runner.tick(cx); always?.tick(cx); work?.tick(cx); store?.phoneLook(); store?.chatLook(windowOpen()); if (features.on("board")) { prs.tick(cx); gh.tick(cx); } if (features.on("specs")) tell.tick(cx); away.tick(); quiet.tick(); } catch (e) { log("tick failed:", said(e)); }
     busy = false;
     if (dirty || noted) beat().catch(() => {});
   }, 500);
