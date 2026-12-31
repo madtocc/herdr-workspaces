@@ -187,6 +187,8 @@ export class Homes {
     return k;
   }
   // What was known of the same folders, else, while a change to them is being read, what was known before it.
+  // A workspace as the window has it, for the rules both go by: with its folders, and the root's own subfolders.
+  asWindow(def) { const { children, real, own } = this.about(def); return { ...def, folders: own && !def.listed.length ? [def.root] : def.listed, children, real }; }
   about(def) { return this.folders.get(this.key(def)) ?? this.last.get(def.id) ?? { at: 0, children: [], own: false, real: {} }; }
   // Whether every one's folders were read as they're written now. Until then nothing is compared and no file is read.
   known(defs) { return defs.every((d) => this.folders.has(this.key(d))); }

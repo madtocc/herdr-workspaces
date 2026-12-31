@@ -145,7 +145,7 @@ export class CardBuilds {
     return { all: [...all.values()], live: [...all.values()].filter((t) => t.state === "live") };
   }
   // A workspace as the board's rules take it: a phone's has its folders by other names (homes.js).
-  def(ws) { const { children, real, own } = this.cards.reads.homes.about(ws); return { ...ws, folders: own && !ws.listed.length ? [ws.root] : ws.listed, children, real }; }
+  def(ws) { return this.cards.reads.homes.asWindow(ws); }
   // The workspace's own folder: the one that builds makes its worktrees itself.
   async folder(ws) {
     const { places, reading } = await this.cards.starts.folders(ws);

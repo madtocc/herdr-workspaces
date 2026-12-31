@@ -26,7 +26,8 @@ const DAY = 24 * 3600000;
 const ACT = /^[0-9a-f]{16}$/;
 // What the page Phone hears of already when it's begun: whether it runs shows only seconds later.
 const RUNS = ["start", "continue", "card", "build", ...NEW, "workspace", "auto", "read",
-  "task-done", "task-away", "task-back", "task-undo", "task-place", "task-reply", "task-start", "task-answer", "task-stop", "found-handled", "found-snooze", "agent-check", "agent-pause", "agent-resume", "chat-say", "chat-cancel", "chat-again"];
+  "task-done", "task-away", "task-back", "task-undo", "task-place", "task-reply", "task-start", "task-answer", "task-stop", "found-handled", "found-snooze", "agent-check", "agent-pause", "agent-resume", "chat-say", "chat-cancel", "chat-again",
+  "pr-merge", "pr-ready", "pr-open", "pr-text", "commit", "push", "pull", "tree-open", "tree-update", "tree-remove", "hand-over", "button", "file"];
 
 // A value as text, for comparing: an object's keys in any order.
 const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) ?? "";

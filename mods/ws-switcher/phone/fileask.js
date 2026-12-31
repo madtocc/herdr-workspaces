@@ -151,6 +151,8 @@ export class Reader {
   // The folders to hear of from now on (filereader.js).
   watch(list) { this.watched = list; if (this.now) this.send(this.now, { watch: list }); else if (list.length) this.start(); }
   drop(ws) { if (this.now) this.send(this.now, { drop: ws }); }
+  // What was read of the checkouts with these git folders is from before (changesread.js).
+  past(ws, gits) { if (this.now) this.send(this.now, { past: ws, gits }); }
   // The names of a workspace, before anybody searches, and no phone has it open any more (filereader.js).
   ahead(ws, ground) { if (this.now) this.send(this.now, { ahead: ws, ground }); }
   leave(ws) { if (this.now) this.send(this.now, { leave: ws }); }

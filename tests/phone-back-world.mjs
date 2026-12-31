@@ -17,7 +17,7 @@ export const HEAD = "---\nid: ACM-12\ntitle: Bills\nstatus: review\n";
 export const card = ({ name = CARD, terminal = "t1", tab = "tb1", steps = "- [ ] Pull the list down\n  - Didn't work (2026-12-27): it stays empty\n" } = {}) => `${HEAD.replace(CARD, name)}${terminal ? `terminal: ${terminal}\ntab: ${tab}\n` : ""}---\nBills load again.\n\n## To try\n\n${steps}\n## Notes\n\n- built\n`;
 
 // `ps` as the engine has it: these terminals have no processes of their own. Their numbers are of programs that live.
-const fronts = new Map();
+export const fronts = new Map();
 Front.prototype.look = async function () { const t = fronts.get(this.pid); return t ? { group: t.foreground.pid, agent: t.foreground.name === "zsh" ? null : t.inside ?? t.foreground.name, shell: t.foreground.name === "zsh", name: t.foreground.name } : null; };
 let pids = 900000;
 

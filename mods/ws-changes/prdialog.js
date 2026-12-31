@@ -12,7 +12,7 @@
 // branch's commits, git diff --stat and the diff (cut at 24,000 characters), with Settings >
 // Automations' Drafter (claude, codex, agy or pi, as ws-automations drafts); Undo puts back what was
 // there. Write | Preview shows the description as Markdown (mdpreview.js, shared with the PR rules editor).
-// The drafting rules are in prdrafter.js.
+// The drafting rules are in prdrafter.js, what they're given is read by prprompt.js.
 //
 // Generate | ▾: the ▾ opens a picker (a Popup under it, as Files' Open in ▾): Agent (Auto or an
 // installed CLI), Model and Effort for a named one (knobs.js, copied from ws-switcher: its flags,
@@ -32,18 +32,19 @@ import { openFloating } from "./floatfile.js";
 import { FLOAT_STAMPS, STAMP_KEEP, stampsSeen, stampsStart } from "./floatfacts.js";
 import { exec } from "./posix.js";
 import * as fs from "fs/promises";
-import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, PR_DRAFT_TIMEOUT, PR_SCHEMA, SCHEMA_FILE_SH, schemaFileOk, promptBudget, drafterSetting, pickPrDrafters, buildPrPrompt, buildPrDraftCommand, decisionsKeptOut, parsePrDraftOutput, allFailed, statArgs, diffArgs,
-  parsePrSetting, withPrSetting, startFields, prGenerator, generatorSummary, okModel, TEMPLATE_PATHS, hasRuleText, rulesSummary, prRulesSpec, rulesToFiles, rulesPressOk } from "./prdrafter.js";
+import { PR_DRAFTER_NAMES, PR_DRAFTER_ORDER, PR_DRAFT_MODEL, schemaFileOk, drafterSetting, pickPrDrafters, allFailed,
+  parsePrSetting, withPrSetting, startFields, prGenerator, generatorSummary, okModel, rulesSummary, prRulesSpec, rulesToFiles, rulesPressOk } from "./prdrafter.js";
+import { PLAIN, readBranch, readRules, prPrompt, askDrafter } from "./prprompt.js";
 import { writePreviewToggle, markdownPreview } from "./mdpreview.js";
 import { KNOBS, configModels, keptModels, listModels, shownModels } from "./knobs.js";
-import { conventionalSetting, conventionalOn, isConventionalTitle, typesIn, parseLog, prefill, pushArgs, createArgs, parsePrUrl, prError, withPr, cardFields, expandHome, prToast, okBranch } from "./prcreatefacts.js";
+import { isConventionalTitle, prefill, pushArgs, createArgs, parsePrUrl, prError, withPr, cardFields, expandHome, prToast, okBranch } from "./prcreatefacts.js";
 
 // The board's words for Esc and × with something typed (ws-board's ASK_AGAIN).
 const ASK_AGAIN = { esc: "Press Esc again to close and drop what you typed.", x: "Click × again to close and drop what you typed." };
 const PUSH_TIMEOUT = 300000; // a pre-push hook may run the tests
 const CREATE_TIMEOUT = 120000;
-const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+// What prprompt.js reads with: Herdr's, on the checkout's machine.
+const READER = { exec, read: (f, on) => readTextFile(f, on ? { on } : undefined).catch(() => null) };
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const inside = (p, dir) => Boolean(p && dir) && (p === dir || p.startsWith(dir + "/"));
 const message = (e) => String(e?.message ?? e);
@@ -203,24 +204,13 @@ export class PrDialog {
   // workspace's "conventionalCommits" (for the check). A field typed into meanwhile is kept.
   async read(cx) {
     const p = props() ?? {};
-    const git = (args) => exec("git", [...READ, ...args], { cwd: p.root, on: p.on ?? null, timeout: 30000 }).catch(() => ({ code: 1, stdout: "" }));
-    const range = p.baseRef ? [`${p.baseRef}..HEAD`] : ["-n", "1", "HEAD"];
-    const [log, recent, ws] = await Promise.all([
-      git(["log", "-n", "50", "--no-merges", "--format=%x1e%s%x1f%b", ...range]),
-      p.baseRef ? git(["log", "-n", "20", "--format=%s", p.baseRef]) : Promise.resolve({ code: 1, stdout: "" }),
-      PLAIN.test(String(p.workspace ?? "")) ? readTextFile(`${home()}/.herdr/workspaces/${p.workspace}/workspace.jsonc`).catch(() => null) : Promise.resolve(null),
-    ]);
-    const commits = log.code === 0 ? parseLog(log.stdout) : [];
-    const setting = conventionalSetting(ws);
-    const subjects = recent.code === 0 ? recent.stdout.split("\n") : [];
-    const on = conventionalOn({ setting, subjects });
-    // The repo's own types count too ("deps: …" where it writes that).
-    this.cc = { on, by: setting === null ? "repo" : "workspace", types: typesIn(subjects) };
-    this.decisionsOut = decisionsKeptOut(ws);
+    const { commits, cc, decisionsOut } = await readBranch(READER, { root: p.root, on: p.on ?? null, baseRef: p.baseRef, workspace: p.workspace, home: home() });
+    this.cc = cc;
+    this.decisionsOut = decisionsOut;
     this.commits = commits;
     // Specs passes its own title and body (startFields): they win over the commits'.
-    const fill = startFields({ title: p.title, body: p.body }, prefill({ commits, branch: p.branch, conventional: on }),
-      { on, ok: (title) => isConventionalTitle(title, this.cc.types) });
+    const fill = startFields({ title: p.title, body: p.body }, prefill({ commits, branch: p.branch, conventional: cc.on }),
+      { on: cc.on, ok: (title) => isConventionalTitle(title, this.cc.types) });
     if (!this.titleInput.value()) { this.titleInput.set_value(fill.title); this.at.title = fill.title; }
     if (!this.bodyInput.value()) { this.bodyInput.set_value(fill.body); this.at.body = fill.body; }
     this.reading = false;
@@ -306,25 +296,11 @@ export class PrDialog {
     return (typeof d?.name === "string" && d.name.trim()) || id;
   }
 
-  // ~/.herdr/PR.md, the workspace's PR.md and the repo's pull request template (the first of
-  // TEMPLATE_PATHS with something in it once its comments are out), all read only; the template on
-  // the checkout's machine.
+  // The PR rules and the repo's template as they are now (prprompt.js), the workspace with its name.
   async readRules() {
     const p = props() ?? {};
-    const ws = PLAIN.test(String(p.workspace ?? "")) ? p.workspace : null;
-    const read = (f, on = null) => readTextFile(f, on ? { on } : undefined).catch(() => null);
-    const gPath = `${home()}/.herdr/PR.md`, wPath = ws ? `${home()}/.herdr/workspaces/${ws}/PR.md` : null;
-    const [g, w] = await Promise.all([read(gPath), wPath ? read(wPath) : Promise.resolve(null)]);
-    let template = null;
-    if (p.root) {
-      for (const rel of TEMPLATE_PATHS) {
-        const t = await read(`${p.root}/${rel}`, p.on ?? null);
-        if (t != null && hasRuleText(t)) { template = { path: rel, text: t, has: true }; break; }
-      }
-    }
-    // has: whether it says anything once its comments are out, worked out here once, not per draw.
-    return { global: { path: gPath, root: `${home()}/.herdr`, text: g, has: hasRuleText(g) },
-      ws: ws ? { id: ws, name: this.wsName(ws), path: wPath, root: `${home()}/.herdr/workspaces/${ws}`, text: w, has: hasRuleText(w) } : null, template };
+    const r = await readRules(READER.read, { root: p.root, on: p.on ?? null, workspace: p.workspace, home: home() });
+    return { ...r, ws: r.ws && { ...r.ws, name: this.wsName(r.ws.id) } };
   }
 
   // Which of them Generate follows, in words ("" for none).
@@ -523,60 +499,23 @@ export class PrDialog {
     cx.notify();
   }
 
-  // What the drafter is told: the commits (as read, or again when the base was changed), git diff
-  // --stat and the diff, all read only, on the checkout's machine.
+  // What the drafter is told (prprompt.js): the commits (as read, or again when the base was changed), git diff --stat
+  // and the diff, all read only, on the checkout's machine.
   async prPrompt() {
     const p = props() ?? {};
-    const git = (args, timeout = 30000) => exec("git", [...READ, ...args], { cwd: p.root, on: p.on ?? null, timeout }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
-    const base = this.baseInput.value().trim() || p.base || "";
-    let ref = p.baseRef || null;
-    if (base && base !== p.base) {
-      if (!okBranch(base)) throw new Error(`“${base}” isn't a branch name.`);
-      ref = null;
-      for (const r of [`origin/${base}`, base]) {
-        const v = await git(["rev-parse", "--verify", "--quiet", `${r}^{commit}`]);
-        if (v.code === 0) { ref = r; break; }
-      }
-      if (!ref) throw new Error(`There's no branch “${base}” to compare with, here or on origin.`);
-    }
-    if (!ref) throw new Error("There's no base branch to compare with.");
-    const [log, stat, diff, rules] = await Promise.all([
-      ref === p.baseRef && this.commits ? Promise.resolve(null) : git(["log", "-n", "50", "--no-merges", "--format=%x1e%s%x1f%b", `${ref}..HEAD`]),
-      git(statArgs(ref)),
-      git(diffArgs(ref), 60000),
-      this.readRules(), // as they are now: a PR.md may have been edited since the dialog opened
-    ]);
-    this.rules = rules;
-    const commits = log === null ? this.commits : log.code === 0 ? parseLog(log.stdout) : [];
-    if (!commits.length && stat.code === 0 && !stat.stdout.trim()) throw new Error(`This branch has nothing that isn't in ${base || ref} yet.`);
-    return buildPrPrompt({ branch: p.branch, base, conventional: Boolean(this.cc?.on), types: this.cc?.types ?? [], commits,
-      stat: stat.code === 0 ? stat.stdout : "", diff: diff.code === 0 ? diff.stdout : "", budget: promptBudget(window()?.platform),
-      globalRules: rules.global.text ?? "", workspaceRules: rules.ws?.text ?? "", workspace: rules.ws?.id ?? "", repoTemplate: rules.template?.text ?? "", templatePath: rules.template?.path ?? "", decisionsOut: Boolean(this.decisionsOut) });
+    const { prompt, rules } = await prPrompt(READER, { root: p.root, on: p.on ?? null, branch: p.branch, base: this.baseInput.value().trim() || p.base || "",
+      was: { base: p.base, ref: p.baseRef, commits: this.commits }, cc: this.cc, decisionsOut: this.decisionsOut, workspace: p.workspace, home: home(), platform: window()?.platform });
+    this.rules = { ...rules, ws: rules.ws && { ...rules.ws, name: this.wsName(rules.ws.id) } };
+    return prompt;
   }
 
-  // One CLI's answer, run on this computer (never `on`), in /tmp as Automations' drafter runs. Its
-  // program as Herdr knows it, else where your shell finds it. codex reads the answer's shape from a
-  // file of its own in the temp folder, deleted after. knobs: { model, effort } picked for this CLI.
+  // One CLI's answer (prprompt.js), run on this computer, never `on`. Its program as Herdr knows it, else where your
+  // shell finds it. knobs: { model, effort } picked for this CLI.
   async askDrafter(cli, prompt, knobs = {}) {
     const known = (agentsSeen ?? []).find((a) => a.key === cli);
     const prog = Array.isArray(known?.run) ? String(known.run[0] ?? "") : "";
     const bin = prog.split("/").pop() === cli && prog.includes("/") ? prog : await programBin(cli);
-    let schemaPath = "";
-    try {
-      if (cli === "codex") {
-        const w = await exec("sh", ["-c", SCHEMA_FILE_SH, "sh", JSON.stringify(PR_SCHEMA)], { timeout: 10000 }).catch((e) => ({ code: 1, stdout: "", stderr: message(e) }));
-        const path = String(w.stdout ?? "").trim();
-        if (w.code !== 0 || !schemaFileOk(path)) throw new Error(`couldn't write the answer's shape for codex (${String(w.stderr ?? "").trim()})`);
-        schemaPath = path;
-        this.schemaPaths.add(path);
-      }
-      const c = buildPrDraftCommand(cli, { prompt, schemaPath, bin, model: knobs.model ?? null, effort: knobs.effort ?? null });
-      const r = await exec(c.bin, c.args, { cwd: "/tmp", timeout: PR_DRAFT_TIMEOUT })
-        .catch((e) => (/no such file|not found|os error 2/i.test(message(e)) ? { code: 127, stdout: "", stderr: `${cli} isn't installed where Herdr or your shell can find it` } : Promise.reject(e)));
-      return parsePrDraftOutput(cli, r);
-    } finally {
-      if (schemaFileOk(schemaPath)) { this.schemaPaths.delete(schemaPath); exec("rm", ["-f", "--", schemaPath], { timeout: 10000 }).catch(() => {}); }
-    }
+    return askDrafter(exec, cli, { prompt, bin, model: knobs.model ?? null, effort: knobs.effort ?? null, held: this.schemaPaths });
   }
 
   // Create PR: push the branch to origin, then gh pr create. Every value goes to git and gh as an

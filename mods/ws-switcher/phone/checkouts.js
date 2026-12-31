@@ -129,29 +129,30 @@ export class Checkouts {
     this.lists = new Kept(400000); // the same, weighed by files
   }
 
-  // Every checkout that differs. Answers after `wait` ms with what it has. keep: places nobody has to read again.
+  // Every checkout that differs, and as `clean` those that were read and don't: { place, name, branch?, kind }. Answers after `wait` ms with what it has. keep: places nobody has to read again.
   async list(on, { wait = WAIT, keep } = {}) {
     const asked = performance.now(), at = this.now(), all = this.#checkouts(on);
     const root = on.places.find((p) => p.kind === "root"), answer = { at, all: true, looked: all.length };
-    if (!all.length) return { ...answer, none: !root || root.gone ? "no_folder" : "no_repo", rows: [] };
+    if (!all.length) return { ...answer, none: !root || root.gone ? "no_folder" : "no_repo", rows: [], clean: [] };
     const read = all.filter((c) => c.repo && !c.repo.why).map((c) => this.#fresh(this.#entry(on, c), c, on, asked, keep));
     const t = after(wait);
     await Promise.race([Promise.all(read), t]); t.end();
-    const rows = [];
+    const rows = [], clean = [];
     let reading = false;
     for (const c of all) {
       const e = this.#entry(on, c), sure = !c.repo || Boolean(c.repo.why) || this.#enough(e, asked, keep);
       if (!sure) { reading = true; e.owed = true; }
-      if (sure && e.last?.stop?.why === "no_git") return { ...answer, looked: 0, none: "no_git", rows: [] };
+      if (sure && e.last?.stop?.why === "no_git") return { ...answer, looked: 0, none: "no_git", rows: [], clean: [] };
       const row = this.#row(e, c, sure);
       if (row.state || row.commits || row.open || row.midway) rows.push(row);
+      else clean.push({ place: row.place, name: row.repo, ...(row.branch && { branch: row.branch }), kind: row.kind });
     }
     const alike = new Map(), name = (r) => JSON.stringify([r.repo, r.branch ?? null, r.commit ?? null]);
     for (const r of rows) alike.set(name(r), (alike.get(name(r)) ?? 0) + 1);
     const folder = new Map(all.map((c) => [c.place.key, path.basename(c.place.at)]));
     const named = rows.map((r) => (alike.get(name(r)) > 1 ? { ...r, folder: folder.get(r.place) } : r));
     named.sort((a, b) => (b.touched ?? 0) - (a.touched ?? 0));
-    return { ...answer, ...(reading ? { state: "reading" } : {}), rows: named };
+    return { ...answer, ...(reading ? { state: "reading" } : {}), rows: named, clean };
   }
 
   // The places whose checkouts list() reads, or the one that files() of this place does. A folder in another one's repo is read
@@ -218,6 +219,9 @@ export class Checkouts {
     }
   }
 
+  // The same for those with these git folders.
+  past(ws, gits) { for (const e of this.entries.values()) if (e.ws === ws && gits.includes(e.git)) this.drop(ws, e.key); }
+
   // ---- which, and when each is read ----
 
   // Places that are in git. A folder inside a repo of the workspace has the place of that repo's top. One in a repo that
@@ -246,6 +250,7 @@ export class Checkouts {
     const ws = on.ground.ws, k = `${ws}\n${c.place.key}`;
     let e = this.entries.get(k);
     if (!e) this.entries.set(k, (e = { ws, key: c.place.key, common: c.repo?.common ?? c.repo?.git ?? null, last: null, running: null, unsure: null, owed: false, changed: -1, dead: false, off: null }));
+    e.git = c.repo?.git ?? e.git;
     // Other folders in it are switched off by now: what was read before may name their files, so it's gone at once.
     const off = JSON.stringify([c.repo?.off ?? [], c.repo?.paths ?? [], c.repo?.dark ?? []]);
     if (e.off !== null && e.off !== off) { e.last = null; e.changed = performance.now(); }

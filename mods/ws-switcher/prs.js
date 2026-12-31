@@ -34,14 +34,14 @@ import { exec } from "./posix.js";
 import { LIST_AT, nextListTime } from "./putawayfacts.js";
 import * as fs from "fs/promises";
 import { wsDir, tilde, message, exists, expand, boardOf, split, field, withFields, folderPath, Store } from "./automations.js";
-import { FIELDS, BRANCH_FIELDS, clean, parsePr, repoOfRemote, facts, chip, staleOf, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent, branchPr, mergedToast } from "./prfacts.js";
+import { FIELDS, clean, parsePr, repoOfRemote, facts, chip, staleOf, step, openColumn, mergeWakes, stillTrue, wakeText, wakeLines, rowAgent, branchPr, mergedToast } from "./prfacts.js";
 import { parentMoves } from "./parentfacts.js";
 import { prRef as pullRef } from "./mergefacts.js";
-// The spec a card names (its spec: line): where its file is and its slice ids, read as herdr-ws-spec reads them.
-import { parseJsonc, readBlock, masterOn, parseSpec, SAFE_ID, SPEC_FILE, REPO_SPECS } from "./specfacts.js";
+import { afterEach, cardAfterMerge, foldersOf, holdAt, holdOf, linked, onBranchOf } from "./prmergedfacts.js";
 // A spec card's Slices table: a merge closes its rows by spec sync's rule, and the card once every row is closed
-// (slicetable.js rowsMergedSync); parentMoves leaves a spec card alone (its rows are its slices).
-import { sliceRows, rowsMergedSync, prUnits, withPrCells, terminalFits, prRef } from "./slicetable.js";
+// (prmergedfacts.js); parentMoves leaves a spec card alone (its rows are its slices).
+import { sliceRows, prUnits, withPrCells, terminalFits, prRef } from "./slicetable.js";
+import { withLearnt } from "./prlearntfacts.js";
 
 const OPEN = 60e3;    // how often an open pull request is read
 const SLOW = 300e3;   // … a closed one, or a branch that has none yet
@@ -333,18 +333,11 @@ export class PrWatcher {
   // workspace folder of that name (its folders, else its root's subfolders, as the board's build plan finds it).
   async repoOf(t) {
     const def = this.def(t.ws);
-    let folder = null;
-    if (t.repo) {
-      if (!def) return { error: "Its workspace is gone." };
-      const folders = def.folders?.length ? def.folders : (def.children ?? []).map((c) => `${def.root}/${c}`);
-      folder = folders.find((f) => baseOf(f).toLowerCase() === String(t.repo).toLowerCase())
-        // A blank Repo cell is the card's folder:, else the root (slicetable.js rowRepo), wherever that is.
-        ?? (low(baseOf(folderPath(def, t.folder))) === low(t.repo) ? folderPath(def, t.folder) : null);
-      if (!folder) return { error: `${clean(t.repo)} isn't one of ${def.name ?? t.ws}'s folders.` };
-    }
-    if (!folder) folder = t.worktree ? expand(t.worktree) : null;
-    if (!folder || !(await exists(folder))) folder = def && !t.repo ? folderPath(def, t.folder) : folder;
-    if (!folder) return { error: "Its workspace is gone." };
+    if (t.repo && !def) return { error: "Its workspace is gone." };
+    const its = foldersOf(t, def, { path: (f) => folderPath(def, f), expand });
+    if (!its) return { error: `${clean(t.repo)} isn't one of ${def.name ?? t.ws}'s folders.` };
+    if (!its.length || (!def && !(await exists(its[0])))) return { error: "Its workspace is gone." };
+    const folder = its.length > 1 && !(await exists(its[0])) ? its[1] : its[0];
     const hit = this.repos[folder];
     if (hit && (hit.repo || Date.now() - hit.at < SLOW)) return hit;
     const r = await exec("git", ["-C", folder, "remote", "get-url", "origin"]).catch(() => null);
@@ -352,76 +345,18 @@ export class PrWatcher {
     return (this.repos[folder] = repo ? { repo, folder } : { error: `${tilde(folder)} has no GitHub remote called origin.`, at: Date.now() });
   }
 
-  // What the card's Done rule holds it to: { mode, ids }. "rows": nothing to hold it to beyond its rows (Specs is off for the
-  // workspace, by its own block or the master switch, or the card has a Slices table but no spec: line): the card finishes
-  // when every row is in the last column, the rule the watch had before spec sync, and no spec sync is offered (it refuses
-  // while Specs is off, and a card with no spec has none to sync). "spec": Specs is on and the spec named by the card's
-  // spec: line ("<home>/<slug>") was read, from its file in the workspace's specs folder when the home is the workspace, else
-  // docs/specs in the workspace folder of that name (its main checkout), by herdr-ws-spec's own rules (specfacts.js
-  // readBlock, parseSpec): ids are its slice ids, and every one needs a row in the last column. "unread": Specs is on and the
-  // spec can't be read (or workspace.jsonc can't), so the card stays where it is. "badhome": the spec: line names a home
-  // that is neither the workspace nor one of its folders (or isn't an id at all); the card stays and no spec sync is offered.
+  // What the card's Done rule holds it to (prmergedfacts.js holdAt): its spec's file read when there's one to read.
   async specSliceIds(t) {
-    const unread = { mode: "unread", ids: null };
-    const def = this.def(t.ws);
-    const spec = String(t.specId ?? "").trim();
-    if (!def) return unread;
-    if (!spec) return { mode: "rows", ids: null };
-    const wsPath = def.dir ?? `${wsDir()}/${def.id}`;
-    const cfg = await readTextFile(`${wsPath}/workspace.jsonc`);
-    if (cfg === null) return unread;
-    let block;
-    try { block = readBlock(parseJsonc(cfg), { id: def.id, wsDir: wsPath, root: def.root, home: home() }); } catch { return unread; }
-    const settings = await readTextFile(`${home()}/.herdr/settings.jsonc`);
-    if (!block.on || !masterOn(settings)) return { mode: "rows", ids: null };
-    const at = spec.indexOf("/");
-    const homeId = at > 0 ? spec.slice(0, at) : "", slug = at > 0 ? spec.slice(at + 1) : "";
-    // A spec: line naming no home this workspace has (not the workspace, not one of its folders): spec sync can't find it
-    // either, so the toast says so instead of offering it; the card stays.
-    const badhome = { mode: "badhome", ids: null };
-    if (!homeId || !SAFE_ID.test(slug) || !SAFE_ID.test(homeId)) return badhome;
-    let dir = null;
-    if (low(homeId) === low(def.id)) dir = block.specsDir;
-    else {
-      const folders = def.folders?.length ? def.folders : (def.children ?? []).map((c) => `${def.root}/${c}`);
-      // A workspace that lists no folders is its root's repo to herdr-ws-spec (reposOf), so the root counts here too.
-      const repo = folders.find((x) => low(baseOf(x)) === low(homeId))
-        ?? (!def.folders?.length && def.root && low(baseOf(def.root)) === low(homeId) ? def.root : null);
-      if (!repo) return badhome;
-      dir = `${repo}/${REPO_SPECS}`;
-    }
-    const text = dir ? await readTextFile(`${dir}/${slug}/${SPEC_FILE}`) : null;
-    if (text === null) return unread;
-    const sp = parseSpec(text);
-    return sp.error || !sp.slices.length ? unread : { mode: "spec", ids: sp.slices.map((x) => x.id) };
+    const def = this.def(t.ws), wsPath = def ? def.dir ?? `${wsDir()}/${def.id}` : null;
+    const at = holdAt({ spec: t.specId, def, wsPath, home: home(), cfg: def && String(t.specId ?? "").trim() ? await readTextFile(`${wsPath}/workspace.jsonc`) : null, settings: await readTextFile(`${home()}/.herdr/settings.jsonc`) });
+    return at.file ? holdOf(await readTextFile(at.file)) : at;
   }
 
-  // What spec sync's rule needs to judge a merge's rows (slicetable.js syncRow): every pull request on its branch
-  // (undefined when gh couldn't say: rows found by the branch are held back then), and, in the row's repo folder, the
-  // commits after each merged head (herdr-ws-spec's commitsAfter, the same steps: change both).
+  // What spec sync's rule needs to judge a merge's rows (prmergedfacts.js): the pull requests on its branch, and the commits after each merged head.
   async branchFacts(t, f, merged) {
-    const out = { onBranch: undefined, local: {} };
-    const r = await this.repoOf(t);
-    const repo = parsePr(f.url)?.repo ?? r.repo;
-    if (!repo || !f.branch || f.branch.startsWith("-")) return out;
-    const res = await exec("gh", ["pr", "list", "--repo", repo, "--head", f.branch, "--state", "all", "--limit", "50", "--json", BRANCH_FIELDS], { timeout: 60000 }).catch(() => null);
-    if (res?.code === 0) { try { out.onBranch = JSON.parse(res.stdout).map(branchPr); } catch {} }
-    if (out.onBranch && !out.onBranch.some((p) => p.number === merged.number)) out.onBranch.push(merged);
-    if (!r.folder) return out;
-    for (const p of (out.onBranch ?? [merged]).filter((x) => x.state === "merged" && x.head)) out.local[p.head] = await this.commitsAfter(r.folder, f.branch, p.head);
-    return out;
-  }
-
-  // Commits after a merged head on its branch, locally and as origin/<branch>: { gone, missing, after }.
-  async commitsAfter(folder, branch, head) {
-    const ok = async (args) => { const r = await exec("git", ["-C", folder, ...args], { timeout: 15000 }).catch(() => null); return r?.code === 0 ? String(r.stdout ?? "").trim() : null; };
-    const refs = [];
-    for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) if ((await ok(["rev-parse", "--verify", "-q", `${ref}^{commit}`])) !== null) refs.push(ref);
-    if (!refs.length) return { gone: true, missing: false, after: 0 };
-    if ((await ok(["cat-file", "-e", `${head}^{commit}`])) === null) return { gone: false, missing: true, after: 0 };
-    let after = 0;
-    for (const ref of refs) after = Math.max(after, Number(await ok(["rev-list", "--count", `${head}..${ref}`])) || 0);
-    return { gone: false, missing: false, after };
+    const r = await this.repoOf(t), repo = parsePr(f.url)?.repo ?? r.repo;
+    const onBranch = repo ? await onBranchOf({ repo, branch: f.branch, merged }, (args) => exec("gh", args, { timeout: 60000 }).catch(() => null)) : undefined;
+    return { onBranch, local: repo && r.folder ? await afterEach({ branch: f.branch, merged, onBranch }, (args) => exec("git", ["-C", r.folder, ...args], { timeout: 15000 }).catch(() => null)) : {} };
   }
 
   // A spec card's unit on a branch whose rows aren't all in the last column: a merged pull request there may be
@@ -489,16 +424,7 @@ export class PrWatcher {
     if (!t.spec) return this.update(t, { pr: f.url });
     // A merged one's link goes into its rows when the merge closes them (note(), rowsMergedSync): a row still being built
     // on that branch may get its own pull request, and a row linked to the merge would no longer be held back by it.
-    const ok = await this.update(t, {}, (text) => {
-      let next = f.state === "merged" ? text : withPrCells(text, { repo: t.repo, branch: t.branch, pr: f.url, home: t.home }, f.url).text;
-      if (t.main && !t.multi) {
-        const head = split(next).head, set = {};
-        if (!field(head, "pr")) set.pr = f.url;
-        if (!field(head, "branch") && t.branch) set.branch = t.branch;
-        if (Object.keys(set).length) next = withFields(next, set);
-      }
-      return next;
-    });
+    const ok = await this.update(t, {}, (text) => withLearnt(text, t, f));
     if (ok) t.fill = false;
     return ok;
   }
@@ -533,33 +459,23 @@ export class PrWatcher {
     }
     const def = this.def(t.ws);
     if (!def) return;
-    const b = boardOf(def), columns = b.columns, done = columns[columns.length - 1];
+    const b = boardOf(def), done = b.columns[b.columns.length - 1], unit = { repo: t.repo, branch: t.branch, pr: f.url, home: t.home };
     if (t.status === done) {
-      // A spec card already in Done: nothing moves, but the merged link still goes into its finished rows' blank PR cells
-      // (withPrCells: rows in the finish column or later only), as learnt() did before the merge closed rows itself.
-      if (t.spec) await this.update(t, {}, (text) => withPrCells(text, { repo: t.repo, branch: t.branch, pr: f.url, home: t.home }, f.url, b).text);
+      // A spec card already in Done: nothing moves, but the merged link still goes into its finished rows' blank PR cells, as learnt() did before the
+      // merge closed rows itself.
+      if (t.spec) await this.update(t, {}, (text) => linked(text, unit, b));
       return;
     }
-    // A spec card (its slices rows of its ## Slices table): the merge closes the pull request's rows (its PR cell, or
-    // its head branch in its repo) by spec sync's rule, wherever they are (Review, Doing, Backlog), unless held back;
-    // the card moves only once every row is closed (slicetable.js rowsMergedSync, read again at the write). The toast
-    // names the slices it moved and the ones it held back (prfacts.js mergedToast).
+    // Which rows it closes, and whether the card moves, is said by prmergedfacts.js cardAfterMerge, for a merge from a phone too, over the text
+    // read again at the write. The toast names the slices it moved and the ones it held back (prfacts.js mergedToast).
     const old = await readTextFile(t.file);
     if (old !== null && sliceRows(old)?.length) {
-      const merged = branchPr(f);
-      const bf = await this.branchFacts(t, f, merged);
-      if (!merged.mergedAt) merged.mergedAt = bf.onBranch?.find((p) => p.number === merged.number)?.mergedAt ?? null;
-      // With Specs on, the card finishes only when every slice of the spec has a row in the last column (cardAfter's rule),
-      // so the spec's slice ids are read from its file, and the card stays where it is when they can't be. With Specs off,
-      // or no spec: line, it finishes with every row in the last column (specSliceIds).
-      const hold = await this.specSliceIds(t);
-      let closes = false, moved = [], held = [];
-      const ok = await this.update(t, {}, (text) => {
-        const m = rowsMergedSync(text, { branch: f.branch, repo: t.repo, pr: f.url, home: t.home }, merged, bf, b, hold.ids, hold.mode === "rows");
-        closes = m.rows && m.allDone; moved = m.moved; held = m.held;
-        return closes ? withFields(m.text, { status: done }) : m.text;
-      });
+      const merged = branchPr(f), facts = await this.branchFacts(t, f, merged), hold = await this.specSliceIds(t);
+      merged.mergedAt ??= facts.onBranch?.find((p) => p.number === merged.number)?.mergedAt ?? null;
+      let m = null;
+      const ok = await this.update(t, {}, (text) => (m = cardAfterMerge(text, { unit: { ...unit, branch: f.branch }, merged, facts, board: b, hold })).text);
       if (!ok) return;
+      const { closes = false, moved = [], held = [] } = m ?? {};
       if (closes) { t.status = done; t.last = true; }
       notify({ ...mergedToast({ name: t.name ?? t.id, number: f.number, moved, held, closes, done: label(done), spec: t.specId, unread: hold.mode === "unread", noSync: hold.mode === "rows", badSpec: hold.mode === "badhome" }), level: "success", ...cardAt(t) });
       return;

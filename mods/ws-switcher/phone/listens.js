@@ -21,6 +21,7 @@ import { alive, asksOf, at, dirIn, jobId, ownerOf, read } from "../listen/files.
 import { parseJsonc } from "../specfacts.js";
 import { SETTINGS_FILE } from "../settingsfacts.js";
 import { programEnv } from "./accounts.js";
+import { keepAwake } from "./awake.js";
 import { masked } from "./does.js";
 import { no as stop, short } from "./homes.js";
 
@@ -34,12 +35,10 @@ const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const stampOf = (f) => { try { const s = fs.statSync(f, { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { return null; } };
 const there = (o) => { if (!o?.pid) return false; try { process.kill(o.pid, 0); return true; } catch { return false; } };
 const short60 = (t) => short(masked(String(t ?? "")), 60);
-// macOS's own: it holds the Mac awake until that process ends, also after this program has.
-const caffeinate = (pid) => spawn("/usr/bin/caffeinate", ["-i", "-w", String(pid)], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
 
 export class Listens {
   // dir: ~/.herdr/phone. env: added to the command's, for a test. keeps(pid): holds the Mac awake while that job runs.
-  constructor({ reads, does, dir, home, node = process.execPath, bin = BIN, env = {}, keeps = caffeinate, every = EVERY, within = WITHIN, grace = GRACE, now = Date.now, log = () => {} }) {
+  constructor({ reads, does, dir, home, node = process.execPath, bin = BIN, env = {}, keeps = keepAwake, every = EVERY, within = WITHIN, grace = GRACE, now = Date.now, log = () => {} }) {
     Object.assign(this, { reads, does, dir, home, node, bin, env, keeps, every, within, grace, now, log, gate: reads.gate, born: now(), following: new Map(), ends: new WeakSet(), turns: new Map(), awake: new Set(), ran: new Map(), said: new Map(), count: now(), kept: null, timer: null, children: new Set() });
     this.gate.add("listen", "one", (_p, a, line, [w], _now, since) => this.listen(w, a, line, since), null, false, { what: "listen", key: (_a, [w]) => w.id })
       .add("listen_start", "one", (phone, a, _l, [w], _now, since) => this.start(phone, w, a, since), null, false, null, true)

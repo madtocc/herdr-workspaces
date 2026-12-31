@@ -31,6 +31,10 @@ export const AUTOS = ["actsigned.js", "phoneasks.js", "autoread.js", "when.js", 
   "accounts/cli.js"]; // the plans' numbers
 // A spec's episode: what makes one (herdr-ws-listen) and what speaks it. Came later still.
 export const LISTEN = ["bin/herdr-ws-listen", "listen/", "listen/brave/", "listen/voices/brave", "playfacts.js"];
+// Pull requests, git's own steps, worktrees and run buttons, by the rules the windows go by. Came later still.
+export const CODE = ["handbook.js", "prhandfacts.js", "treemake.js", "sync.js", "prprompt.js", "prlearntfacts.js", "prmergedfacts.js", "mergefacts.js", "syncfacts.js", "prcreatefacts.js", "prreadfacts.js", "mergeloop.js", "treesfacts.js", "treeupdate.js",
+  "buttonfacts.js", "drawerfacts.js", "runbutton.sh",
+  "steerfacts.js"]; // a file that's changed from a phone
 // What the worker needs beside this folder's own files. A name with / at its end is a folder: every .js in it.
 const BESIDE = [
   "package.json", "settingsfacts.js", "bin/herdr-ws-notify",
@@ -39,7 +43,7 @@ const BESIDE = [
   "projfacts.js", "viewfacts.js", "checkfacts.js", "prdrafter.js", // a workspace's settings
   "changefacts.js", "rulesfacts.js", "guide.md", // what a phone changes in them with its signature
   "connfacts.js", "alwaysfacts.js", "accounts/facts.js", "vault/caller.js", "connectors/", // Check again of a connected account
-  ...START, ...BOARD, ...AWAY, ...HANDING, ...AUTOS, ...LISTEN,
+  ...START, ...BOARD, ...AWAY, ...HANDING, ...AUTOS, ...LISTEN, ...CODE,
   "vaultfacts.js", "vault/cli.js", "vault/base.js", "vault/run.js", "vault/use.js", "vault/store.js", "vault/broker.js", // the alerts' key out of Secrets
 ];
 // These too, when they're there: a copy that needs one it didn't get fails its --selftest.

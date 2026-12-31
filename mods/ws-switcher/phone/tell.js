@@ -300,6 +300,8 @@ export function more(raw, said) {
   if (parts.length > 2) return true; // a second paste behind ours
   return /truncated/i.test(FOLD.exec(line)[0]) ? !own.startsWith(parts[0]) || !own.endsWith(parts.at(-1)) : parts.some(Boolean);
 }
+// Whether nothing but this text stands in a line that was read (lineNow()).
+export const only = (l, said) => l?.line?.empty === false && !more(rawOf(l.line), clean(said));
 // Whether it was taken: only when the agent's line had it and lets go of it (or has back what was put away). That it works or
 // has finished a turn says nothing: it may do so by itself. was: the last look before Enter; stood: the line then; back: what
 // was put away. When that has the same words as the message, only an empty line tells.

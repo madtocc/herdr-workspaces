@@ -175,14 +175,15 @@ export function parsePrUrl(text) {
 
 const lines = (s) => String(s ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
-// What went wrong, in words: { text, exists? }. step: "push" or "create". exists: a pull request
+// What went wrong, in words: { text, exists?, word? }. step: "push" or "create". exists: a pull request
 // for the branch is open already (gh names it), which the dialog treats as found, not failed.
+// word: a push's refusal for a program (syncfacts.js pushWhy).
 export function prError(step, out, { branch = "", base = "" } = {}) {
   const s = String(out ?? "");
   const said = lines(s).filter((l) => !/^(To |remote:\s*$|hint:)/.test(l));
   if (/ENOENT|No such file or directory|not found: gh|couldn't start|could not start|executable file not found|cannot find the file/i.test(s) && step === "create") return { text: "gh isn't installed. Install GitHub's CLI (cli.github.com) and sign in with gh auth login." };
-  if (step === "push" && /could not read (Username|Password)|terminal prompts disabled|Authentication failed|authentication required|credential.*(not|never)/i.test(s)) return { text: "git needs your login for origin: push once from a terminal, then try again." };
-  if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(s)) return { text: "gh isn't signed in. Run gh auth login in a terminal, then try again." };
+  if (step === "push" && /could not read (Username|Password)|terminal prompts disabled|Authentication failed|authentication required|credential.*(not|never)/i.test(s)) return { text: "git needs your login for origin: push once from a terminal, then try again.", word: "signed_out" };
+  if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(s)) return { text: "gh isn't signed in. Run gh auth login in a terminal, then try again.", word: "signed_out" };
   if (step === "create") {
     const exists = /already exists[^\n]*\n?\s*(https?:\/\/\S+\/pull\/\d+)/i.exec(s) ?? (/already exists/i.test(s) ? /(https?:\/\/\S+\/pull\/\d+)/.exec(s) : null);
     if (exists) return { text: `A pull request for ${branch || "this branch"} is already open.`, exists: exists[1] };
@@ -190,15 +191,15 @@ export function prError(step, out, { branch = "", base = "" } = {}) {
     if (/Base ref must be a branch|base.*(not found|invalid)|could not find.*base/i.test(s)) return { text: `GitHub has no branch called ${base || "that"} to merge into.` };
     if (/none of the git remotes|no git remotes|not a git repository|could not determine (the )?(base )?repo/i.test(s)) return { text: "gh found no GitHub repository for this folder's remotes." };
   } else {
-    if (/'origin' does not appear to be a git repository|No such remote|does not appear to be a git repository/i.test(s)) return { text: "This repo has no remote called origin to push to." };
-    if (/\[rejected\]|non-fast-forward|fetch first|Updates were rejected/i.test(s)) return { text: `origin has commits on ${branch || "this branch"} that this checkout lacks, so the push was refused. Pull or rebase in a terminal, then try again.` };
-    if (/Permission denied|403|denied to|not allowed to push|protected branch/i.test(s)) return { text: `origin refused the push: ${said.find((l) => /denied|403|protected|not allowed/i.test(l)) ?? said[0] ?? "permission denied"}` };
-    if (/Could not resolve host|unable to access|Connection (timed out|refused)|Network is unreachable/i.test(s)) return { text: "Couldn't reach origin. Check the connection, then try again." };
-    if (/pre-push hook|hook declined/i.test(s)) return { text: `A pre-push hook stopped the push: ${said[said.length - 1] ?? ""}`.trim() };
+    if (/'origin' does not appear to be a git repository|No such remote|does not appear to be a git repository/i.test(s)) return { text: "This repo has no remote called origin to push to.", word: "refused" };
+    if (/\[rejected\]|non-fast-forward|fetch first|Updates were rejected/i.test(s)) return { text: `origin has commits on ${branch || "this branch"} that this checkout lacks, so the push was refused. Pull or rebase in a terminal, then try again.`, word: "behind" };
+    if (/Permission denied|403|denied to|not allowed to push|protected branch/i.test(s)) return { text: `origin refused the push: ${said.find((l) => /denied|403|protected|not allowed/i.test(l)) ?? said[0] ?? "permission denied"}`, word: "refused" };
+    if (/Could not resolve host|unable to access|Connection (timed out|refused)|Network is unreachable/i.test(s)) return { text: "Couldn't reach origin. Check the connection, then try again.", word: "offline" };
+    if (/pre-push hook|hook declined/i.test(s)) return { text: `A pre-push hook stopped the push: ${said[said.length - 1] ?? ""}`.trim(), word: "hook" };
   }
-  if (/took longer than .* and was stopped/i.test(s)) return { text: step === "push" ? "The push gave up after 5 minutes. Push from a terminal to see what git is doing." : "gh gave no answer in time. Check GitHub before trying again: the pull request may be open." };
+  if (/took longer than .* and was stopped/i.test(s)) return { text: step === "push" ? "The push gave up after 5 minutes. Push from a terminal to see what git is doing." : "gh gave no answer in time. Check GitHub before trying again: the pull request may be open.", word: "slow" };
   const keep = said.length > 3 ? [said[0], "…", ...said.slice(-2)] : said;
-  return { text: `${step === "push" ? "Push failed" : "gh couldn't open it"}: ${keep.join(" ") || "no answer"}`.replace(/^(.*?):\s*error:\s*/i, "$1: ") };
+  return { text: `${step === "push" ? "Push failed" : "gh couldn't open it"}: ${keep.join(" ") || "no answer"}`.replace(/^(.*?):\s*error:\s*/i, "$1: "), word: "refused" };
 }
 
 // --- the card ---

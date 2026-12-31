@@ -17,10 +17,11 @@ const TAKES_LINES = /^\S+(?: (?:-[abd-zA-Z]+|[-+][abd-zA-Z]*o [^\s-]\S*|--(?:rcf
 // rows: `ps`'s text of a terminal's processes. { group: the one in front, agent: a known one in it, or null }, or null.
 // pid: the terminal's own program; then also shell: whether that may be a shell at its prompt, alone in the group in front, and
 // name: that of the program in front, without its folder.
+// None when that program isn't among them: it has ended, and its terminal's number may be somebody else's by now.
 // Something it runs in its own group (a `$(…)`, a child that hasn't got its group yet) may become an agent.
 export function readFront(rows, pid = null) {
   const all = rows.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(.*)$/.exec(l)).filter(Boolean), group = Number(all[0]?.[3]);
-  if (!all.length) return null;
+  if (!all.length || (pid !== null && !all.some((m) => Number(m[1]) === pid))) return null;
   const words = (c) => { const [first, ...rest] = c.split(/\s+/); return [first, rest.find((w) => !w.startsWith("-")) ?? ""]; };
   const there = all.filter((m) => Number(m[2]) === group), agent = there.map((m) => agentIn(words(m[4]))).find(Boolean) ?? null;
   return { group, agent, ...(pid === null ? {} : { shell: group === pid && there.length === 1 && Number(there[0][1]) === pid && TAKES_LINES.test(there[0][4]), name: words((there.find((m) => Number(m[1]) === group) ?? there[0] ?? [])[4] ?? "")[0].split("/").at(-1).replace(/^-/, "") }) };

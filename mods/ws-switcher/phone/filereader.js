@@ -26,6 +26,7 @@ import * as secret from "./secret.js";
 import { openIn, isGit, noteOf, read as listsRead, covers, groundAt, realOf, straysAtLast } from "./fence.js";
 import { start, folder, forget } from "./filefolder.js";
 import { find } from "./filefind.js";
+import { LEFT_OUT } from "./gitwords.js";
 import { lead } from "./filelead.js";
 import { drop, eachOf, leave, namesOf } from "./filenames.js";
 import { file, line, words, whole } from "./filetext.js";
@@ -95,6 +96,17 @@ const CALLS = {
     const o = await tools.open(ground, args.place, args.path);
     await o.h?.close();
     return Boolean(o.h) && [args.path, o.path, o.at].some((p) => secret.isSecretName(p));
+  },
+  // The files for agents of a place's repo, wherever they lie in it, by their full paths: what filesave.js looks into. null: git can't say.
+  steering: async (ground, { place }, tools) => {
+    const p = ground.places.find((x) => x.key === place), repo = p && (await tools.git.repoOf(ground, p.at));
+    if (!repo) return { names: [] };
+    // Loaded here and not above: an updater from before copies this file without that one, and tries whether this one starts (install.js CODE).
+    const { isName } = await import("../steerfacts.js");
+    // Also those git ignores, as a CLAUDE.local.md mostly is. --directory: a folder that's ignored as a whole (node_modules) isn't gone through.
+    const all = await Promise.all([["-c", "-o"], ["-o", "-i", "--directory"]].map((how) => tools.git.run(repo, ["ls-files", "-z", ...how, "--exclude-standard", "--full-name", "--", ...["md", "markdown", "txt"].map((x) => `:(top,icase)*.${x}`), ...repo.paths.filter((x) => x.startsWith(LEFT_OUT))])));
+    if (all.some((r) => r.code !== 0 || r.cut)) return { names: null };
+    return { names: [...new Set(all.flatMap((r) => r.out.toString("utf8").split("\0")))].filter((n) => isName(n.split("/").at(-1))).map((n) => `${repo.top}/${n}`) };
   },
   // The repo a session stands in and its branch, for its record (numbers.js): never a phone's own question.
   branch: async (ground, { at }, tools) => {

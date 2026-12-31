@@ -212,10 +212,10 @@ test("an answer and a start may have the same number: each has its own list", as
 });
 });
 
-test("beside what phones used before, only a start and the question for the shell's folders are asked of the engine", () => {
+test("beside what phones used before, only a start, a run button and the question for the shell's folders are asked of the engine", () => {
   const dir = new URL("../mods/ws-switcher/phone/", import.meta.url), calls = new Map();
   for (const n of fs.readdirSync(dir).filter((x) => x.endsWith(".js"))) for (const [, c] of fs.readFileSync(new URL(n, dir), "utf8").matchAll(/\bcall\(\s*["'`]((?:terminal|machine|events|doc|space|window)\.[a-z_]+)["'`]/g)) calls.set(c, [...(calls.get(c) ?? []), n]);
   const by = (c) => [...new Set(calls.get(c))].sort();
   assert.deepEqual([...calls.keys()].sort(), ["doc.get", "events.subscribe", "machine.exec", "terminal.attach", "terminal.get", "terminal.kill", "terminal.label", "terminal.list", "terminal.read", "terminal.rm", "terminal.run"]);
-  assert.deepEqual([by("machine.exec"), by("terminal.run")], [["shellenv.js"], ["start.js", "trial.js"]]);
+  assert.deepEqual([by("machine.exec"), by("terminal.run")], [["shellenv.js"], ["buttonrun.js", "start.js", "trial.js"]]);
 });
